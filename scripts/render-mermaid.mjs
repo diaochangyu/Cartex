@@ -60,7 +60,7 @@ const shape = (n) =>
     module: `${mid(n.id)}["${label(n)}"]`,
     data: `${mid(n.id)}[("${label(n)}")]`,
     external: `${mid(n.id)}{{"${label(n)}"}}`,
-    spike: `${mid(n.id)}(["🔬 ${label(n)}"])`,
+    spike: `${mid(n.id)}(["${n.status === "concluded" ? "✔" : "🔬"} ${label(n)}"])`,
   })[n.kind];
 
 const lines = ["flowchart BT"];
@@ -77,13 +77,13 @@ for (const e of edges) {
   lines.push(`  ${mid(e.from)} ${arrow}${tag ? `|${tag}|` : ""} ${mid(e.to)}`);
 }
 lines.push(
-  "  classDef draft fill:#fff6d5,stroke:#c9a400",
-  "  classDef locked fill:#dbe9ff,stroke:#2f6fd6",
-  "  classDef verified fill:#dcf5e3,stroke:#2e9d55",
-  "  classDef stale fill:#ffe3c2,stroke:#d97a00",
-  "  classDef data fill:#eef,stroke:#669",
-  "  classDef external fill:#f2f2f2,stroke:#888",
-  "  classDef spike fill:#f3e8ff,stroke:#8a4fd6,stroke-dasharray:4 3",
+  "  classDef draft fill:#fff6d5,stroke:#c9a400,color:#1f1f1f",
+  "  classDef locked fill:#dbe9ff,stroke:#2f6fd6,color:#1f1f1f",
+  "  classDef verified fill:#dcf5e3,stroke:#2e9d55,color:#1f1f1f",
+  "  classDef stale fill:#ffe3c2,stroke:#d97a00,color:#1f1f1f",
+  "  classDef data fill:#eef,stroke:#669,color:#1f1f1f",
+  "  classDef external fill:#f2f2f2,stroke:#888,color:#1f1f1f",
+  "  classDef spike fill:#f3e8ff,stroke:#8a4fd6,color:#1f1f1f,stroke-dasharray:4 3",
 );
 for (const n of nodes.values()) lines.push(`  class ${mid(n.id)} ${n.kind === "module" ? n.maturity : n.kind}`);
 

@@ -1,8 +1,14 @@
 kind: spike
 name: MCP App 在 agy 中的可行性
 question: 当前 agy 中，侧边栏面板、批注作为上下文胶囊附到下一条消息、仅画布可调用的工具，三项是否都可用？
-status: open
-conclusion: null
+status: concluded
+conclusion: >-
+  可行。侧边栏入口、AI 调用画布工具驱动视图、仅画布可调用的工具（AI 不可见）、
+  上下文胶囊、发消息到本会话、派发到新会话（返回 conversationId）、打开文件、
+  轮询感知 AI 修改（约 1.5 秒）均已在 agy 中验证通过。宿主能力为 openLinks、
+  serverTools、updateModelContext(text, resourceLink)、message(text)；
+  侧边栏中 displayMode 仍报告为 inline。
+evidence: spikes/ext-apps-in-agy/CONCLUSION.md
 paths: ["spikes/ext-apps-in-agy/**"]
 origin: human
 reviewed: true
