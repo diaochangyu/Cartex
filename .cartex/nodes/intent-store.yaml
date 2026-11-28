@@ -1,0 +1,9 @@
+kind: data
+name: 意图图存储
+summary: 仓库中的 .cartex/ 目录（system / nodes / edges / contracts / milestones / notes / layout）。
+owner: core
+store: git-tracked files
+origin: human
+reviewed: true
+interfaces:
+  - { id: layout, level: L0, summary: "cartex/v0 目录结构与各文件格式" }

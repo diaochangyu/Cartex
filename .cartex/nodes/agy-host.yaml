@@ -1,0 +1,10 @@
+kind: external
+name: Antigravity 宿主
+summary: 提供 MCP Apps（侧边栏、上下文胶囊、仅画布可调用工具）、Hooks 与插件机制。
+packages: ["@modelcontextprotocol/ext-apps"]
+origin: human
+reviewed: true
+interfaces:
+  - { id: mcp-apps, level: L0, summary: "ui:// 资源、aux_pane 入口、updateModelContext、visibility" }
+  - { id: hooks, level: L0, summary: "SessionStart / PreToolUse / Stop" }
+  - { id: plugins, level: L0, summary: "plugin.json + mcp_config.json + hooks.json + skills" }

@@ -1,0 +1,8 @@
+kind: spike
+name: MCP App 在 agy 中的可行性
+question: 当前 agy 中，侧边栏面板、批注作为上下文胶囊附到下一条消息、仅画布可调用的工具，三项是否都可用？
+status: open
+conclusion: null
+paths: ["spikes/ext-apps-in-agy/**"]
+origin: human
+reviewed: true

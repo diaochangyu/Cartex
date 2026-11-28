@@ -1,0 +1,13 @@
+kind: module
+name: Probes
+summary: 现实探针：扫描代码依赖得到模块级现实图，读取 JUnit XML 计算验收覆盖矩阵。
+maturity: draft
+origin: human
+reviewed: true
+axes: { layer: analysis }
+paths: ["packages/probes/src/**"]
+public: ["packages/probes/src/index.ts"]
+interfaces:
+  - { id: scan, level: L0, summary: "扫描仓库，输出文件级依赖并按认领关系汇总到模块级" }
+  - { id: verify, level: L0, summary: "运行 verify_cmd，解析 JUnit XML，产出覆盖矩阵" }
+criteria: []

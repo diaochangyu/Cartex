@@ -1,0 +1,12 @@
+kind: module
+name: Eval
+summary: 反向生成的自动评测：结构正确性、与官方文档对齐、历史 PR 回放三层指标。
+maturity: draft
+origin: human
+reviewed: true
+axes: { layer: analysis }
+paths: ["packages/eval/src/**"]
+public: ["packages/eval/src/index.ts"]
+interfaces:
+  - { id: run, level: L0, summary: "对基准仓库跑三层评测，输出报告" }
+criteria: []

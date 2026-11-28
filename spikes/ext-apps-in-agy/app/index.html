@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; padding: 12px; background: var(--color-background-primary, #fff); color: var(--color-text-primary, #1f1f1f); font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  .node { border: 1px solid var(--color-border-primary, #ccc); border-radius: 8px; padding: 8px; margin: 8px 0; }
+  .node.focus { outline: 2px solid var(--color-ring-info, #2f6fd6); }
+  .node.draft .badge { background: #fff6d5; color: #7a6200; }
+  .node.locked .badge { background: #dbe9ff; color: #1d4c99; }
+  .node.stale .badge { background: #ffe3c2; color: #8a4d00; }
+  .badge { border-radius: 4px; padding: 1px 6px; font-size: 11px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  button { font: inherit; font-size: 12px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--color-border-secondary, #bbb); background: var(--color-background-secondary, #f6f6f6); color: inherit; cursor: pointer; }
+  ul { padding-left: 18px; margin: 4px 0; }
+  pre { font-size: 10px; max-height: 120px; overflow: auto; background: var(--color-background-secondary, #f6f6f6); padding: 6px; border-radius: 6px; }
+  .muted { color: var(--color-text-secondary, #666); }
+</style>
+</head>
+<body>
+  <h1>Cartex Spike · ext-apps-in-agy <span id="version" class="muted"></span></h1>
+  <ul>
+    <li id="t-connect">⏳ 连接宿主</li>
+    <li id="t-agent">⏳ AI 调用 spike_canvas 驱动视图</li>
+    <li id="t-lock">⏳ app-only 工具（点任一 🔒）</li>
+    <li id="t-pin">⏳ 上下文胶囊（点任一 📌）</li>
+    <li id="t-send">⏳ 发消息到本会话（点任一 💬）</li>
+    <li id="t-dispatch">⏳ 派发到新会话（点任一 🚀）</li>
+    <li id="t-open">⏳ 打开文件（点任一 📄）</li>
+    <li id="t-poll">⏳ 轮询看到 AI 修改的状态</li>
+  </ul>
+  <div id="nodes"></div>
+  <button id="reset">重置</button>
+  <details><summary class="muted">宿主能力</summary><pre id="caps"></pre></details>
+  <script>/*__APP__*/</script>
+</body>
+</html>

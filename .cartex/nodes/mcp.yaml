@@ -1,0 +1,13 @@
+kind: module
+name: MCP Server
+summary: 以 stdio MCP Server 暴露 AI 可调用的工具、仅画布可调用的工具，并以 ui:// 资源提供画布。
+maturity: draft
+origin: human
+reviewed: true
+axes: { layer: interface }
+paths: ["packages/mcp/src/**"]
+public: ["packages/mcp/src/index.ts"]
+interfaces:
+  - { id: model-tools, level: L0, summary: "cartex_overview / slice / impact / propose / note / verify / canvas" }
+  - { id: app-tools, level: L0, summary: "仅画布可调用：审阅提议、锁定解冻废弃、确认条款、关闭批注、保存布局、拉取状态" }
+criteria: []

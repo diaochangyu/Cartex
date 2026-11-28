@@ -1,0 +1,3 @@
+name: 无界面闭环
+summary: 不依赖画布，反向生成与自动评测能在第 1 级基准仓库上跑通。
+targets: { core: locked, probes: locked, infer: locked, eval: locked }

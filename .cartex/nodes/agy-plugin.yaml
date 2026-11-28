@@ -1,0 +1,11 @@
+kind: module
+name: agy Plugin
+summary: Antigravity 插件：MCP 配置、SessionStart/PreToolUse/Stop Hooks、Cartex Skill。
+maturity: draft
+origin: human
+reviewed: true
+axes: { layer: host }
+paths: ["packages/agy-plugin/**"]
+public: []
+interfaces: []
+criteria: []

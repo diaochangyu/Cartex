@@ -1,0 +1,8 @@
+kind: spike
+name: ELK 嵌套布局
+question: elkjs 能否把嵌套模块与汇总后的依赖画清楚，并在 200 个节点内保持可读？
+status: open
+conclusion: null
+paths: ["spikes/elk-nested-layout/**"]
+origin: human
+reviewed: true

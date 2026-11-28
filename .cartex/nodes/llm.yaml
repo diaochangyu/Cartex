@@ -1,0 +1,8 @@
+kind: external
+name: LLM
+summary: 反向生成时用于命名模块、写职责、链接文档；评测时作为独立评判模型。
+packages: []
+origin: human
+reviewed: true
+interfaces:
+  - { id: complete, level: L0, summary: "结构化输出的文本生成" }

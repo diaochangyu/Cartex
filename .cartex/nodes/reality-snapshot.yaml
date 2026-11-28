@@ -1,0 +1,9 @@
+kind: data
+name: 现实图快照
+summary: .cartex/.runtime/ 下的 reality.json 与 verify/ 测试报告，不入 Git。
+owner: probes
+store: untracked files
+origin: human
+reviewed: true
+interfaces:
+  - { id: snapshot, level: L0, summary: "模块级现实依赖、穿透记录、覆盖矩阵" }

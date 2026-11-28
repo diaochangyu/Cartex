@@ -1,0 +1,12 @@
+kind: module
+name: Canvas
+summary: React Flow + ELK 画布，通过 HostBridge 同时运行在 agy 侧边栏（MCP App）与独立 Web 中。
+maturity: draft
+origin: human
+reviewed: true
+axes: { layer: interface }
+paths: ["packages/canvas/src/**"]
+public: ["packages/canvas/src/index.ts"]
+interfaces:
+  - { id: bundle, level: L0, summary: "单文件 HTML 画布产物" }
+criteria: []

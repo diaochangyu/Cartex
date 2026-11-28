@@ -1,0 +1,15 @@
+kind: module
+name: Core
+summary: 意图图的数据结构、读写校验、图计算（切片、影响范围、过期传播）与两图对账。
+maturity: draft
+origin: human
+reviewed: true
+axes: { layer: foundation }
+paths: ["packages/core/src/**"]
+public: ["packages/core/src/index.ts"]
+interfaces:
+  - { id: schema, level: L0, summary: "cartex/v0 的全部类型定义与校验" }
+  - { id: store, level: L0, summary: "读写 .cartex/ 目录，保证一实体一文件与 ID 不可变" }
+  - { id: graph, level: L0, summary: "切片、影响范围、过期传播、规则检测" }
+  - { id: reconcile, level: L0, summary: "意图图与现实图对账，产出差异列表" }
+criteria: []
