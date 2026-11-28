@@ -4,7 +4,7 @@ uses:
   - store
   - graph
 origin: ai
-reviewed: false
+reviewed: true
 aligned:
   schema: e9b0791e1fa8
   store: 356cda5e4ad1

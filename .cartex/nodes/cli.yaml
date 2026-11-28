@@ -3,7 +3,7 @@ name: CLI
 summary: cartex 命令行：validate / slice / impact / render / align，供人、脚本与评测框架调用。
 maturity: draft
 origin: ai
-reviewed: false
+reviewed: true
 axes: { layer: interface }
 paths: ["packages/cli/src/**", "packages/cli/bin/**"]
 public: ["packages/cli/src/index.ts"]
