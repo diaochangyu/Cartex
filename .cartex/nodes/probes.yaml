@@ -5,9 +5,9 @@ maturity: draft
 origin: human
 reviewed: true
 axes: { layer: analysis }
-paths: ["packages/probes/src/**"]
+paths: ["packages/probes/src/**", "packages/probes/test/**", "packages/probes/vitest.config.ts"]
 public: ["packages/probes/src/index.ts"]
 interfaces:
-  - { id: scan, level: L0, summary: "扫描仓库，输出文件级依赖并按认领关系汇总到模块级" }
-  - { id: verify, level: L0, summary: "运行 verify_cmd，解析 JUnit XML，产出覆盖矩阵" }
+  - { id: scan, level: L0, summary: "扫描仓库：按 paths 认领文件，解析 import（含 import type、动态 import、require），汇总为模块级现实依赖、穿透记录与未归属文件（RealityGraph）" }
+  - { id: verify, level: L0, summary: '运行 verify_cmd（JUnit XML 写到环境变量 CARTEX_JUNIT 指定的文件），按测试名中的 [AC:<条款ID>] 产出覆盖矩阵' }
 criteria: []
