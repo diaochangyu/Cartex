@@ -1,5 +1,7 @@
 via: data
-uses: [bundle]
-maturity: draft
+uses:
+  - bundle
 origin: human
 reviewed: true
+aligned:
+  bundle: 8b3947791426

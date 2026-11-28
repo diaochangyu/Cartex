@@ -41,7 +41,7 @@ describe("validate", () => {
   it("rejects relation kinds that do not match node kinds", () => {
     const g = loadFixture();
     const edges = new Map(g.edges);
-    edges.set("app-a--depends--store-db", { id: "app-a--depends--store-db", kind: "depends", from: "app-a", to: "store-db", via: "call", uses: [], maturity: "draft", origin: "human", reviewed: true });
+    edges.set("app-a--depends--store-db", { id: "app-a--depends--store-db", kind: "depends", from: "app-a", to: "store-db", via: "call", uses: [], origin: "human", reviewed: true });
     edges.set("store-db--accesses--base-lib", { id: "store-db--accesses--base-lib", kind: "accesses", from: "store-db", to: "base-lib", mode: "read", uses: [], origin: "human", reviewed: true });
     const issues = validate({ ...g, edges }).filter((i) => i.code === "relation-kind");
     expect(issues.map((i) => i.entity).sort()).toEqual(["app-a--depends--store-db", "store-db--accesses--base-lib"]);
@@ -82,5 +82,35 @@ describe("validate", () => {
     expect(codes).toContain("axis");
     expect(codes).toContain("note-target");
     expect(codes).toContain("hierarchy");
+  });
+
+  it("reserves kind as a built-in axis and accepts kind:<种类> selectors", () => {
+    const g = loadFixture();
+    const reserved = { ...g.system, axes: { ...g.system.axes, kind: { values: ["x"] } } };
+    expect(validate({ ...g, system: reserved }).find((i) => i.code === "axis")?.message).toContain("内置维度");
+
+    const rules = [{ id: "no-external-from-base", forbid: { from: "layer:base", to: "kind:external" } }];
+    expect(validate({ ...g, system: { ...g.system, rules } })).toEqual([]);
+    const edges = new Map(g.edges);
+    edges.set("base-lib--depends--llm", { id: "base-lib--depends--llm", kind: "depends", from: "base-lib", to: "llm", via: "call", uses: ["complete"], origin: "human", reviewed: true, aligned: { complete: g.fingerprints.get("llm#complete")! } });
+    const issues = validate({ ...g, edges, system: { ...g.system, rules } });
+    expect(issues.find((i) => i.code === "rule-forbid")?.message).toContain("no-external-from-base");
+    const bad = [{ id: "bad-kind", forbid: { from: "kind:service", to: "llm" } }];
+    expect(validate({ ...g, system: { ...g.system, rules: bad } }).find((i) => i.code === "rule-selector")?.message).toContain("service");
+  });
+
+  it("warns about missing, extraneous and misaligned contract fingerprints", () => {
+    const g = loadFixture();
+    const edges = new Map(g.edges);
+    const e = g.edges.get("app-b--depends--base-lib")!;
+    if (e.kind !== "depends") throw new Error("fixture");
+    edges.set(e.id, { ...e, uses: ["api"], aligned: { events: e.aligned!.events! } });
+    const fingerprints = new Map(g.fingerprints);
+    fingerprints.set("app-a#run", "000000000000"); // app-a 的 run 契约变了；使用方 app-b 是 locked
+    const msgs = validate({ ...g, edges, fingerprints }).filter((i) => i.code === "alignment").map((i) => i.message);
+    expect(msgs.find((m) => m.includes("已不再使用"))).toContain("events");
+    expect(msgs.find((m) => m.includes("缺少"))).toContain("api");
+    expect(msgs.find((m) => m.includes("未对齐"))).toContain("传播规则应将其置为 stale");
+    expect(validate({ ...g, edges, fingerprints }).every((i) => i.severity === "warning")).toBe(true);
   });
 });

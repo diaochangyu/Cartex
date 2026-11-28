@@ -1,5 +1,13 @@
 via: call
-uses: [schema, store, graph, reconcile]
-maturity: draft
+uses:
+  - schema
+  - store
+  - graph
+  - reconcile
 origin: human
 reviewed: true
+aligned:
+  schema: e9b0791e1fa8
+  store: 356cda5e4ad1
+  graph: 41073ce9c1c4
+  reconcile: 8e8ff6919f86

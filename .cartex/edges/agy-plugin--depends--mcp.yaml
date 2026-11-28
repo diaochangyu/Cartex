@@ -1,5 +1,7 @@
 via: call
-uses: [model-tools]
-maturity: draft
+uses:
+  - model-tools
 origin: human
 reviewed: true
+aligned:
+  model-tools: f59342a38b1e

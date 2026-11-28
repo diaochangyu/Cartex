@@ -1,6 +1,6 @@
 // 影响范围与过期传播（ADR-0005）：契约归提供方所有，stale 只传播一层。
 import { CartexError } from "./issues.ts";
-import type { CartexEdge, IntentGraph, NodeId } from "./schema.ts";
+import type { CartexEdge, IntentGraph, Maturity, NodeId } from "./schema.ts";
 
 /** 直接使用方的角色。 */
 export type ConsumerRole = "dependent" | "implementer" | "accessor";
@@ -17,8 +17,17 @@ export interface ImpactTarget {
   interface?: string;
 }
 
+/**
+ * 契约变化对直接使用方的后果（ADR-0013）：locked / verified 变为 stale；draft 标记为未对齐、成熟度不变；
+ * 已是 stale 的保持 stale；已废弃的不处理。更远的使用方一律为 none。
+ */
+export type ImpactEffect = "stale" | "misaligned" | "none";
+
 export interface ImpactEntry {
   node: NodeId;
+  /** 模块的当前成熟度。 */
+  maturity?: Maturity;
+  effect: ImpactEffect;
   /** 与目标相隔几跳（直接使用方为 1）。 */
   distance: number;
   roles: ConsumerRole[];
@@ -30,8 +39,8 @@ export interface ImpactEntry {
 
 export interface ImpactResult {
   target: ImpactTarget;
-  /** 直接使用方：契约变化时将被标为 stale。 */
-  stale: ImpactEntry[];
+  /** 直接使用方：已锁定者将变为 stale，draft 将被标为未对齐。 */
+  direct: ImpactEntry[];
   /** 更远的使用方：只在影响范围视图里显示为"可能受影响"。 */
   mayBeAffected: ImpactEntry[];
 }
@@ -71,17 +80,33 @@ function checkTarget(graph: IntentGraph, target: ImpactTarget): void {
   }
 }
 
+function maturityOf(graph: IntentGraph, id: NodeId): Maturity | undefined {
+  const n = graph.nodes.get(id);
+  return n?.kind === "module" ? n.maturity : undefined;
+}
+
+export function effectOf(maturity: Maturity | undefined): ImpactEffect {
+  if (maturity === "locked" || maturity === "verified" || maturity === "stale") return "stale";
+  if (maturity === "draft") return "misaligned";
+  return "none";
+}
+
+function entry(graph: IntentGraph, node: NodeId, distance: number, effect?: ImpactEffect): ImpactEntry {
+  const maturity = maturityOf(graph, node);
+  return { node, ...(maturity ? { maturity } : {}), effect: effect ?? effectOf(maturity), distance, roles: [], via: [], uses: [] };
+}
+
 /** 直接使用方（一跳）。 */
 function directConsumers(graph: IntentGraph, target: ImpactTarget): ImpactEntry[] {
   const byNode = new Map<NodeId, ImpactEntry>();
   for (const e of incoming(graph, target.node)) {
     if (!edgeUsesInterface(e, target.interface)) continue;
-    const entry = byNode.get(e.from) ?? { node: e.from, distance: 1, roles: [], via: [], uses: [] };
+    const item = byNode.get(e.from) ?? entry(graph, e.from, 1);
     const role = roleOf(e)!;
-    if (!entry.roles.includes(role)) entry.roles.push(role);
-    entry.via.push(e.id);
-    if (e.kind !== "informs") for (const u of e.uses) if (!entry.uses.includes(u)) entry.uses.push(u);
-    byNode.set(e.from, entry);
+    if (!item.roles.includes(role)) item.roles.push(role);
+    item.via.push(e.id);
+    if (e.kind !== "informs") for (const u of e.uses) if (!item.uses.includes(u)) item.uses.push(u);
+    byNode.set(e.from, item);
   }
   return [...byNode.values()].sort((a, b) => a.node.localeCompare(b.node));
 }
@@ -89,12 +114,12 @@ function directConsumers(graph: IntentGraph, target: ImpactTarget): ImpactEntry[
 export function impact(graph: IntentGraph, target: ImpactTarget | string): ImpactResult {
   const t = typeof target === "string" ? parseImpactTarget(target) : target;
   checkTarget(graph, t);
-  const stale = directConsumers(graph, t);
+  const direct = directConsumers(graph, t);
 
   // 更远的使用方：沿使用关系反向做 BFS
-  const seen = new Set<NodeId>([t.node, ...stale.map((s) => s.node)]);
+  const seen = new Set<NodeId>([t.node, ...direct.map((s) => s.node)]);
   const mayBeAffected: ImpactEntry[] = [];
-  let frontier = stale.map((s) => s.node);
+  let frontier = direct.map((s) => s.node);
   for (let distance = 2; frontier.length; distance++) {
     const next: NodeId[] = [];
     for (const n of frontier) {
@@ -109,13 +134,13 @@ export function impact(graph: IntentGraph, target: ImpactTarget | string): Impac
         if (seen.has(e.from)) continue;
         seen.add(e.from);
         next.push(e.from);
-        mayBeAffected.push({ node: e.from, distance, roles: [roleOf(e)!], via: [e.id], uses: [] });
+        mayBeAffected.push({ ...entry(graph, e.from, distance, "none"), roles: [roleOf(e)!], via: [e.id] });
       }
     }
     frontier = next;
   }
   mayBeAffected.sort((a, b) => a.distance - b.distance || a.node.localeCompare(b.node));
-  return { target: t, stale, mayBeAffected };
+  return { target: t, direct, mayBeAffected };
 }
 
 /** 一次契约变化。省略 interface 表示整个节点（例如节点被废弃）。 */
@@ -125,18 +150,15 @@ export interface ContractChange {
 }
 
 /**
- * 按 ADR-0005 返回应变为 stale 的节点：变化契约的直接使用方（依赖方、访问方、实现方），只传一层。
- * 已废弃的节点不再改变状态。结果按 ID 排序、去重。
+ * 按 ADR-0005 / ADR-0013 返回应为 stale 的节点：变化契约的直接使用方（依赖方、访问方、实现方）中
+ * 当前为 locked、verified（或已是 stale）的模块，只传一层。draft 使用方只标记未对齐，已废弃的不处理。
+ * 这是"如果这些契约变了"的推演；实际状态请用 alignmentReport（按依赖上的契约指纹判断）。
  */
 export function propagateStale(graph: IntentGraph, changedContracts: readonly ContractChange[]): NodeId[] {
   const out = new Set<NodeId>();
   for (const change of changedContracts) {
     checkTarget(graph, change);
-    for (const c of directConsumers(graph, change)) {
-      const node = graph.nodes.get(c.node);
-      if (node?.kind === "module" && node.maturity === "deprecated") continue;
-      out.add(c.node);
-    }
+    for (const c of directConsumers(graph, change)) if (c.effect === "stale") out.add(c.node);
   }
   return [...out].sort();
 }

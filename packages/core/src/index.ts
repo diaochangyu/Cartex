@@ -24,6 +24,8 @@ export {
   parseImpactTarget,
   propagateStale,
   ROLE_LABEL,
+  effectOf,
+  type ImpactEffect,
   type ConsumerRole,
   type ContractChange,
   type ImpactEntry,
@@ -31,9 +33,28 @@ export {
   type ImpactTarget,
 } from "./impact.ts";
 
+export {
+  alignmentReport,
+  computeFingerprints,
+  currentFingerprints,
+  edgeAlignment,
+  fingerprintKey,
+  fingerprintOf,
+  isUsingEdge,
+  realign,
+  usedInterfaces,
+  type AlignmentReport,
+  type AlignmentStatus,
+  type EdgeAlignment,
+  type InterfaceAlignment,
+  type UsingEdge,
+} from "./alignment.ts";
+
 // reconcile
 export {
   reconcile,
+  isObservable,
+  isStrict,
   type Diff,
   type DiffKind,
   type DiffSeverity,

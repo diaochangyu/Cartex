@@ -93,18 +93,19 @@ describe("cartex slice", () => {
 });
 
 describe("cartex impact", () => {
-  it("lists probes, infer, eval, mcp, canvas and cli as becoming stale for core", async () => {
+  it("lists probes, infer, eval, mcp, canvas and cli as direct users of core", async () => {
     const r = await cli(["impact", "core", "--json"]);
     expect(r.code).toBe(0);
     const result = JSON.parse(r.out);
-    expect(result.stale.map((s: { node: string }) => s.node).sort()).toEqual(["canvas", "cli", "eval", "infer", "mcp", "probes"]);
+    expect(result.direct.map((s: { node: string }) => s.node).sort()).toEqual(["canvas", "cli", "eval", "infer", "mcp", "probes"]);
     const text = (await cli(["impact", "core"])).out;
-    for (const id of ["probes", "infer", "eval", "mcp", "canvas", "cli"]) expect(text).toMatch(new RegExp(`^- ${id}（`, "m"));
+    expect(text).toContain("已锁定者将变为 stale，draft 将被标为未对齐");
+    for (const id of ["probes", "infer", "eval", "mcp", "canvas", "cli"]) expect(text).toMatch(new RegExp(`^- ${id}（draft，将被标为未对齐`, "m"));
   });
 
   it("accepts node#interface", async () => {
     const r = await cli(["impact", "core#reconcile", "--json"]);
-    expect(JSON.parse(r.out).stale.map((s: { node: string }) => s.node)).toEqual(["mcp"]);
+    expect(JSON.parse(r.out).direct.map((s: { node: string }) => s.node)).toEqual(["mcp"]);
   });
 });
 
@@ -125,11 +126,48 @@ describe("cartex render", () => {
     for (const def of CLASS_DEFS) expect(def).toContain("color:#1f1f1f");
   });
 
+  it("labels data flow when an edge declares it", async () => {
+    const edge = readFileSync(join(CARTEX, "edges/cli--depends--core.yaml"), "utf8").replace("via: call\n", "via: call\nflow: to-consumer\n");
+    const r = await cli(["render", "--dir", mutated({ "edges/cli--depends--core.yaml": edge })]);
+    expect(r.out).toContain("cli -->|数据流向使用方| core");
+  });
+
   it("writes to --out", async () => {
     const out = join(mkdtempSync(join(tmpdir(), "cartex-render-")), "graph.md");
     const r = await cli(["render", "--out", out]);
     expect(r.code).toBe(0);
     expect(readFileSync(out, "utf8")).toContain("flowchart BT");
+  });
+});
+
+describe("cartex align", () => {
+  it("builds a baseline with --missing and reports this repository as aligned", async () => {
+    const dir = mutated({ "edges/cli--depends--core.yaml": "via: call\nuses: [schema, store, graph]\norigin: ai\nreviewed: false\n" });
+    const before = await cli(["validate", dir]);
+    expect(before.out).toContain("缺少接口 schema、store、graph 的契约指纹");
+    const r = await cli(["align", "--missing", "--dir", dir]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("已建立基线：cli--depends--core");
+    expect((await cli(["validate", dir])).out).toContain("警告 0");
+  });
+
+  it("re-aligns a draft consumer freely but asks a human to confirm for locked consumers", async () => {
+    const coreYaml = readFileSync(join(CARTEX, "nodes/core.yaml"), "utf8").replace("cartex/v0 的全部类型定义与校验", "cartex/v0 的全部类型定义与校验（新增 flow）");
+    const probesYaml = readFileSync(join(CARTEX, "nodes/probes.yaml"), "utf8").replace("maturity: draft", "maturity: locked");
+    const dir = mutated({ "nodes/core.yaml": coreYaml, "nodes/probes.yaml": probesYaml });
+
+    const slice = await cli(["slice", "canvas", "--dir", dir]);
+    expect(slice.out).toContain("## ⚠️ 未对齐的依赖");
+    expect((await cli(["validate", dir])).out).toContain("probes 是 locked，传播规则应将其置为 stale");
+
+    expect((await cli(["align", "canvas--depends--core", "--dir", dir])).out).toContain("已重新对齐：canvas--depends--core");
+    const refused = await cli(["align", "probes--depends--core", "--dir", dir]);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("--confirm-no-impact");
+    const confirmed = await cli(["align", "probes--depends--core", "--confirm-no-impact", "--dir", dir]);
+    expect(confirmed.code).toBe(0);
+    // 成熟度不由 align 改变
+    expect(readFileSync(join(dir, "nodes/probes.yaml"), "utf8")).toContain("maturity: locked");
   });
 });
 

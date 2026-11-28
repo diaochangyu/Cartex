@@ -44,6 +44,20 @@ describe("slice", () => {
     expect(md).not.toContain("已关闭的批注不应出现在切片里");
   });
 
+  it("flags dependencies whose provider contract changed since the last alignment", () => {
+    const fingerprints = new Map(g.fingerprints);
+    fingerprints.set("base-lib#api", "000000000000");
+    const s = slice({ ...g, fingerprints }, "app-a");
+    expect(s.misaligned).toEqual([{ edge: "app-a--depends--base-lib", provider: "base-lib", interfaces: ["api"] }]);
+    expect(s.providers.find((p) => p.node.id === "base-lib")).toMatchObject({ alignment: "misaligned", misaligned: ["api"] });
+    expect(s.node.maturity).toBe("draft"); // draft 只标记未对齐，成熟度不变
+    const md = renderSliceMarkdown(s);
+    expect(md).toContain("## ⚠️ 未对齐的依赖");
+    expect(md).toContain("`base-lib#api`");
+    expect(md.indexOf("## ⚠️ 未对齐的依赖")).toBeLessThan(md.indexOf("## 提供方"));
+    expect(slice(g, "app-a").misaligned).toEqual([]);
+  });
+
   it("throws for an unknown node", () => {
     expect(() => slice(g, "ghost")).toThrow(/ghost/);
   });

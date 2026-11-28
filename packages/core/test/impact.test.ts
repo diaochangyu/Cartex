@@ -14,7 +14,7 @@ describe("impact", () => {
 
   it("lists direct users as stale and farther users as may-be-affected", () => {
     const r = impact(g, "store-db");
-    expect(r.stale.map((s) => [s.node, s.roles])).toEqual([["base-lib", ["accessor"]]]);
+    expect(r.direct.map((s) => [s.node, s.roles])).toEqual([["base-lib", ["accessor"]]]);
     expect(r.mayBeAffected.map((m) => [m.node, m.distance])).toEqual([
       ["app-a", 2],
       ["app-b", 2],
@@ -23,19 +23,19 @@ describe("impact", () => {
 
   it("labels implementers", () => {
     const r = impact(g, "app-a");
-    expect(r.stale).toEqual([{ node: "app-b", distance: 1, roles: ["implementer"], via: ["app-b--depends--app-a"], uses: ["run"] }]);
+    expect(r.direct).toEqual([{ node: "app-b", maturity: "locked", effect: "stale", distance: 1, roles: ["implementer"], via: ["app-b--depends--app-a"], uses: ["run"] }]);
     expect(r.mayBeAffected).toEqual([]);
   });
 
   it("narrows to users of one interface", () => {
-    expect(impact(g, "base-lib#events").stale.map((s) => s.node)).toEqual(["app-b"]);
-    expect(impact(g, "base-lib#api").stale.map((s) => s.node)).toEqual(["app-a", "app-b"]);
+    expect(impact(g, "base-lib#events").direct.map((s) => s.node)).toEqual(["app-b"]);
+    expect(impact(g, "base-lib#api").direct.map((s) => s.node)).toEqual(["app-a", "app-b"]);
     // app-b 是唯一使用 events 的模块，而没有模块依赖 app-b
     expect(impact(g, "base-lib#events").mayBeAffected).toEqual([]);
   });
 
   it("does not propagate along informs", () => {
-    expect(impact(g, "probe-x").stale).toEqual([]);
+    expect(impact(g, "probe-x").direct).toEqual([]);
   });
 
   it("rejects unknown nodes and interfaces", () => {
@@ -43,9 +43,20 @@ describe("impact", () => {
     expect(() => impact(g, "base-lib#nope")).toThrow(/nope/);
   });
 
-  it("lists probes, infer, eval, mcp, canvas and cli as stale for core in this repository", () => {
+  it("marks locked direct users stale and draft direct users misaligned", () => {
+    const r = impact(g, "base-lib");
+    expect(r.direct.map((d) => [d.node, d.maturity, d.effect])).toEqual([
+      ["app-a", "draft", "misaligned"],
+      ["app-b", "locked", "stale"],
+    ]);
+    expect(impact(withMaturity(g, { "app-b": "deprecated" }), "base-lib").direct.find((d) => d.node === "app-b")?.effect).toBe("none");
+  });
+
+  it("lists probes, infer, eval, mcp, canvas and cli as direct users of core in this repository", () => {
     const r = impact(loadRepo(), "core");
-    expect(r.stale.map((s) => s.node)).toEqual(["canvas", "cli", "eval", "infer", "mcp", "probes"]);
+    expect(r.direct.map((s) => s.node)).toEqual(["canvas", "cli", "eval", "infer", "mcp", "probes"]);
+    // 它们目前都是 draft：契约变化时标记为未对齐，成熟度不变（ADR-0013）
+    expect(new Set(r.direct.map((s) => s.effect))).toEqual(new Set(["misaligned"]));
     expect(r.mayBeAffected.map((m) => m.node)).toEqual(["agy-plugin"]);
   });
 });
@@ -53,18 +64,20 @@ describe("impact", () => {
 describe("propagateStale", () => {
   const g = loadFixture();
 
-  it("marks only direct users of the changed contract (one hop)", () => {
+  it("marks only locked / verified direct users of the changed contract (one hop)", () => {
     expect(propagateStale(g, [{ node: "store-db", interface: "tables" }])).toEqual(["base-lib"]);
     expect(propagateStale(g, [{ node: "base-lib", interface: "events" }])).toEqual(["app-b"]);
-    expect(propagateStale(g, [{ node: "base-lib", interface: "api" }, { node: "app-a", interface: "run" }])).toEqual(["app-a", "app-b"]);
+    // app-a 是 draft：不变为 stale
+    expect(propagateStale(g, [{ node: "base-lib", interface: "api" }, { node: "app-a", interface: "run" }])).toEqual(["app-b"]);
+    expect(propagateStale(withMaturity(g, { "app-a": "verified" }), [{ node: "base-lib", interface: "api" }])).toEqual(["app-a", "app-b"]);
   });
 
   it("treats a whole-node change (e.g. deprecation) as affecting all direct users", () => {
-    expect(propagateStale(g, [{ node: "base-lib" }])).toEqual(["app-a", "app-b"]);
+    expect(propagateStale(withMaturity(g, { "app-a": "locked" }), [{ node: "base-lib" }])).toEqual(["app-a", "app-b"]);
   });
 
-  it("skips deprecated users", () => {
-    expect(propagateStale(withMaturity(g, { "app-b": "deprecated" }), [{ node: "base-lib" }])).toEqual(["app-a"]);
+  it("never marks draft or deprecated users stale", () => {
+    expect(propagateStale(withMaturity(g, { "app-a": "draft", "app-b": "deprecated" }), [{ node: "base-lib" }])).toEqual([]);
   });
 
   it("returns nothing when nobody uses the contract", () => {

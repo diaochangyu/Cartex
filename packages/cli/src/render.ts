@@ -23,11 +23,15 @@ function shape(n: CartexNode): string {
   }
 }
 
+/** 数据流向标注（ADR-0001）：只在依赖上写了 flow 时显示。 */
+const FLOW_LABEL = { "to-consumer": "数据流向使用方", "to-provider": "数据流向提供方", both: "数据双向" } as const;
+
 function edgeLine(e: CartexEdge): string {
   let tag = "";
   let arrow = "-->";
   if (e.kind === "depends") {
-    tag = e.via === "call" ? "" : e.via;
+    const flow = e.flow ? FLOW_LABEL[e.flow] : "";
+    tag = [e.via === "call" ? "" : e.via, flow].filter(Boolean).join(" · ");
     if (e.via === "implements" || e.via === "event") arrow = "-.->";
   } else if (e.kind === "accesses") {
     tag = e.mode;
@@ -54,7 +58,8 @@ export const CLASS_DEFS = [
 export const LEGEND =
   "**图例**：矩形是模块（黄色 = draft、蓝色 = locked、绿色 = verified、橙色 = stale、灰色虚线 = deprecated）、" +
   "圆柱是数据节点、六边形是外部节点、紫色虚线圆角是探索（✔ = 已得出结论）；" +
-  "`==>` 表示访问（read/write），虚线箭头表示 implements、event 或 informs。箭头一律是使用方 → 提供方（ADR-0001）。";
+  "`==>` 表示访问（read/write），虚线箭头表示 implements、event 或 informs。箭头一律是使用方 → 提供方（ADR-0001）；" +
+  "依赖上的\"数据流向使用方 / 数据流向提供方 / 数据双向\"标注数据实际流向，未标注表示未说明。";
 
 /** 按第一个维度分组画子图，其余节点画在外面。 */
 export function renderMermaid(graph: IntentGraph): string {

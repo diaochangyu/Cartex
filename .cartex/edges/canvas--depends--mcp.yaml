@@ -1,5 +1,7 @@
 via: call
-uses: [app-tools]
-maturity: draft
+uses:
+  - app-tools
 origin: human
 reviewed: true
+aligned:
+  app-tools: f6f90727d2bc

@@ -1,4 +1,5 @@
 // 上下文切片：把一个节点需要知道的地图信息压缩成结构化结果与面向 LLM 的 Markdown。
+import { edgeAlignment, isUsingEdge, type AlignmentStatus } from "./alignment.ts";
 import { CartexError } from "./issues.ts";
 import { describeRule } from "./rules.ts";
 import {
@@ -34,6 +35,10 @@ export interface SliceNeighbor {
   interfaces: Interface[];
   /** 对方是模块时的公开入口（只能通过这些文件引用它）。 */
   public: string[];
+  /** 这条依赖的契约对齐状态（ADR-0013）。 */
+  alignment: AlignmentStatus;
+  /** 契约已变化、尚未重新对齐的接口。 */
+  misaligned: string[];
 }
 
 export interface SliceSpike {
@@ -90,6 +95,8 @@ export interface ContextSlice {
   informs: SliceNodeRef[];
   /** 本节点作为属主的数据节点。 */
   ownedData: SliceNodeRef[];
+  /** 本节点尚未重新对齐的依赖：提供方契约已变化。 */
+  misaligned: { edge: string; provider: NodeId; interfaces: string[] }[];
   /** 未关闭的批注（open / addressed）。 */
   notes: SliceNote[];
   criteria: Criterion[];
@@ -177,6 +184,11 @@ export function slice(graph: IntentGraph, nodeId: NodeId): ContextSlice {
       continue;
     }
     const detail = detailOf(e);
+    const a = isUsingEdge(e) ? edgeAlignment(graph, e) : undefined;
+    const align = {
+      alignment: a?.status ?? ("aligned" as AlignmentStatus),
+      misaligned: a ? a.interfaces.filter((i) => i.status === "misaligned").map((i) => i.interface) : [],
+    };
     if (e.from === nodeId) {
       const p = get(e.to);
       if (!p) continue;
@@ -187,6 +199,7 @@ export function slice(graph: IntentGraph, nodeId: NodeId): ContextSlice {
         node: ref(p),
         interfaces: pickInterfaces(p, e.uses),
         public: p.kind === "module" ? p.public : [],
+        ...align,
       });
     } else if (e.to === nodeId) {
       const c = get(e.from);
@@ -198,6 +211,7 @@ export function slice(graph: IntentGraph, nodeId: NodeId): ContextSlice {
         node: ref(c),
         interfaces: pickInterfaces(node, e.uses),
         public: c.kind === "module" ? c.public : [],
+        ...align,
       });
     }
   }
@@ -253,6 +267,7 @@ export function slice(graph: IntentGraph, nodeId: NodeId): ContextSlice {
     informedBy,
     informs,
     ownedData,
+    misaligned: providers.filter((p) => p.misaligned.length).map((p) => ({ edge: p.edge, provider: p.node.id, interfaces: p.misaligned })),
     notes,
     criteria: node.kind === "module" ? node.criteria : [],
     milestones,
@@ -271,6 +286,10 @@ function neighborBlock(n: SliceNeighbor, side: "provider" | "consumer"): string[
   const lines = [`- **${title(n.node)}** — ${code(n.edge)}（${rel}）`];
   if (n.node.summary) lines.push(`  - 职责：${n.node.summary}`);
   if (n.node.maturity === "deprecated") lines.push("  - ⚠️ 已废弃：不要新增对它的使用");
+  if (n.misaligned.length) {
+    const who = side === "provider" ? "本节点" : n.node.id;
+    lines.push(`  - ⚠️ 未对齐：${n.misaligned.map(code).join("、")} 的契约已变化，${who} 需要按新契约重新对齐`);
+  } else if (n.alignment === "unrecorded") lines.push("  - 尚未记录契约指纹（运行 cartex align --missing）");
   if (side === "provider" && n.public.length) lines.push(`  - 公开入口（只能引用这些文件）：${n.public.map(code).join("、")}`);
   if (n.interfaces.length) {
     lines.push(side === "provider" ? "  - 用到的接口：" : "  - 它用到的本节点接口：");
@@ -318,6 +337,12 @@ export function renderSliceMarkdown(s: ContextSlice): string {
   if (n.interfaces.length) out.push("- 对外接口：", ...n.interfaces.map(ifaceLine));
   if (s.ownedData.length) out.push(`- 作为属主的数据节点：${s.ownedData.map((d) => code(d.id)).join("、")}`);
   out.push("");
+
+  if (s.misaligned.length) {
+    out.push("## ⚠️ 未对齐的依赖", "", "以下提供方的契约在本节点上次对齐之后发生了变化，请先按新契约检查本节点的代码与设计：", "");
+    for (const m of s.misaligned) out.push(`- ${code(m.edge)}：${m.interfaces.map((i) => code(`${m.provider}#${i}`)).join("、")}`);
+    out.push("");
+  }
 
   out.push("## 提供方（本节点依赖或访问的节点）", "");
   out.push("相邻节点的代码非必要不读；只通过它们的公开入口和接口使用它们。", "");

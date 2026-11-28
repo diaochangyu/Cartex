@@ -1,5 +1,9 @@
 via: call
-uses: [schema, graph]
-maturity: draft
+uses:
+  - schema
+  - graph
 origin: human
 reviewed: true
+aligned:
+  schema: e9b0791e1fa8
+  graph: 41073ce9c1c4

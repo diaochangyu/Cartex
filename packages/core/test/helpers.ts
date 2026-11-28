@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { readIntentGraph, type IntentGraph, type Maturity } from "../src/index.ts";
+import { readIntentGraph, type CartexNode, type IntentGraph, type Maturity } from "../src/index.ts";
 
 export const FIXTURES = fileURLToPath(new URL("./fixtures/", import.meta.url));
 export const REPO_CARTEX = fileURLToPath(new URL("../../../.cartex/", import.meta.url));
@@ -27,5 +27,14 @@ export function withMaturity(graph: IntentGraph, changes: Record<string, Maturit
     if (!n || n.kind !== "module") throw new Error(`${id} is not a module`);
     nodes.set(id, { ...n, maturity });
   }
+  return { ...graph, nodes };
+}
+
+/** 返回替换了若干节点字段后的副本。 */
+export function withNode<T extends CartexNode>(graph: IntentGraph, id: string, patch: Partial<T>): IntentGraph {
+  const nodes = new Map(graph.nodes);
+  const n = nodes.get(id);
+  if (!n) throw new Error(`${id} not found`);
+  nodes.set(id, { ...n, ...patch } as CartexNode);
   return { ...graph, nodes };
 }

@@ -1,5 +1,7 @@
 via: call
-uses: [schema]
-maturity: draft
+uses:
+  - schema
 origin: human
 reviewed: true
+aligned:
+  schema: e9b0791e1fa8

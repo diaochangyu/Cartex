@@ -3,7 +3,7 @@
 人与 AI Agent 共用的架构地图：维护项目的意图图，与代码推导出的现实图对账，并把地图作为上下文提供给 Agent。
 
 - 术语：[GLOSSARY.md](GLOSSARY.md)
-- 决策：[docs/adr/](docs/adr/)
+- 决策：[docs/adr/](docs/adr/)；对账差异表：[docs/design/reconciliation.md](docs/design/reconciliation.md)
 - Cartex 自身的架构图：[.cartex/](.cartex/)（`pnpm graph` 即 `cartex render`，生成 mermaid 视图）
 
 ## 命令行
@@ -13,6 +13,7 @@ pnpm install
 pnpm exec cartex validate .cartex      # 校验意图图，有错误时退出码非零
 pnpm exec cartex slice canvas          # 节点的上下文切片（--json 输出结构化结果）
 pnpm exec cartex impact core#schema    # 修改节点或接口的影响范围
+pnpm exec cartex align --missing       # 为依赖建立契约指纹基线（ADR-0013）
 pnpm graph                             # cartex render，输出 mermaid 视图
 pnpm typecheck && pnpm test            # 即 pnpm -r typecheck / pnpm -r test
 ```

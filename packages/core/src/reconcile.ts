@@ -1,14 +1,7 @@
-// 对账：比较意图图与现实图，按使用方成熟度给出差异（第三轮 Q9 的差异表）。
-//
-// | 差异         | 使用方 draft            | 使用方 locked / verified（及 stale） |
-// |--------------|-------------------------|--------------------------------------|
-// | 未声明依赖   | 提示，可提议补边        | 违规，不能变绿                       |
-// | 未落地依赖   | 正常                    | 可以存在，但不能变绿                 |
-// | 穿透         | 提示                    | 违规                                 |
-// | 违反规则     | 违规                    | 违规                                 |
-// | 未归属文件   | 计入覆盖率              | 计入覆盖率                           |
+// 对账：比较意图图与现实图，按使用方成熟度给出差异。
+// 差异表与判定规则见 docs/design/reconciliation.md（源自设计讨论第三轮 Q9，按 ADR-0010 修订）。
 import { ruleViolations } from "./rules.ts";
-import type { IntentGraph, Maturity, NodeId } from "./schema.ts";
+import type { DependsEdge, IntentGraph, Maturity, NodeId } from "./schema.ts";
 
 // ---------- 现实图 ----------
 
@@ -53,8 +46,10 @@ export interface RealityGraph {
 export type DiffKind =
   | "undeclared-dependency"
   | "unrealized-dependency"
+  | "unobservable-dependency"
   | "penetration"
   | "rule-violation"
+  | "deprecated-provider"
   | "unowned-file";
 
 /** info：正常或仅计入统计；hint：提示；violation：违规。 */
@@ -82,14 +77,27 @@ export interface Diff {
 export interface ReconcileResult {
   diffs: Diff[];
   coverage: { totalFiles: number; unownedFiles: number; ownedRatio: number };
+  /** 意图图中的 depends 有多少能被 import 扫描观测到。 */
+  observability: { observable: number; unobservable: number; observableRatio: number };
   /** 至少有一条差异阻止其变绿的节点。 */
   blockedFromVerified: NodeId[];
   counts: Record<DiffSeverity, number>;
 }
 
-/** draft 宽松处理；locked、verified、stale、deprecated 都按已确认的边界严格处理。 */
-function isStrict(maturity: Maturity | undefined): boolean {
-  return maturity !== undefined && maturity !== "draft";
+/** locked、verified、stale 按已确认的边界严格处理；draft 与 deprecated 宽松处理（ADR-0010）。 */
+export function isStrict(maturity: Maturity | undefined): boolean {
+  return maturity === "locked" || maturity === "verified" || maturity === "stale";
+}
+
+/**
+ * 一条意图依赖能否被 import 扫描观测到：via 为 data（使用构建产物）的不能；
+ * 提供方是模块的能；提供方是外部节点且声明了 packages 的能；其余不能。
+ */
+export function isObservable(intent: IntentGraph, edge: DependsEdge): boolean {
+  if (edge.via === "data") return false;
+  const provider = intent.nodes.get(edge.to);
+  if (provider?.kind === "module") return true;
+  return provider?.kind === "external" && provider.packages.length > 0;
 }
 
 function maturityOf(graph: IntentGraph, id: NodeId): Maturity | undefined {
@@ -126,6 +134,19 @@ export function reconcile(intent: IntentGraph, reality: RealityGraph): Reconcile
           : `未声明依赖：${label(dep.from)} 在代码中依赖了 ${dep.to}，可以提议补上 ${dep.from}--depends--${dep.to}`,
       });
     }
+    const provider = intent.nodes.get(dep.to);
+    if (!declared.has(`${dep.from}->${dep.to}`) && provider?.kind === "module" && provider.maturity === "deprecated") {
+      diffs.push({
+        kind: "deprecated-provider",
+        severity: "violation",
+        ...consumerFields(dep.from),
+        provider: dep.to,
+        blocksVerified: strict,
+        proposable: false,
+        evidence: dep.evidence,
+        message: `代码中新出现了 ${dep.from} 对已废弃模块 ${dep.to} 的依赖`,
+      });
+    }
     for (const v of ruleViolations(intent, dep.from, dep.to)) {
       diffs.push({
         kind: "rule-violation",
@@ -141,10 +162,28 @@ export function reconcile(intent: IntentGraph, reality: RealityGraph): Reconcile
     }
   }
 
-  // 未落地依赖
+  // 未落地依赖 / 无法观测的依赖
+  let observable = 0;
+  let unobservable = 0;
   for (const e of intent.edges.values()) {
     if (e.kind !== "depends") continue;
+    const canObserve = isObservable(intent, e);
+    if (canObserve) observable++;
+    else unobservable++;
     if (realized.has(`${e.from}->${e.to}`)) continue;
+    if (!canObserve) {
+      diffs.push({
+        kind: "unobservable-dependency",
+        severity: "info",
+        ...consumerFields(e.from),
+        provider: e.to,
+        blocksVerified: false,
+        proposable: false,
+        edge: e.id,
+        message: `无法观测：${e.id} 不能由 import 扫描确认（${e.via === "data" ? "via: data" : `${e.to} 没有声明 packages`}），由验收测试提供证据`,
+      });
+      continue;
+    }
     const strict = isStrict(maturityOf(intent, e.from));
     diffs.push({
       kind: "unrealized-dependency",
@@ -198,6 +237,7 @@ export function reconcile(intent: IntentGraph, reality: RealityGraph): Reconcile
   return {
     diffs,
     coverage: { totalFiles: total, unownedFiles: unowned, ownedRatio: total === 0 ? 1 : (total - unowned) / total },
+    observability: { observable, unobservable, observableRatio: observable + unobservable === 0 ? 1 : observable / (observable + unobservable) },
     blockedFromVerified: [...blocked].sort(),
     counts,
   };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcile, type IntentGraph, type Maturity, type RealityGraph } from "../src/index.ts";
-import { loadFixture, withMaturity } from "./helpers.ts";
+import { loadFixture, withMaturity, withNode } from "./helpers.ts";
 
 // 夹具中的意图依赖全部已落地的现实图
 function baseline(): RealityGraph {
@@ -26,6 +26,7 @@ describe("reconcile (Q9 差异表)", () => {
     const r = reconcile(intent, baseline());
     expect(r.diffs).toEqual([]);
     expect(r.coverage).toEqual({ totalFiles: 10, unownedFiles: 0, ownedRatio: 1 });
+    expect(r.observability).toEqual({ observable: 4, unobservable: 0, observableRatio: 1 });
   });
 
   describe("未声明依赖：代码里有，图上没有", () => {
@@ -147,5 +148,76 @@ describe("reconcile (Q9 差异表)", () => {
         expect(r.blockedFromVerified).toEqual([]);
       });
     }
+  });
+
+  describe("无法观测的依赖：import 扫描看不到", () => {
+    const noLlm = (): RealityGraph => ({ ...baseline(), dependencies: baseline().dependencies.filter((d) => d.to !== "llm") });
+
+    for (const m of ["draft", "locked"] as const) {
+      it(`${m} 使用方：外部节点没有声明 packages 时不算未落地，也不阻止变绿`, () => {
+        const g = withNode(at({ "app-a": m }), "llm", { packages: [] });
+        const r = reconcile(g, noLlm());
+        expect(r.diffs).toHaveLength(1);
+        expect(r.diffs[0]).toMatchObject({ kind: "unobservable-dependency", severity: "info", consumer: "app-a", edge: "app-a--depends--llm", blocksVerified: false });
+        expect(r.diffs[0]!.message).toContain("packages");
+        expect(r.observability).toEqual({ observable: 3, unobservable: 1, observableRatio: 0.75 });
+        expect(r.blockedFromVerified).toEqual([]);
+      });
+
+      it(`${m} 使用方：via: data 的依赖无法观测`, () => {
+        const edges = new Map(intent.edges);
+        const e = edges.get("app-b--depends--app-a")!;
+        if (e.kind !== "depends") throw new Error("fixture");
+        edges.set(e.id, { ...e, via: "data" });
+        const reality: RealityGraph = { ...baseline(), dependencies: baseline().dependencies.filter((d) => !(d.from === "app-b" && d.to === "app-a")) };
+        const r = reconcile({ ...at({ "app-b": m }), edges }, reality);
+        expect(r.diffs.map((d) => [d.kind, d.blocksVerified])).toEqual([["unobservable-dependency", false]]);
+      });
+    }
+
+    it("被观测到时不报告", () => {
+      const g = withNode(intent, "llm", { packages: [] });
+      expect(reconcile(g, baseline()).diffs).toEqual([]);
+    });
+  });
+
+  describe("依赖已废弃的提供方", () => {
+    for (const m of ["draft", "locked"] as const) {
+      it(`${m} 使用方：代码中新出现的依赖一律是违规`, () => {
+        const reality: RealityGraph = { ...baseline(), dependencies: [...baseline().dependencies, { from: "app-a", to: "app-b", evidence: [] }] };
+        const r = reconcile(at({ "app-a": m, "app-b": "deprecated" }), reality);
+        const d = r.diffs.find((x) => x.kind === "deprecated-provider");
+        expect(d).toMatchObject({ severity: "violation", consumer: "app-a", provider: "app-b", blocksVerified: m === "locked" });
+      });
+    }
+
+    it("意图图里已有的依赖不重复报告", () => {
+      const r = reconcile(at({ "base-lib": "deprecated", "app-a": "locked" }), baseline());
+      expect(r.diffs.filter((d) => d.kind === "deprecated-provider")).toEqual([]);
+    });
+  });
+
+  describe("使用方成熟度的宽严（ADR-0010）", () => {
+    const reality = (): RealityGraph => ({
+      ...baseline(),
+      dependencies: [...baseline().dependencies, { from: "app-a", to: "app-b", evidence: [] }],
+      penetrations: [{ from: "app-a", to: "base-lib", file: "src/a/index.ts", target: "src/base/internal.ts" }],
+    });
+
+    it("stale 使用方按严格处理", () => {
+      const r = reconcile(at({ "app-a": "stale" }), reality());
+      expect(r.diffs.map((d) => [d.kind, d.severity, d.blocksVerified])).toEqual([
+        ["undeclared-dependency", "violation", true],
+        ["penetration", "violation", true],
+      ]);
+    });
+
+    it("deprecated 使用方按宽松处理", () => {
+      const r = reconcile(at({ "app-a": "deprecated" }), reality());
+      expect(r.diffs.map((d) => [d.kind, d.severity, d.blocksVerified])).toEqual([
+        ["undeclared-dependency", "hint", false],
+        ["penetration", "hint", false],
+      ]);
+    });
   });
 });

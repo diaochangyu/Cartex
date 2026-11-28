@@ -56,8 +56,9 @@ describe("store", () => {
       criteria: [{ id: "c-1", text: "启动时打印版本", confirmed: false }],
     };
     store.createNode(node);
-    const edge: DependsEdge = { id: "app-c--depends--base-lib", kind: "depends", from: "app-c", to: "base-lib", via: "call", uses: ["api"], maturity: "draft", origin: "ai", reviewed: false };
+    const edge: DependsEdge = { id: "app-c--depends--base-lib", kind: "depends", from: "app-c", to: "base-lib", via: "call", uses: ["api"], origin: "ai", reviewed: false };
     store.createEdge(edge);
+    store.align([edge.id], "missing");
     store.saveNote({ id: "n-3", target: { edge: edge.id }, status: "open", author: "ai", body: "为什么需要 api？\n" });
     store.saveMilestone({ ...graph.milestones.get("m1")!, targets: { "app-c": "locked" } });
 
@@ -69,7 +70,7 @@ describe("store", () => {
     const after = validateDir(dir);
     expect(after.issues).toEqual([]);
     expect(after.graph.nodes.get("app-c")).toEqual(node);
-    expect(after.graph.edges.get(edge.id)).toEqual(edge);
+    expect(after.graph.edges.get(edge.id)).toEqual({ ...edge, aligned: { api: after.graph.fingerprints.get("base-lib#api") } });
     expect(after.graph.notes.get("n-3")).toMatchObject({ target: { edge: edge.id }, body: "为什么需要 api？\n" });
     expect(after.graph.milestones.get("m1")?.targets).toEqual({ "app-c": "locked" });
   });

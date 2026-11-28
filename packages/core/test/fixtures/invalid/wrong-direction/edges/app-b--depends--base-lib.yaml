@@ -1,5 +1,9 @@
 via: call
-uses: [api, events]
-maturity: draft
+uses:
+  - api
+  - events
 origin: human
 reviewed: true
+aligned:
+  api: c4a6c7868bef
+  events: 2182a6f5b173

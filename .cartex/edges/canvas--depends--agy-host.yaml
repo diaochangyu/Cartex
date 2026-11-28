@@ -1,5 +1,7 @@
 via: call
-uses: [mcp-apps]
-maturity: draft
+uses:
+  - mcp-apps
 origin: human
 reviewed: true
+aligned:
+  mcp-apps: a69a980f701a

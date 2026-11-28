@@ -1,9 +1,10 @@
 // validate：在读取阶段的结构校验之上，做跨实体的一致性检查。
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { alignmentReport } from "./alignment.ts";
 import { hasErrors, type Issue } from "./issues.ts";
 import { ruleViolations, selectorProblem, toList } from "./rules.ts";
-import { edgeId, type CartexEdge, type CartexNode, type IntentGraph, type ModuleNode } from "./schema.ts";
+import { BUILTIN_KIND_AXIS, edgeId, type CartexEdge, type CartexNode, type IntentGraph, type ModuleNode } from "./schema.ts";
 import { readIntentGraph } from "./store.ts";
 
 export interface ValidateOptions {
@@ -57,7 +58,10 @@ export function validate(graph: IntentGraph, options: ValidateOptions = {}): Iss
   const nodeFile = (id: string) => `nodes/${id}.yaml`;
   const edgeFile = (id: string) => `edges/${id}.yaml`;
 
-  // ---- system：规则选择器、规则 ID ----
+  // ---- system：保留维度名、规则选择器、规则 ID ----
+  if (BUILTIN_KIND_AXIS in system.axes) {
+    err("axis", `维度名 ${BUILTIN_KIND_AXIS} 是内置维度（按节点种类选择，如 kind:external），不能自定义`, "system", "system.yaml");
+  }
   const ruleIds = new Set<string>();
   for (const rule of system.rules) {
     if (ruleIds.has(rule.id)) err("duplicate", `规则 ID ${rule.id} 重复`, rule.id, "system.yaml");
@@ -187,6 +191,33 @@ export function validate(graph: IntentGraph, options: ValidateOptions = {}): Iss
         err(v.code, `依赖 ${edge.id} 违反规则 ${v.rule.id}（${v.explanation}）`, edge.id, file);
       }
     }
+  }
+
+  // ---- 契约对齐（ADR-0013）----
+  const report = alignmentReport(graph);
+  const maturityOf = (id: string) => {
+    const n = nodes.get(id);
+    return n?.kind === "module" ? n.maturity : undefined;
+  };
+  for (const a of report.edges) {
+    const file = edgeFile(a.edge);
+    if (!nodes.has(a.consumer) || !nodes.has(a.provider)) continue;
+    if (a.extraneous.length) warn("alignment", `依赖 ${a.edge} 记录了已不再使用的接口指纹：${a.extraneous.join("、")}；运行 cartex align ${a.edge}`, a.edge, file);
+    const missing = a.interfaces.filter((i) => i.status === "unrecorded").map((i) => i.interface);
+    if (missing.length) warn("alignment", `依赖 ${a.edge} 缺少接口 ${missing.join("、")} 的契约指纹；运行 cartex align --missing 建立基线`, a.edge, file);
+    const changed = a.interfaces.filter((i) => i.status === "misaligned").map((i) => `${a.provider}#${i.interface}`);
+    if (!changed.length) continue;
+    const m = maturityOf(a.consumer);
+    const consequence =
+      m === "locked" || m === "verified"
+        ? `${a.consumer} 是 ${m}，传播规则应将其置为 stale`
+        : m === "stale"
+          ? `${a.consumer} 已是 stale`
+          : `${a.consumer} 是 ${m ?? "非模块"}，只标记为未对齐，成熟度不变`;
+    warn("alignment", `依赖 ${a.edge} 未对齐：${changed.join("、")} 的契约已变化（${consequence}）`, a.edge, file);
+  }
+  for (const id of report.staleResolved) {
+    warn("alignment", `模块 ${id} 是 stale，但已没有未对齐的依赖：可由人恢复为 locked，或由探针验证为 verified`, id, nodeFile(id));
   }
 
   // ---- 里程碑 ----

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AccessesEdgeFileSchema,
   DependsEdgeFileSchema,
   NodeFileSchema,
   NoteFrontmatterSchema,
@@ -56,8 +57,20 @@ describe("schema", () => {
     expect(SystemSchema.parse({ schema: "cartex/v0", name: "n", summary: "s" })).toMatchObject({ axes: {}, rules: [], principles: [] });
   });
 
-  it("defaults depends edges to via: call and draft", () => {
-    expect(DependsEdgeFileSchema.parse({ origin: "human" })).toMatchObject({ via: "call", uses: [], maturity: "draft" });
+  it("defaults depends edges to via: call and has no edge maturity", () => {
+    expect(DependsEdgeFileSchema.parse({ origin: "human" })).toEqual({ via: "call", uses: [], origin: "human", reviewed: false });
+    expect(DependsEdgeFileSchema.safeParse({ origin: "human", maturity: "draft" }).success).toBe(false);
+  });
+
+  it("accepts an optional data flow on depends but not on accesses", () => {
+    expect(DependsEdgeFileSchema.parse({ origin: "human", flow: "to-provider" }).flow).toBe("to-provider");
+    expect(DependsEdgeFileSchema.safeParse({ origin: "human", flow: "forward" }).success).toBe(false);
+    expect(AccessesEdgeFileSchema.safeParse({ origin: "human", mode: "read", flow: "to-consumer" }).success).toBe(false);
+  });
+
+  it("only accepts tool-written 12-hex fingerprints", () => {
+    expect(DependsEdgeFileSchema.safeParse({ origin: "human", aligned: { api: "0123456789ab" } }).success).toBe(true);
+    expect(DependsEdgeFileSchema.safeParse({ origin: "human", aligned: { api: "v2" } }).success).toBe(false);
   });
 
   it("validates note targets", () => {

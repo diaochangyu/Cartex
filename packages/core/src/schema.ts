@@ -108,12 +108,20 @@ export const NodeFileSchema = z.discriminatedUnion("kind", [
 
 export const EdgeKindSchema = z.enum(["depends", "accesses", "informs"]);
 
+/** 契约指纹：契约内容 sha256 的前 12 位十六进制（见 ADR-0013）。 */
+export const FingerprintSchema = z.string().regex(/^[0-9a-f]{12}$/, "契约指纹必须是 12 位十六进制，由 cartex align 写入");
+
+/** 使用方对齐时记录的提供方契约指纹：接口 ID → 指纹。只能由工具写入。 */
+const AlignedSchema = z.record(LocalIdSchema, FingerprintSchema);
+
 export const DependsEdgeFileSchema = z.strictObject({
   /** call 普通调用；implements 插件实现扩展点；data 使用产物；event 订阅事件。 */
   via: z.enum(["call", "implements", "data", "event"]).default("call"),
   uses: z.array(LocalIdSchema).default([]),
-  maturity: MaturitySchema.default("draft"),
+  /** 数据实际流向（ADR-0001）：不写表示未说明。 */
+  flow: z.enum(["to-consumer", "to-provider", "both"]).optional(),
   ...governance,
+  aligned: AlignedSchema.optional(),
 });
 
 export const AccessesEdgeFileSchema = z.strictObject({
@@ -121,6 +129,7 @@ export const AccessesEdgeFileSchema = z.strictObject({
   /** 用到数据节点的哪些接口；为空表示整体。 */
   uses: z.array(LocalIdSchema).default([]),
   ...governance,
+  aligned: AlignedSchema.optional(),
 });
 
 export const InformsEdgeFileSchema = z.strictObject({
@@ -135,8 +144,10 @@ export const EDGE_FILE_SCHEMAS = {
 
 // ---------- system ----------
 
-/** 选择器：节点 ID，或 `axis:value`。 */
-export const SelectorSchema = z.string().regex(/^[a-z0-9-]+(?::[a-z0-9-]+)?$/, "选择器必须是节点 ID 或 axis:value");
+/** 选择器：节点 ID，或 `<维度>:<值>`；`kind` 是所有节点都有的内置维度（ADR-0014）。 */
+export const SelectorSchema = z.string().regex(/^[a-z0-9-]+(?::[a-z0-9-]+)?$/, "选择器必须是节点 ID 或 <维度>:<值>");
+/** 内置维度名，不能用作自定义维度。 */
+export const BUILTIN_KIND_AXIS = "kind";
 const SelectorsSchema = z.union([SelectorSchema, z.array(SelectorSchema).min(1)]);
 
 export const RuleSchema = z
@@ -242,6 +253,8 @@ export interface IntentGraph {
   edges: Map<string, CartexEdge>;
   milestones: Map<string, Milestone>;
   notes: Map<string, Note>;
+  /** 每个接口当前的契约指纹，键为 `<节点ID>#<接口ID>`；读取时由 store 计算。 */
+  fingerprints: Map<string, string>;
 }
 
 // ---------- 依赖 ID ----------

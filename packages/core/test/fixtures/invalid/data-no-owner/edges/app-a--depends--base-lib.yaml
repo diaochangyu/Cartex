@@ -1,5 +1,7 @@
 via: call
-uses: [api]
-maturity: draft
+uses:
+  - api
 origin: human
 reviewed: true
+aligned:
+  api: c4a6c7868bef

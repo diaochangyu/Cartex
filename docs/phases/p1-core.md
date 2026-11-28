@@ -19,7 +19,7 @@
    - `slice(nodeId)`：按 ADR 与 GLOSSARY 产出上下文切片：原则与规则置顶、全局位置、本节点职责与领地（paths / public）、直接相邻节点的接口与契约等级、未关闭批注、验收条款。同时提供结构化结果和面向 LLM 的 Markdown 渲染。
    - `impact(nodeId | nodeId#interfaceId)`：直接使用方（依赖方、访问方、实现方）列为"将变为 stale"，更远的列为"可能受影响"。
    - `propagateStale(changedContracts)`：按 ADR-0005 返回应变为 stale 的节点。
-4. **reconcile**：在 core 中定义 `RealityGraph` 类型（模块级依赖、穿透记录、未归属文件），实现与意图图的对账，按第三轮 Q9 的差异表与成熟度规则输出差异列表。P1 只用测试夹具提供现实图，探针在后续阶段实现。
+4. **reconcile**：在 core 中定义 `RealityGraph` 类型（模块级依赖、穿透记录、未归属文件），实现与意图图的对账，按[对账差异表](../design/reconciliation.md)（源自第三轮 Q9）与成熟度规则输出差异列表。P1 只用测试夹具提供现实图，探针在后续阶段实现。
 
 ### packages/cli（新增）
 
@@ -34,7 +34,7 @@
 3. `packages/core/test/fixtures/` 下每类错误至少有一个无效夹具：悬空连线、不存在的接口、错误的关系方向、`forbid` 违规、`only` 违规、数据节点无属主、里程碑引用不存在、试图修改 ID。每个夹具都让 `validate` 返回非零，并给出可读的具体信息。
 4. `cartex slice canvas` 的输出包含：原则、规则、canvas 的 paths、mcp 与 core 的接口、指向 canvas 的 informs 来源。
 5. `cartex impact core` 把 probes、infer、eval、mcp、canvas 和 cli 列为将变为 stale。
-6. reconcile 对 Q9 表中的每一行至少有一个测试（draft 与 locked 两种使用方都要覆盖）。
+6. reconcile 对 [Q9 表](../design/reconciliation.md)中的每一行至少有一个测试（draft 与 locked 两种使用方都要覆盖）。
 7. 包之间没有引用对方内部文件；core 不依赖任何其他 `@cartex/*` 包。
 8. 新出现的术语已写入 `GLOSSARY.md`；难以逆转的决定已写成 ADR。
 9. 以一个或多个 commit 提交，commit message 说明做了什么。

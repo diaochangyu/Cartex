@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { basename, join } from "node:path";
 import { parse, stringify } from "yaml";
 import type { z } from "zod";
+import { computeFingerprints, isUsingEdge, realign } from "./alignment.ts";
 import { CartexError, type Issue } from "./issues.ts";
 import {
   EDGE_FILE_SCHEMAS,
@@ -130,6 +131,7 @@ export function readIntentGraph(root: string): ReadResult {
     edges: new Map(),
     milestones: new Map(),
     notes: new Map(),
+    fingerprints: new Map(),
   };
 
   if (!existsSync(root)) {
@@ -163,6 +165,8 @@ export function readIntentGraph(root: string): ReadResult {
     }
     graph.nodes.set(id, { ...r.data, id } as CartexNode);
   }
+
+  graph.fingerprints = computeFingerprints(graph.nodes.values(), root);
 
   // edges
   for (const f of listFiles(root, "edges", ".yaml")) {
@@ -333,6 +337,27 @@ export class IntentStore {
   private writeEdge(edge: CartexEdge): void {
     const content = EDGE_FILE_SCHEMAS[edge.kind].parse(withoutKeys(edge, ["id", "kind", "from", "to"]));
     this.write(`edges/${edge.id}.yaml`, stringify(content));
+  }
+
+  /**
+   * 把依赖上记录的契约指纹更新为提供方当前的契约（ADR-0013）。
+   * mode = "all"：整体重新对齐；mode = "missing"：只补上还没有记录的接口，保留已有记录（用于建立基线）。
+   * 返回实际改动过的依赖 ID。谁有权对已锁定使用方的依赖重新对齐，由上层工具决定。
+   */
+  align(edgeIds: readonly string[] | "all-edges", mode: "all" | "missing" = "all"): string[] {
+    const { graph } = this.read();
+    const ids = edgeIds === "all-edges" ? [...graph.edges.values()].filter(isUsingEdge).map((e) => e.id) : edgeIds;
+    const changed: string[] = [];
+    for (const id of ids) {
+      const edge = graph.edges.get(id);
+      if (!edge) throw new CartexError("not-found", `依赖 ${id} 不存在`);
+      if (!isUsingEdge(edge)) throw new CartexError("bad-target", `依赖 ${id} 是 ${edge.kind}，没有契约可对齐`);
+      const next = realign(graph, id, mode);
+      if (JSON.stringify(next) === JSON.stringify(edge.aligned ?? {})) continue;
+      this.updateEdge(id, { ...edge, aligned: next });
+      changed.push(id);
+    }
+    return changed;
   }
 
   saveMilestone(milestone: Milestone): void {

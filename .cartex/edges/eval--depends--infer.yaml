@@ -1,5 +1,7 @@
 via: call
-uses: [infer]
-maturity: draft
+uses:
+  - infer
 origin: human
 reviewed: true
+aligned:
+  infer: 04efebd65413

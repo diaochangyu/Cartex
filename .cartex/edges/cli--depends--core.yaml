@@ -1,5 +1,11 @@
 via: call
-uses: [schema, store, graph]
-maturity: draft
+uses:
+  - schema
+  - store
+  - graph
 origin: ai
 reviewed: false
+aligned:
+  schema: e9b0791e1fa8
+  store: 356cda5e4ad1
+  graph: 41073ce9c1c4
