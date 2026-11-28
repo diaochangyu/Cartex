@@ -1,0 +1,11 @@
+kind: module
+name: UI
+summary: workspace 包形式的界面库。
+maturity: draft
+origin: human
+reviewed: true
+axes: { layer: app }
+paths: ["packages/ui/**"]
+public: ["packages/ui/src/index.ts"]
+interfaces:
+  - { id: widgets, level: L0, summary: "组件" }

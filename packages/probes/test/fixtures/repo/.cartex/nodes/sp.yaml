@@ -1,0 +1,7 @@
+kind: spike
+name: 探索
+question: 某件事是否可行？
+status: open
+paths: ["spikes/sp/**"]
+origin: human
+reviewed: true

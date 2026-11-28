@@ -21,7 +21,7 @@ function baseline(): RealityGraph {
 const intent = loadFixture();
 const at = (maturities: Record<string, Maturity>): IntentGraph => withMaturity(intent, maturities);
 
-describe("reconcile (Q9 差异表)", () => {
+describe("[AC:core-5] reconcile (Q9 差异表)", () => {
   it("reports nothing when reality matches intent", () => {
     const r = reconcile(intent, baseline());
     expect(r.diffs).toEqual([]);

@@ -58,9 +58,19 @@ export {
   type Diff,
   type DiffKind,
   type DiffSeverity,
-  type RealityDependency,
-  type RealityEvidence,
-  type RealityGraph,
-  type RealityPenetration,
   type ReconcileResult,
 } from "./reconcile.ts";
+export type {
+  ClaimConflict,
+  CoverageMatrix,
+  CriterionCoverage,
+  CriterionCoverageStatus,
+  RealityDependency,
+  RealityEvidence,
+  RealityGraph,
+  RealityPenetration,
+  TestResult,
+  TestStatus,
+  UnmappedPackage,
+} from "./reality.ts";
+export { detectRenames, type RenameSuspect } from "./renames.ts";

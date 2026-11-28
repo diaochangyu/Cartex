@@ -31,7 +31,7 @@ describe("contract alignment (ADR-0013)", () => {
     expect(r.unrecorded).toEqual([]);
   });
 
-  it("marks direct users misaligned when a provider contract changes; only locked / verified should become stale", () => {
+  it("[AC:core-4] marks direct users misaligned when a provider contract changes; only locked / verified should become stale", () => {
     const dir = tempCopy();
     rewrite(join(dir, "nodes/base-lib.yaml"), '"基础 API"', '"基础 API，新增分页"');
     const g = readIntentGraph(dir).graph;

@@ -1,0 +1,9 @@
+schema: cartex/v0
+name: Probe Fixture
+summary: 用真实代码触发对账差异表每一行的夹具仓库。
+axes:
+  layer:
+    values: [base, app]
+rules:
+  - id: base-is-bottom
+    forbid: { from: "layer:base", to: "layer:app" }

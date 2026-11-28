@@ -14,6 +14,9 @@ pnpm exec cartex validate .cartex      # 校验意图图，有错误时退出码
 pnpm exec cartex slice canvas          # 节点的上下文切片（--json 输出结构化结果）
 pnpm exec cartex impact core#schema    # 修改节点或接口的影响范围
 pnpm exec cartex align --missing       # 为依赖建立契约指纹基线（ADR-0013）
+pnpm exec cartex scan                  # 扫描代码得到现实图，与意图图对账
+pnpm exec cartex verify core           # 运行 verify_cmd，输出验收覆盖矩阵
+pnpm exec cartex validate --base HEAD  # 与 Git 基线对比，发现节点文件被改名
 pnpm graph                             # cartex render，输出 mermaid 视图
 pnpm typecheck && pnpm test            # 即 pnpm -r typecheck / pnpm -r test
 ```

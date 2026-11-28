@@ -2,9 +2,15 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { scan, verify, writeCoverageSnapshot, writeRealitySnapshot } from "@cartex/probes";
 import {
   CartexError,
   IntentStore,
+  detectRenames,
+  reconcile,
+  type CoverageMatrix,
+  type Diff,
+  type Issue,
   ROLE_LABEL,
   edgeAlignment,
   formatIssue,
@@ -16,6 +22,7 @@ import {
   type ImpactEntry,
   type ImpactResult,
 } from "@cartex/core";
+import { baseNodeFiles, currentNodeFiles } from "./git.ts";
 import { renderGraphMarkdown } from "./render.ts";
 
 export interface CliIO {
@@ -31,7 +38,8 @@ const defaultIO: CliIO = {
 };
 
 export const USAGE = `用法：
-  cartex validate [dir]                     校验意图图（默认：向上查找最近的 .cartex/）
+  cartex validate [dir] [--base ref]        校验意图图（默认：向上查找最近的 .cartex/）；
+                                            --base 与 Git 基线对比，发现节点文件被改名
   cartex slice <id> [--json] [--dir d]      输出节点的上下文切片
   cartex impact <id>[#interface] [--json] [--dir d]
                                             输出修改节点或接口的影响范围
@@ -39,7 +47,9 @@ export const USAGE = `用法：
   cartex align --missing [--dir d]          为还没有契约指纹的依赖建立基线（不改动已有记录）
   cartex align <edge>... [--confirm-no-impact] [--dir d]
                                             按提供方当前契约重新对齐依赖；使用方已锁定时
-                                            需由人加 --confirm-no-impact（ADR-0013）`;
+                                            需由人加 --confirm-no-impact（ADR-0013）
+  cartex scan [--json] [--dir d]            扫描代码得到现实图并与意图图对账；有违规时退出码非零
+  cartex verify [node] [--json] [--dir d]   运行 verify_cmd，输出验收覆盖矩阵`;
 
 /** 从 cwd 向上查找 `.cartex/`；找不到时返回 cwd/.cartex。 */
 export function findCartexDir(cwd: string): string {
@@ -72,6 +82,48 @@ export function formatImpact(r: ImpactResult): string {
   return lines.join("\n");
 }
 
+const SEVERITY_ICON = { violation: "❌", hint: "💡", info: "·" } as const;
+
+export function formatScan(
+  diffs: readonly Diff[],
+  r: { counts: Record<"info" | "hint" | "violation", number>; coverage: { totalFiles: number; unownedFiles: number; ownedRatio: number }; observability: { observable: number; unobservable: number; observableRatio: number } },
+  conflicts: readonly { file: string; claimants: string[] }[],
+): string {
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const lines = [
+    `对账结果：违规 ${r.counts.violation}，提示 ${r.counts.hint}，信息 ${r.counts.info}`,
+    `认领覆盖率：${pct(r.coverage.ownedRatio)}（${r.coverage.totalFiles - r.coverage.unownedFiles}/${r.coverage.totalFiles} 个源码文件）`,
+    `可观测比例：${pct(r.observability.observableRatio)}（${r.observability.observable}/${r.observability.observable + r.observability.unobservable} 条意图依赖）`,
+  ];
+  if (conflicts.length) {
+    lines.push("", "认领冲突（一个文件只能属于一个节点）：");
+    for (const c of conflicts) lines.push(`- ❌ ${c.file}：${c.claimants.join("、")}`);
+  }
+  for (const sev of ["violation", "hint", "info"] as const) {
+    const group = diffs.filter((d) => d.severity === sev);
+    if (!group.length) continue;
+    lines.push("", { violation: "违规：", hint: "提示：", info: "信息：" }[sev]);
+    for (const d of group) {
+      const where = d.evidence?.[0] ? `（${d.evidence[0].file}${d.evidence[0].line ? `:${d.evidence[0].line}` : ""}）` : "";
+      lines.push(`- ${SEVERITY_ICON[sev]} ${d.message}${where}${d.blocksVerified ? " [不能变绿]" : ""}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+const COVERAGE_LABEL = { covered: "✅ 已覆盖", failing: "❌ 测试未通过", uncovered: "⚠️ 无对应测试" } as const;
+
+export function formatCoverage(m: CoverageMatrix): string {
+  const lines = [`${m.node}：${m.complete ? "✅ 全部条款已覆盖" : "❌ 未全部覆盖"}（测试 ${m.tests.length} 个，命令退出码 ${m.exitCode}）`];
+  if (!m.criteria.length) lines.push("- （没有验收条款）");
+  for (const c of m.criteria) {
+    const passed = c.tests.filter((t) => t.status === "passed").length;
+    lines.push(`- ${c.criterion} ${c.confirmed ? "" : "[待人确认] "}${COVERAGE_LABEL[c.status]}（通过 ${passed}/${c.tests.length}）`);
+  }
+  for (const u of m.unknownTags) lines.push(`- ⚠️ 测试 "${u.test}" 引用了不存在的条款 ${u.criterion}`);
+  return lines.join("\n");
+}
+
 /** 运行一条命令，返回退出码。 */
 export async function run(argv: readonly string[], io: CliIO = defaultIO): Promise<number> {
   const [command, ...rest] = argv;
@@ -86,6 +138,7 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         out: { type: "string" },
         missing: { type: "boolean", default: false },
         "confirm-no-impact": { type: "boolean", default: false },
+        base: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -106,6 +159,19 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
       case "validate": {
         const dir = dirOf(positionals[0] ?? values.dir);
         const r = validateDir(dir);
+        if (values.base) {
+          for (const s of detectRenames(baseNodeFiles(dir, values.base), currentNodeFiles(dir))) {
+            const issue: Issue = {
+              code: "immutable-id",
+              severity: "error",
+              message: `节点 ${s.from} 似乎被改名为 ${s.to}（与 ${values.base} 相比，内容相似度 ${s.similarity.toFixed(2)}）：ID 创建后不可修改（ADR-0002）；请恢复文件名 nodes/${s.from}.yaml，只修改 name 字段`,
+              file: `nodes/${s.to}.yaml`,
+              entity: s.to,
+            };
+            r.issues.push(issue);
+            r.ok = false;
+          }
+        }
         for (const i of r.issues) io.out(formatIssue(i));
         const errors = r.issues.filter((i) => i.severity === "error").length;
         const warnings = r.issues.length - errors;
@@ -175,6 +241,38 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         const changed = store.align(positionals, "all");
         for (const id of positionals) io.out(changed.includes(id) ? `已重新对齐：${id}` : `无需改动：${id}`);
         return 0;
+      }
+      case "scan": {
+        const dir = dirOf(values.dir);
+        const repoRoot = dirname(dir);
+        const v = validateDir(dir);
+        if (!v.ok) io.err(`⚠️ 意图图存在错误，对账结果可能不完整；运行 cartex validate 查看`);
+        const reality = scan(repoRoot, v.graph);
+        writeRealitySnapshot(dir, reality);
+        const result = reconcile(v.graph, reality);
+        const conflicts = reality.claimConflicts ?? [];
+        if (values.json) io.out(JSON.stringify({ reality, reconcile: result }, null, 2));
+        else io.out(formatScan(result.diffs, result, conflicts));
+        return result.counts.violation > 0 || conflicts.length > 0 ? 1 : 0;
+      }
+      case "verify": {
+        const dir = dirOf(values.dir);
+        const repoRoot = dirname(dir);
+        const { graph } = validateDir(dir);
+        const targets = positionals.length
+          ? positionals
+          : [...graph.nodes.values()].filter((n) => n.kind === "module" && n.verify_cmd).map((n) => n.id);
+        if (!targets.length) {
+          io.err("没有声明 verify_cmd 的模块");
+          return 1;
+        }
+        const matrices = targets.map((id) => {
+          const m = verify(repoRoot, graph, id);
+          writeCoverageSnapshot(dir, m);
+          return m;
+        });
+        io.out(values.json ? JSON.stringify(matrices, null, 2) : matrices.map(formatCoverage).join("\n\n"));
+        return matrices.every((m) => m.complete) ? 0 : 1;
       }
       default:
         io.err(`未知命令 ${command}\n\n${USAGE}`);

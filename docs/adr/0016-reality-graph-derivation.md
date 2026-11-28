@@ -1,0 +1,3 @@
+# 现实图的推导规则
+
+现实图由 `packages/probes` 确定性推导，规则固定如下。**文件清单**取 `git ls-files --cached --others --exclude-standard`，不在 Git 仓库中时退回到遍历目录；只有源码扩展名（`.ts .tsx .mts .cts .js .jsx .mjs .cjs`）参与认领和覆盖率。**认领**按节点的 `paths` glob 进行：模块和探索都可以认领文件，测试文件同样由所属模块认领；探索认领的文件不计入未归属文件，但它们的 import 不汇总为依赖，因为探索不是模块。**解析**用 `oxc-parser`，收集静态 import / export from、动态 `import()`、`require()` 与 `typeof import()`，**包括 `import type`**，因为类型依赖同样是对提供方契约的依赖；没有选用 TypeScript 编译器 API，是因为 TypeScript 7 不提供 JS API，而 Node 的类型擦除会丢掉 `import type`。**定位**：相对路径按 NodeNext 习惯解析（`.js` 可指向 `.ts`），workspace 包按其 `package.json` 的 `exports` / `main` 找到入口，第三方包按外部节点的 `packages` 映射，`node:` 内置模块忽略，其余第三方包列为未映射的包、不参与对账。**穿透**指引用了其他模块中不在其 `public` 内的文件，包括 `@scope/pkg/src/x` 这类子路径引用。暂不支持 tsconfig `paths` 别名，用到别名的引用会被当作未映射的包；需要时再补。

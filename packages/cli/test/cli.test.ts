@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -168,6 +169,91 @@ describe("cartex align", () => {
     expect(confirmed.code).toBe(0);
     // 成熟度不由 align 改变
     expect(readFileSync(join(dir, "nodes/probes.yaml"), "utf8")).toContain("maturity: locked");
+  });
+});
+
+/** 在临时目录中写一个小仓库：files 的键是相对路径。 */
+function tinyRepo(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "cartex-repo-"));
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(join(dir, f, ".."), { recursive: true });
+    writeFileSync(join(dir, f), text);
+  }
+  return dir;
+}
+
+const TINY: Record<string, string> = {
+  ".cartex/system.yaml": 'schema: cartex/v0\nname: Tiny\nsummary: 小仓库\naxes:\n  layer:\n    values: [base, app]\nrules:\n  - id: base-is-bottom\n    forbid: { from: "layer:base", to: "layer:app" }\n',
+  ".cartex/nodes/base.yaml": 'kind: module\nname: Base\nsummary: 基础\nmaturity: draft\norigin: human\naxes: { layer: base }\npaths: ["src/base/**"]\npublic: ["src/base/index.ts"]\n',
+  ".cartex/nodes/app.yaml": 'kind: module\nname: App\nsummary: 应用\nmaturity: draft\norigin: human\naxes: { layer: app }\npaths: ["src/app/**"]\npublic: ["src/app/index.ts"]\n',
+  "src/app/index.ts": 'import "../base/index.ts";\nexport const app = 1;\n',
+  "src/base/index.ts": "export const base = 1;\n",
+};
+
+describe("cartex scan", () => {
+  it("reconciles this repository without violations and lists unobservable dependencies", async () => {
+    const r = await cli(["scan"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("违规 0");
+    expect(r.out).toMatch(/认领覆盖率：\d+%/);
+    for (const e of ["eval--depends--llm", "infer--depends--llm", "mcp--depends--canvas"]) expect(r.out).toContain(`无法观测：${e}`);
+    const json = JSON.parse((await cli(["scan", "--json"])).out);
+    const deps = json.reality.dependencies.map((d: { from: string; to: string }) => `${d.from}->${d.to}`);
+    expect(deps).toEqual(expect.arrayContaining(["cli->core", "cli->probes", "probes->core"]));
+  });
+
+  it("exits non-zero when code violates a rule", async () => {
+    const dir = tinyRepo({ ...TINY, "src/base/index.ts": 'import { app } from "../app/index.ts";\nexport const base = app;\n' });
+    const r = await cli(["scan", "--dir", join(dir, ".cartex")]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("违反规则 base-is-bottom");
+    expect(r.out).toContain("src/base/index.ts:1");
+    expect(readFileSync(join(dir, ".cartex/.runtime/reality.json"), "utf8")).toContain('"from": "base"');
+  });
+});
+
+describe("cartex verify", () => {
+  it("shows every core acceptance criterion covered by a passing [AC:…] test", async () => {
+    const r = await cli(["verify", "core"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("core：✅ 全部条款已覆盖");
+    for (const id of ["core-1", "core-2", "core-3", "core-4", "core-5"]) expect(r.out).toMatch(new RegExp(`- ${id} .*✅ 已覆盖`));
+  }, 60_000);
+});
+
+describe("cartex validate --base", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { cwd, stdio: "ignore" });
+
+  function repoAtBase(): string {
+    const dir = tinyRepo(TINY);
+    git(dir, "init", "-q");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "base");
+    return dir;
+  }
+
+  it("reports a renamed node file as an attempt to change its ID", async () => {
+    const dir = repoAtBase();
+    renameSync(join(dir, ".cartex/nodes/app.yaml"), join(dir, ".cartex/nodes/application.yaml"));
+    const text = readFileSync(join(dir, ".cartex/nodes/application.yaml"), "utf8").replace("name: App", "name: Application");
+    writeFileSync(join(dir, ".cartex/nodes/application.yaml"), text);
+    const r = await cli(["validate", join(dir, ".cartex"), "--base", "HEAD"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("节点 app 似乎被改名为 application");
+  });
+
+  it("accepts unchanged graphs and plain additions", async () => {
+    const dir = repoAtBase();
+    expect((await cli(["validate", join(dir, ".cartex"), "--base", "HEAD"])).code).toBe(0);
+    writeFileSync(join(dir, ".cartex/nodes/extra.yaml"), "kind: external\nname: Extra\nsummary: 新的外部节点\norigin: human\n");
+    expect((await cli(["validate", join(dir, ".cartex"), "--base", "HEAD"])).code).toBe(0);
+  });
+
+  it("fails clearly outside Git", async () => {
+    const r = await cli(["validate", join(tinyRepo(TINY), ".cartex"), "--base", "HEAD"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Git");
   });
 });
 

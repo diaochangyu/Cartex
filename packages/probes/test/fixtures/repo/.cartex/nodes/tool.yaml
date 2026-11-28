@@ -1,0 +1,11 @@
+kind: module
+name: Tool
+summary: 工具。
+maturity: draft
+origin: human
+reviewed: true
+axes: { layer: app }
+paths: ["src/tool/**", "src/shared/**"]
+public: ["src/tool/index.ts"]
+interfaces:
+  - { id: bundle, level: L0, summary: "构建产物" }

@@ -1,0 +1,7 @@
+kind: external
+name: Cache
+summary: 没有声明 packages 的外部服务。
+origin: human
+reviewed: true
+interfaces:
+  - { id: get, level: L0, summary: "读取" }

@@ -5,7 +5,7 @@ import { loadFixture, loadRepo } from "./helpers.ts";
 describe("slice", () => {
   const g = loadFixture();
 
-  it("puts principles and rules first, then position, territory and neighbours", () => {
+  it("[AC:core-3] puts principles and rules first, then position, territory and neighbours", () => {
     const s = slice(g, "app-a");
     expect(s.principles).toEqual(["错误信息必须面向最终用户可读。"]);
     expect(s.rules.map((r) => r.id)).toEqual(["base-is-bottom", "llm-only-in-app-a"]);
@@ -23,7 +23,7 @@ describe("slice", () => {
     expect(s.milestones).toEqual([{ id: "m1", name: "第一阶段", target: "locked" }]);
   });
 
-  it("includes only unclosed notes", () => {
+  it("[AC:core-3] includes only unclosed notes", () => {
     expect(slice(g, "app-a").notes.map((n) => [n.id, n.on])).toEqual([["n-1", "app-a#run"]]);
   });
 
@@ -34,7 +34,7 @@ describe("slice", () => {
     expect(s.providers.map((p) => [p.node.id, p.kind, p.detail])).toEqual([["store-db", "accesses", "write"]]);
   });
 
-  it("renders Markdown for LLMs with principles before rules before everything else", () => {
+  it("[AC:core-3] renders Markdown for LLMs with principles before rules before everything else", () => {
     const md = renderSliceMarkdown(slice(g, "app-a"));
     const order = ["## 原则（未检测）", "## 规则", "## 全局位置", "## 本节点", "## 提供方", "## 使用方", "## 启发来源", "## 未关闭的批注", "## 验收条款"];
     const positions = order.map((h) => md.indexOf(h));

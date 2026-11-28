@@ -12,7 +12,7 @@ describe("impact", () => {
     expect(() => parseImpactTarget("a#b#c")).toThrow();
   });
 
-  it("lists direct users as stale and farther users as may-be-affected", () => {
+  it("[AC:core-4] lists direct users and farther users as may-be-affected", () => {
     const r = impact(g, "store-db");
     expect(r.direct.map((s) => [s.node, s.roles])).toEqual([["base-lib", ["accessor"]]]);
     expect(r.mayBeAffected.map((m) => [m.node, m.distance])).toEqual([
@@ -43,7 +43,7 @@ describe("impact", () => {
     expect(() => impact(g, "base-lib#nope")).toThrow(/nope/);
   });
 
-  it("marks locked direct users stale and draft direct users misaligned", () => {
+  it("[AC:core-4] marks locked direct users stale and draft direct users misaligned", () => {
     const r = impact(g, "base-lib");
     expect(r.direct.map((d) => [d.node, d.maturity, d.effect])).toEqual([
       ["app-a", "draft", "misaligned"],
@@ -64,7 +64,7 @@ describe("impact", () => {
 describe("propagateStale", () => {
   const g = loadFixture();
 
-  it("marks only locked / verified direct users of the changed contract (one hop)", () => {
+  it("[AC:core-4] marks only locked / verified direct users of the changed contract (one hop)", () => {
     expect(propagateStale(g, [{ node: "store-db", interface: "tables" }])).toEqual(["base-lib"]);
     expect(propagateStale(g, [{ node: "base-lib", interface: "events" }])).toEqual(["app-b"]);
     // app-a 是 draft：不变为 stale

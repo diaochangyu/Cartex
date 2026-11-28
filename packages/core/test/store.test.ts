@@ -2,7 +2,7 @@ import { cpSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CartexError, IntentStore, readIntentGraph, validateDir, type CartexNode, type DependsEdge } from "../src/index.ts";
+import { CartexError, IntentStore, detectRenames, readIntentGraph, validateDir, type CartexNode, type DependsEdge } from "../src/index.ts";
 import { fixture } from "./helpers.ts";
 
 function tempCopy(): string {
@@ -37,7 +37,7 @@ describe("store", () => {
     expect(issues.some((i) => i.file === "nodes/Bad_Name.yaml")).toBe(true);
   });
 
-  it("writes one file per entity and round-trips", () => {
+  it("[AC:core-2] writes one file per entity and round-trips", () => {
     const dir = tempCopy();
     const store = new IntentStore(dir);
     const { graph } = store.read();
@@ -81,7 +81,7 @@ describe("store", () => {
     expect(() => store.createNode(existing)).toThrow(/已存在/);
   });
 
-  it("refuses to modify an existing node ID", () => {
+  it("[AC:core-2] refuses to modify an existing node ID", () => {
     const store = new IntentStore(tempCopy());
     const appB = store.read().graph.nodes.get("app-b")!;
     let error: unknown;
@@ -99,7 +99,7 @@ describe("store", () => {
     expect(store.read().graph.nodes.get("app-b")?.name).toBe("App Beta");
   });
 
-  it("refuses to change an edge's ends or kind (they form its ID)", () => {
+  it("[AC:core-2] refuses to change an edge's ends or kind (they form its ID)", () => {
     const store = new IntentStore(tempCopy());
     const e = store.read().graph.edges.get("app-a--depends--base-lib") as DependsEdge;
     expect(() => store.updateEdge(e.id, { ...e, to: "app-b" })).toThrow(/不可修改/);
@@ -108,9 +108,23 @@ describe("store", () => {
     expect((store.read().graph.edges.get(e.id) as DependsEdge).uses).toEqual(["api", "events"]);
   });
 
-  it("refuses to change origin", () => {
+  it("[AC:core-2] refuses to change origin", () => {
     const store = new IntentStore(tempCopy());
     const appA = store.read().graph.nodes.get("app-a")!;
     expect(() => store.updateNode("app-a", { ...appA, origin: "ai" })).toThrow(/来源/);
+  });
+});
+
+describe("detectRenames", () => {
+  const node = (name: string) => `kind: module\nname: ${name}\nsummary: 应用\nmaturity: draft\norigin: human\npaths: ["src/a/**"]\n`;
+  it("pairs a removed node with a near-identical added node", () => {
+    const base = new Map([["app", node("App")], ["gone", "kind: external\nname: Gone\nsummary: 被删除\norigin: human\n"]]);
+    const current = new Map([["application", node("Application")]]);
+    expect(detectRenames(base, current)).toEqual([{ from: "app", to: "application", similarity: 1 }]);
+  });
+  it("treats deletions and unrelated additions as such", () => {
+    const base = new Map([["app", node("App")]]);
+    const current = new Map([["llm", "kind: external\nname: LLM\nsummary: 文本生成\norigin: human\npackages: [openai]\n"]]);
+    expect(detectRenames(base, current)).toEqual([]);
   });
 });

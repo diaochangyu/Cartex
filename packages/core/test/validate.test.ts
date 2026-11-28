@@ -28,7 +28,7 @@ describe("validate", () => {
   ];
 
   for (const c of cases) {
-    it(`rejects invalid fixture ${c.name} with a specific ${c.code} message`, () => {
+    it(`[AC:core-1] rejects invalid fixture ${c.name} with a specific ${c.code} message`, () => {
       const r = validateDir(fixture(`invalid/${c.name}`));
       expect(r.ok).toBe(false);
       const errors = r.issues.filter((i) => i.severity === "error");

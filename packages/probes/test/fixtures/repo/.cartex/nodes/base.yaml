@@ -1,0 +1,11 @@
+kind: module
+name: Base
+summary: 基础层。
+maturity: locked
+origin: human
+reviewed: true
+axes: { layer: base }
+paths: ["src/base/**"]
+public: ["src/base/index.ts"]
+interfaces:
+  - { id: api, level: L0, summary: "基础 API" }

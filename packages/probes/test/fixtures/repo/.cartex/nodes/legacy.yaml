@@ -1,0 +1,11 @@
+kind: module
+name: Legacy
+summary: 已废弃的旧实现。
+maturity: deprecated
+origin: human
+reviewed: true
+axes: { layer: app }
+paths: ["src/legacy/**"]
+public: ["src/legacy/old.ts"]
+interfaces:
+  - { id: old, level: L0, summary: "旧接口" }

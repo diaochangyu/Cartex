@@ -12,7 +12,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@cartex/core": "workspace:*"
+    "@cartex/core": "workspace:*",
+    "@cartex/probes": "workspace:*"
   },
   "devDependencies": {
     "vitest": "^5.1.2"

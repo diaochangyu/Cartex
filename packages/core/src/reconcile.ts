@@ -1,45 +1,8 @@
 // 对账：比较意图图与现实图，按使用方成熟度给出差异。
 // 差异表与判定规则见 docs/design/reconciliation.md（源自设计讨论第三轮 Q9，按 ADR-0010 修订）。
 import { ruleViolations } from "./rules.ts";
+import type { RealityEvidence, RealityGraph } from "./reality.ts";
 import type { DependsEdge, IntentGraph, Maturity, NodeId } from "./schema.ts";
-
-// ---------- 现实图 ----------
-
-/** 一处产生现实依赖的代码位置。 */
-export interface RealityEvidence {
-  file: string;
-  line?: number;
-  /** import 的原始说明符。 */
-  specifier?: string;
-}
-
-/** 模块级现实依赖：from 是模块，to 是模块或外部节点（通过 packages 识别）。 */
-export interface RealityDependency {
-  from: NodeId;
-  to: NodeId;
-  evidence: RealityEvidence[];
-}
-
-/** 穿透：from 的某个文件绕过 to 的公开入口，直接引用了 to 的内部文件。 */
-export interface RealityPenetration {
-  from: NodeId;
-  to: NodeId;
-  /** 发起引用的文件。 */
-  file: string;
-  /** 被引用的内部文件。 */
-  target: string;
-  line?: number;
-}
-
-/** 从代码确定性推导出的现实图。永远不由人或 AI 手工编辑。 */
-export interface RealityGraph {
-  dependencies: RealityDependency[];
-  penetrations: RealityPenetration[];
-  /** 不属于任何叶子模块的文件。 */
-  unownedFiles: string[];
-  /** 参与认领计算的文件总数，用于计算覆盖率。 */
-  totalFiles: number;
-}
 
 // ---------- 差异 ----------
 
@@ -120,6 +83,7 @@ export function reconcile(intent: IntentGraph, reality: RealityGraph): Reconcile
   // 未声明依赖 + 现实依赖上的规则违规
   for (const dep of reality.dependencies) {
     const strict = isStrict(maturityOf(intent, dep.from));
+    const providerDeprecated = maturityOf(intent, dep.to) === "deprecated";
     if (!declared.has(`${dep.from}->${dep.to}`)) {
       diffs.push({
         kind: "undeclared-dependency",
@@ -127,15 +91,16 @@ export function reconcile(intent: IntentGraph, reality: RealityGraph): Reconcile
         ...consumerFields(dep.from),
         provider: dep.to,
         blocksVerified: strict,
-        proposable: !strict,
+        proposable: !strict && !providerDeprecated,
         evidence: dep.evidence,
         message: strict
           ? `未声明依赖：已确认边界的 ${label(dep.from)} 在代码中依赖了 ${dep.to}，意图图中没有这条依赖`
-          : `未声明依赖：${label(dep.from)} 在代码中依赖了 ${dep.to}，可以提议补上 ${dep.from}--depends--${dep.to}`,
+          : providerDeprecated
+            ? `未声明依赖：${label(dep.from)} 在代码中依赖了已废弃的 ${dep.to}，应移除这处引用而不是补边`
+            : `未声明依赖：${label(dep.from)} 在代码中依赖了 ${dep.to}，可以提议补上 ${dep.from}--depends--${dep.to}`,
       });
     }
-    const provider = intent.nodes.get(dep.to);
-    if (!declared.has(`${dep.from}->${dep.to}`) && provider?.kind === "module" && provider.maturity === "deprecated") {
+    if (!declared.has(`${dep.from}->${dep.to}`) && providerDeprecated) {
       diffs.push({
         kind: "deprecated-provider",
         severity: "violation",
@@ -223,7 +188,7 @@ export function reconcile(intent: IntentGraph, reality: RealityGraph): Reconcile
       blocksVerified: false,
       proposable: false,
       file,
-      message: `未归属文件：${file} 不属于任何叶子模块（计入覆盖率）`,
+      message: `未归属文件：${file} 没有被任何节点认领（计入覆盖率）`,
     });
   }
 
