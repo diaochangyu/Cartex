@@ -4,7 +4,20 @@
 
 - 术语：[GLOSSARY.md](GLOSSARY.md)
 - 决策：[docs/adr/](docs/adr/)
-- Cartex 自身的架构图：[.cartex/](.cartex/)（`pnpm graph` 生成 mermaid 视图）
+- Cartex 自身的架构图：[.cartex/](.cartex/)（`pnpm graph` 即 `cartex render`，生成 mermaid 视图）
+
+## 命令行
+
+```sh
+pnpm install
+pnpm exec cartex validate .cartex      # 校验意图图，有错误时退出码非零
+pnpm exec cartex slice canvas          # 节点的上下文切片（--json 输出结构化结果）
+pnpm exec cartex impact core#schema    # 修改节点或接口的影响范围
+pnpm graph                             # cartex render，输出 mermaid 视图
+pnpm typecheck && pnpm test            # 即 pnpm -r typecheck / pnpm -r test
+```
+
+需要 Node ≥ 22.18：包以 TypeScript 源码直接运行（ADR-0011）。
 
 ## 仓库结构
 
@@ -16,5 +29,6 @@
 | `packages/eval` | 反向生成的自动评测 |
 | `packages/mcp` | MCP Server |
 | `packages/canvas` | 画布（MCP App / Web） |
+| `packages/cli` | `cartex` 命令行：validate / slice / impact / render |
 | `packages/agy-plugin` | Antigravity 插件：MCP 配置、Hooks、Skill |
 | `spikes/` | 探索代码，结论产出后归档 |

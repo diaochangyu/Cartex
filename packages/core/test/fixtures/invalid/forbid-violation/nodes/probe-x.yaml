@@ -1,0 +1,8 @@
+kind: spike
+name: 探索 X
+question: X 是否可行？
+status: concluded
+conclusion: 可行。
+paths: ["spikes/x/**"]
+origin: human
+reviewed: true

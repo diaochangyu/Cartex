@@ -1,0 +1,349 @@
+// 读取 `.cartex/` 为内存中的意图图，并按"一实体一文件"写回（ADR-0002）。
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { parse, stringify } from "yaml";
+import type { z } from "zod";
+import { CartexError, type Issue } from "./issues.ts";
+import {
+  EDGE_FILE_SCHEMAS,
+  MilestoneFileSchema,
+  NodeFileSchema,
+  NodeIdSchema,
+  LocalIdSchema,
+  NoteFrontmatterSchema,
+  SCHEMA_VERSION,
+  SystemSchema,
+  edgeId,
+  parseEdgeId,
+  type CartexEdge,
+  type CartexNode,
+  type IntentGraph,
+  type Milestone,
+  type Note,
+  type System,
+} from "./schema.ts";
+
+export interface ReadResult {
+  graph: IntentGraph;
+  /** 读取阶段的问题：解析失败、结构错误、ID 非法或试图修改 ID。 */
+  issues: Issue[];
+}
+
+const PLACEHOLDER_SYSTEM: System = {
+  schema: SCHEMA_VERSION,
+  name: "(system.yaml 无效)",
+  summary: "(system.yaml 无效)",
+  axes: {},
+  rules: [],
+  principles: [],
+};
+
+function zodIssues(error: z.ZodError, file: string, entity: string): Issue[] {
+  return error.issues.map((i) => ({
+    code: "schema" as const,
+    severity: "error" as const,
+    message: `${entity}：字段 ${i.path.length ? i.path.join(".") : "(根)"} ${i.message}`,
+    file,
+    entity,
+  }));
+}
+
+function listFiles(root: string, dir: string, ext: string): string[] {
+  const full = join(root, dir);
+  if (!existsSync(full)) return [];
+  return readdirSync(full)
+    .filter((f) => f.endsWith(ext))
+    .sort();
+}
+
+type Raw = Record<string, unknown>;
+
+function readYaml(root: string, file: string, issues: Issue[]): Raw | null {
+  let value: unknown;
+  try {
+    value = parse(readFileSync(join(root, file), "utf8"));
+  } catch (e) {
+    issues.push({ code: "parse", severity: "error", message: `无法解析 YAML：${(e as Error).message}`, file });
+    return null;
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    issues.push({ code: "parse", severity: "error", message: "文件内容必须是 YAML 映射", file });
+    return null;
+  }
+  return value as Raw;
+}
+
+/** 文件内容中的 ID 字段只能与文件名一致；不一致即"试图修改 ID"。 */
+function stripIdentity(raw: Raw, expected: Record<string, string>, file: string, entity: string, issues: Issue[]): Raw {
+  const rest: Raw = { ...raw };
+  for (const [key, value] of Object.entries(expected)) {
+    if (!(key in rest)) continue;
+    const declared = rest[key];
+    delete rest[key];
+    if (declared !== value) {
+      issues.push({
+        code: "immutable-id",
+        severity: "error",
+        message:
+          `${entity}：文件内容把 ${key} 写成 ${JSON.stringify(declared)}，与文件名决定的 ${JSON.stringify(value)} 不一致。` +
+          `ID 创建后不可修改（ADR-0002）；改名请只修改 name 字段`,
+        file,
+        entity,
+      });
+    } else {
+      issues.push({
+        code: "schema",
+        severity: "warning",
+        message: `${entity}：${key} 由文件名决定，文件内容中的 ${key} 字段是多余的`,
+        file,
+        entity,
+      });
+    }
+  }
+  return rest;
+}
+
+function checkFileId(id: string, file: string, issues: Issue[], what: string): boolean {
+  const r = (what === "节点" ? NodeIdSchema : LocalIdSchema).safeParse(id);
+  if (r.success) return true;
+  issues.push({
+    code: "invalid-id",
+    severity: "error",
+    message: `${what}文件名 ${JSON.stringify(id)} 不是合法 ID：${r.error.issues[0]?.message ?? ""}`,
+    file,
+    entity: id,
+  });
+  return false;
+}
+
+/** 拆分 `---\nfrontmatter\n---\nbody`。 */
+export function splitFrontmatter(text: string): { frontmatter: string; body: string } | null {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  return m ? { frontmatter: m[1] ?? "", body: m[2] ?? "" } : null;
+}
+
+export function readIntentGraph(root: string): ReadResult {
+  const issues: Issue[] = [];
+  const graph: IntentGraph = {
+    system: PLACEHOLDER_SYSTEM,
+    nodes: new Map(),
+    edges: new Map(),
+    milestones: new Map(),
+    notes: new Map(),
+  };
+
+  if (!existsSync(root)) {
+    issues.push({ code: "parse", severity: "error", message: `目录 ${root} 不存在` });
+    return { graph, issues };
+  }
+
+  // system
+  if (!existsSync(join(root, "system.yaml"))) {
+    issues.push({ code: "parse", severity: "error", message: "缺少 system.yaml", file: "system.yaml" });
+  } else {
+    const raw = readYaml(root, "system.yaml", issues);
+    if (raw) {
+      const r = SystemSchema.safeParse(raw);
+      if (r.success) graph.system = r.data;
+      else issues.push(...zodIssues(r.error, "system.yaml", "system"));
+    }
+  }
+
+  // nodes
+  for (const f of listFiles(root, "nodes", ".yaml")) {
+    const file = `nodes/${f}`;
+    const id = basename(f, ".yaml");
+    const raw = readYaml(root, file, issues);
+    if (!raw || !checkFileId(id, file, issues, "节点")) continue;
+    const content = stripIdentity(raw, { id }, file, `节点 ${id}`, issues);
+    const r = NodeFileSchema.safeParse(content);
+    if (!r.success) {
+      issues.push(...zodIssues(r.error, file, `节点 ${id}`));
+      continue;
+    }
+    graph.nodes.set(id, { ...r.data, id } as CartexNode);
+  }
+
+  // edges
+  for (const f of listFiles(root, "edges", ".yaml")) {
+    const file = `edges/${f}`;
+    const id = basename(f, ".yaml");
+    const raw = readYaml(root, file, issues);
+    if (!raw) continue;
+    const ends = parseEdgeId(id);
+    if (!ends) {
+      issues.push({
+        code: "invalid-id",
+        severity: "error",
+        message: `依赖文件名 ${JSON.stringify(id)} 必须是 <from>--<kind>--<to>，kind 为 depends / accesses / informs`,
+        file,
+        entity: id,
+      });
+      continue;
+    }
+    const content = stripIdentity(raw, { id, from: ends.from, kind: ends.kind, to: ends.to }, file, `依赖 ${id}`, issues);
+    const r = EDGE_FILE_SCHEMAS[ends.kind].safeParse(content);
+    if (!r.success) {
+      issues.push(...zodIssues(r.error, file, `依赖 ${id}`));
+      continue;
+    }
+    graph.edges.set(id, { ...r.data, ...ends, id } as CartexEdge);
+  }
+
+  // milestones
+  for (const f of listFiles(root, "milestones", ".yaml")) {
+    const file = `milestones/${f}`;
+    const id = basename(f, ".yaml");
+    const raw = readYaml(root, file, issues);
+    if (!raw || !checkFileId(id, file, issues, "里程碑")) continue;
+    const content = stripIdentity(raw, { id }, file, `里程碑 ${id}`, issues);
+    const r = MilestoneFileSchema.safeParse(content);
+    if (!r.success) issues.push(...zodIssues(r.error, file, `里程碑 ${id}`));
+    else graph.milestones.set(id, { ...r.data, id });
+  }
+
+  // notes
+  for (const f of listFiles(root, "notes", ".md")) {
+    const file = `notes/${f}`;
+    const id = basename(f, ".md");
+    if (!checkFileId(id, file, issues, "批注")) continue;
+    const parts = splitFrontmatter(readFileSync(join(root, file), "utf8"));
+    if (!parts) {
+      issues.push({ code: "parse", severity: "error", message: `批注 ${id} 缺少 --- 包围的 frontmatter`, file, entity: id });
+      continue;
+    }
+    let fm: unknown;
+    try {
+      fm = parse(parts.frontmatter);
+    } catch (e) {
+      issues.push({ code: "parse", severity: "error", message: `批注 ${id} 的 frontmatter 无法解析：${(e as Error).message}`, file });
+      continue;
+    }
+    const content = fm && typeof fm === "object" ? stripIdentity(fm as Raw, { id }, file, `批注 ${id}`, issues) : fm;
+    const r = NoteFrontmatterSchema.safeParse(content);
+    if (!r.success) issues.push(...zodIssues(r.error, file, `批注 ${id}`));
+    else graph.notes.set(id, { ...r.data, id, body: parts.body });
+  }
+
+  return { graph, issues };
+}
+
+// ---------- 写回 ----------
+
+function withoutKeys<T extends object>(obj: T, keys: string[]): Raw {
+  const out: Raw = {};
+  for (const [k, v] of Object.entries(obj)) if (!keys.includes(k) && v !== undefined) out[k] = v;
+  return out;
+}
+
+/**
+ * 意图图目录的读写入口。写入时保证一实体一文件，并拒绝修改已有 ID 与来源。
+ * 这里只保证存储层的不变量；谁有权写（ADR-0003 / ADR-0007）由上层工具负责。
+ */
+export class IntentStore {
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
+
+  read(): ReadResult {
+    return readIntentGraph(this.root);
+  }
+
+  private write(file: string, text: string): void {
+    const full = join(this.root, file);
+    mkdirSync(join(full, ".."), { recursive: true });
+    writeFileSync(full, text);
+  }
+
+  private readExisting(file: string): Raw | null {
+    const full = join(this.root, file);
+    if (!existsSync(full)) return null;
+    const v: unknown = parse(readFileSync(full, "utf8"));
+    return v && typeof v === "object" ? (v as Raw) : {};
+  }
+
+  saveSystem(system: System): void {
+    const r = SystemSchema.parse(system);
+    this.write("system.yaml", stringify(r));
+  }
+
+  /** 新建节点；ID 已存在时拒绝。 */
+  createNode(node: CartexNode): void {
+    NodeIdSchema.parse(node.id);
+    if (existsSync(join(this.root, "nodes", `${node.id}.yaml`))) {
+      throw new CartexError("id-exists", `节点 ${node.id} 已存在，不能重复创建`);
+    }
+    this.writeNode(node);
+  }
+
+  /** 更新已有节点。`node.id` 必须等于 `id`：ID 创建后不可修改；来源（origin）同样不可修改。 */
+  updateNode(id: string, node: CartexNode): void {
+    if (node.id !== id) {
+      throw new CartexError(
+        "immutable-id",
+        `拒绝把节点 ID 从 ${id} 改为 ${node.id}：ID 创建后不可修改（ADR-0002），改名请修改 name 字段`,
+      );
+    }
+    const existing = this.readExisting(`nodes/${id}.yaml`);
+    if (!existing) throw new CartexError("not-found", `节点 ${id} 不存在，无法更新`);
+    if (existing.origin !== undefined && existing.origin !== node.origin) {
+      throw new CartexError("immutable-origin", `拒绝修改节点 ${id} 的来源（${String(existing.origin)} → ${node.origin}）：来源创建后不可修改`);
+    }
+    this.writeNode(node);
+  }
+
+  private writeNode(node: CartexNode): void {
+    const content = NodeFileSchema.parse(withoutKeys(node, ["id"]));
+    this.write(`nodes/${node.id}.yaml`, stringify(content));
+  }
+
+  createEdge(edge: CartexEdge): void {
+    this.checkEdgeId(edge);
+    if (existsSync(join(this.root, "edges", `${edge.id}.yaml`))) {
+      throw new CartexError("id-exists", `依赖 ${edge.id} 已存在，不能重复创建`);
+    }
+    this.writeEdge(edge);
+  }
+
+  /** 依赖 ID 由两端与关系类型拼成，因此 from / kind / to 都不可修改。 */
+  updateEdge(id: string, edge: CartexEdge): void {
+    if (edge.id !== id || edgeId(edge.from, edge.kind, edge.to) !== id) {
+      throw new CartexError(
+        "immutable-id",
+        `拒绝把依赖 ${id} 改为 ${edgeId(edge.from, edge.kind, edge.to)}：依赖的两端与关系类型构成其 ID，不可修改；请删除后新建`,
+      );
+    }
+    const existing = this.readExisting(`edges/${id}.yaml`);
+    if (!existing) throw new CartexError("not-found", `依赖 ${id} 不存在，无法更新`);
+    if (existing.origin !== undefined && existing.origin !== edge.origin) {
+      throw new CartexError("immutable-origin", `拒绝修改依赖 ${id} 的来源：来源创建后不可修改`);
+    }
+    this.writeEdge(edge);
+  }
+
+  private checkEdgeId(edge: CartexEdge): void {
+    const expected = edgeId(edge.from, edge.kind, edge.to);
+    if (edge.id !== expected || !parseEdgeId(expected)) {
+      throw new CartexError("invalid-id", `依赖 ID 必须是 ${expected}，收到 ${edge.id}`);
+    }
+  }
+
+  private writeEdge(edge: CartexEdge): void {
+    const content = EDGE_FILE_SCHEMAS[edge.kind].parse(withoutKeys(edge, ["id", "kind", "from", "to"]));
+    this.write(`edges/${edge.id}.yaml`, stringify(content));
+  }
+
+  saveMilestone(milestone: Milestone): void {
+    LocalIdSchema.parse(milestone.id);
+    const content = MilestoneFileSchema.parse(withoutKeys(milestone, ["id"]));
+    this.write(`milestones/${milestone.id}.yaml`, stringify(content));
+  }
+
+  saveNote(note: Note): void {
+    LocalIdSchema.parse(note.id);
+    const fm = NoteFrontmatterSchema.parse(withoutKeys(note, ["id", "body"]));
+    this.write(`notes/${note.id}.md`, `---\n${stringify(fm)}---\n${note.body}`);
+  }
+}

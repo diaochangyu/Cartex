@@ -1,0 +1,2 @@
+name: 第一阶段
+targets: { base-lib: locked, app-z: locked }

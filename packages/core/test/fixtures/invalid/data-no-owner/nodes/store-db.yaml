@@ -1,0 +1,7 @@
+kind: data
+name: 存储
+summary: 一组表。
+store: sqlite
+origin: human
+reviewed: true
+interfaces: []

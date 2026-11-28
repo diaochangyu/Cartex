@@ -1,0 +1,12 @@
+kind: module
+name: App A
+summary: 应用 A。
+maturity: draft
+origin: human
+reviewed: true
+axes: { layer: app }
+paths: ["src/a/**"]
+public: ["src/a/index.ts"]
+interfaces:
+  - { id: run, level: L0, summary: "运行 A" }
+criteria: []

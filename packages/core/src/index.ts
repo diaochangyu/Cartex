@@ -1,1 +1,45 @@
-export {};
+// @cartex/core 的唯一对外入口。其他包只能引用这里导出的内容。
+
+// schema
+export * from "./schema.ts";
+export { CartexError, formatIssue, hasErrors, type Issue, type IssueCode, type Severity } from "./issues.ts";
+
+// store
+export { IntentStore, readIntentGraph, splitFrontmatter, type ReadResult } from "./store.ts";
+
+// graph
+export { validate, validateDir, RELATION_ENDS, type ValidateOptions, type ValidateDirResult } from "./validate.ts";
+export { describeRule, matchesSelector, ruleViolations, type RuleViolation } from "./rules.ts";
+export {
+  slice,
+  renderSliceMarkdown,
+  type ContextSlice,
+  type SliceNeighbor,
+  type SliceNodeRef,
+  type SliceNote,
+  type SliceSpike,
+} from "./slice.ts";
+export {
+  impact,
+  parseImpactTarget,
+  propagateStale,
+  ROLE_LABEL,
+  type ConsumerRole,
+  type ContractChange,
+  type ImpactEntry,
+  type ImpactResult,
+  type ImpactTarget,
+} from "./impact.ts";
+
+// reconcile
+export {
+  reconcile,
+  type Diff,
+  type DiffKind,
+  type DiffSeverity,
+  type RealityDependency,
+  type RealityEvidence,
+  type RealityGraph,
+  type RealityPenetration,
+  type ReconcileResult,
+} from "./reconcile.ts";

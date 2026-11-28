@@ -1,0 +1,11 @@
+kind: module
+name: App B
+summary: 应用 B。
+maturity: locked
+origin: ai
+reviewed: true
+axes: { layer: app }
+paths: ["src/b/**"]
+public: ["src/b/index.ts"]
+interfaces: []
+criteria: []

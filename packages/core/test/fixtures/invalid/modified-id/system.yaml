@@ -1,0 +1,14 @@
+schema: cartex/v0
+name: Fixture
+summary: 测试用的最小意图图。
+axes:
+  layer:
+    values: [base, app]
+    summary: 下层不得依赖上层。
+rules:
+  - id: base-is-bottom
+    forbid: { from: "layer:base", to: "layer:app" }
+  - id: llm-only-in-app-a
+    only: { to: "llm", from: ["app-a"] }
+principles:
+  - 错误信息必须面向最终用户可读。

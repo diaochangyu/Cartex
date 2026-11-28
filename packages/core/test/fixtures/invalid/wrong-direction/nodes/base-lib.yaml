@@ -1,0 +1,14 @@
+kind: module
+name: Base Lib
+summary: 基础库。
+maturity: locked
+origin: human
+reviewed: true
+axes: { layer: base }
+paths: ["src/base/**"]
+public: ["src/base/index.ts"]
+interfaces:
+  - { id: api, level: L0, summary: "基础 API" }
+  - { id: events, level: L0, summary: "事件" }
+criteria:
+  - { id: base-1, text: "非法输入返回错误而不是抛异常", confirmed: true }

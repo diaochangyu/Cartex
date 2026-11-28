@@ -1,0 +1,8 @@
+kind: external
+name: LLM
+summary: 文本生成。
+packages: [openai]
+origin: human
+reviewed: true
+interfaces:
+  - { id: complete, level: L0, summary: "补全" }

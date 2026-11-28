@@ -1,0 +1,9 @@
+kind: data
+name: 存储
+summary: 一组表。
+owner: base-lib
+store: sqlite
+origin: human
+reviewed: true
+interfaces:
+  - { id: tables, level: L0, summary: "表结构" }

@@ -5,15 +5,17 @@
   "type": "module",
   "packageManager": "pnpm@10.33.2",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "scripts": {
-    "graph": "node scripts/render-mermaid.mjs",
-    "typecheck": "tsc -b"
+    "graph": "cartex render",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
-    "yaml": "^2.9.1"
+    "yaml": "^2.9.1",
+    "@cartex/cli": "workspace:*"
   }
 }
