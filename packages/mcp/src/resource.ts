@@ -1,11 +1,20 @@
-// ui://cartex/canvas.html 资源加载与最小占位画布（P5 packages/canvas 完成前提供桥接）。
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+// ui://cartex/canvas.html 资源加载与最小占位画布（ADR-0018：绝不从被分析目标仓库加载画布 HTML）。
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import type { CartexRuntime } from "./state.ts";
 
 export const CANVAS_RESOURCE_URI = "ui://cartex/canvas.html";
 export const CANVAS_MIME_TYPE = RESOURCE_MIME_TYPE;
+
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+// 无论是源码运行（packages/mcp/src/resource.ts）还是打包运行（packages/mcp/dist/server.mjs），
+// 相对两级父目录均为 packages/canvas/dist/canvas.html，或同级 ./canvas.html（随插件打包时）。
+const BUNDLED_CANVAS_CANDIDATES = [
+  resolve(MODULE_DIR, "canvas.html"),
+  resolve(MODULE_DIR, "..", "..", "canvas", "dist", "canvas.html"),
+];
 
 export const FALLBACK_CANVAS_HTML = `<!doctype html>
 <html lang="zh-CN">
@@ -117,10 +126,10 @@ export const FALLBACK_CANVAS_HTML = `<!doctype html>
 `;
 
 /**
- * 解析画布 HTML 内容：
+ * 解析画布 HTML 内容（ADR-0018：绝不从被分析目标仓库 repoRoot 读取）：
  * 1. `process.env.CARTEX_CANVAS_HTML`；
  * 2. `runtime.canvasHtmlPath`；
- * 3. `<repoRoot>/packages/canvas/dist/canvas.html`（P5 正式构建产物）；
+ * 3. 基于 `import.meta.url` 定位 Cartex 随包画布产物（`./canvas.html` 或 `packages/canvas/dist/canvas.html`）；
  * 4. 内置最小占位 HTML（`FALLBACK_CANVAS_HTML`）。
  */
 export function loadCanvasHtml(runtime: CartexRuntime): { html: string; source: string } {
@@ -131,13 +140,12 @@ export function loadCanvasHtml(runtime: CartexRuntime): { html: string; source: 
   if (runtime.canvasHtmlPath) {
     candidates.push({ path: resolve(runtime.canvasHtmlPath), label: "option:canvasHtmlPath" });
   }
-  candidates.push({
-    path: join(runtime.repoRoot, "packages/canvas/dist/canvas.html"),
-    label: "packages/canvas/dist/canvas.html",
-  });
+  for (const bundled of BUNDLED_CANVAS_CANDIDATES) {
+    candidates.push({ path: bundled, label: "bundled:canvas" });
+  }
 
   for (const c of candidates) {
-    if (existsSync(c.path)) {
+    if (existsSync(c.path) && statSync(c.path).isFile()) {
       return { html: readFileSync(c.path, "utf8"), source: c.label };
     }
   }

@@ -1,7 +1,8 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
@@ -15,9 +16,15 @@ import {
 import { createFixtureRepo, type FixtureRepo } from "./helpers.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const DIST_SERVER = resolve(HERE, "..", "dist", "server.mjs");
+const PKG_ROOT = resolve(HERE, "..");
+const DIST_SERVER = resolve(PKG_ROOT, "dist", "server.mjs");
 
 let fixture: FixtureRepo | null = null;
+
+beforeAll(() => {
+  // 每次跑冒烟测试前重新构建 dist/server.mjs，防止新克隆失败或陈旧产物假绿
+  execFileSync("pnpm", ["run", "build"], { cwd: PKG_ROOT, stdio: "pipe" });
+});
 
 afterEach(() => {
   delete process.env.CARTEX_CANVAS_HTML;
@@ -28,12 +35,16 @@ afterEach(() => {
 });
 
 describe("ui:// resource & esbuild stdio smoke test", () => {
-  it("[AC:mcp-5] resolves ui:// resource with fallback and CARTEX_CANVAS_HTML override", () => {
+  it("[AC:mcp-5] resolves ui:// resource with fallback, ignores target repo canvas.html, and honors CARTEX_CANVAS_HTML", () => {
     fixture = createFixtureRepo();
-    const runtime = new CartexRuntime(fixture.cartexDir, fixture.repoRoot);
+    // 即使被分析目标仓库伪造了 packages/canvas/dist/canvas.html，也绝不加载（ADR-0018）
+    mkdirSync(join(fixture.repoRoot, "packages", "canvas", "dist"), { recursive: true });
+    writeFileSync(join(fixture.repoRoot, "packages", "canvas", "dist", "canvas.html"), "<html><body>EVIL</body></html>");
 
+    const runtime = new CartexRuntime(fixture.cartexDir, fixture.repoRoot);
     const fb = loadCanvasHtml(runtime);
     expect(fb.source).toBe("fallback");
+    expect(fb.html).not.toContain("EVIL");
     expect(fb.html).toContain("Cartex Canvas");
 
     const customHtml = join(fixture.repoRoot, "custom.html");

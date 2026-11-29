@@ -15,7 +15,8 @@ import {
 } from "@cartex/core";
 import { reviewProposal } from "./proposals.ts";
 import type { CartexRuntime } from "./state.ts";
-import type { SetMaturityResult } from "./types.ts";
+import { validateNoteTarget } from "./tools-model.ts";
+import { PROPOSAL_ID_PATTERN, type SetMaturityResult } from "./types.ts";
 import { propagateDeprecationStale, syncStalePropagation } from "./verify.ts";
 
 export const APP_ONLY_META = { ui: { visibility: ["app"] } } as const;
@@ -64,7 +65,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
       title: "审阅 AI 提议",
       description: "仅画布可调用：对 AI 提议执行全部批准、部分批准、驳回或一键撤回。",
       inputSchema: {
-        proposalId: z.string().min(1),
+        proposalId: z.string().regex(PROPOSAL_ID_PATTERN, "proposalId 格式无效"),
         decision: z.enum(["approve", "approve_partial", "reject", "revert"]),
         opIndices: z.array(z.number().int().nonnegative()).optional(),
         comment: z.string().optional(),
@@ -188,7 +189,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     "cartex_app_confirm_criterion",
     {
       title: "确认验收条款",
-      description: "仅画布可调用：由人确认或取消确认模块的验收条款。",
+      description: "仅画布可调用：由人确认或取消确认模块的验收条款。已锁定或已验证模块需先解冻才可取消确认。",
       inputSchema: {
         nodeId: NodeIdSchema,
         criterionId: LocalIdSchema,
@@ -201,6 +202,9 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
         const { graph } = runtime.store.read();
         const node = graph.nodes.get(nodeId);
         if (!node || node.kind !== "module") throw new CartexError("not-found", `模块 ${nodeId} 不存在`);
+        if (!confirmed && (node.maturity === "locked" || node.maturity === "verified")) {
+          throw new CartexError("invalid-state", `模块 ${nodeId} 当前为 ${node.maturity}，请先解冻后再取消确认验收条款`);
+        }
         const idx = node.criteria.findIndex((c) => c.id === criterionId);
         if (idx === -1) throw new CartexError("not-found", `模块 ${nodeId} 没有验收条款 ${criterionId}`);
         const nextCriteria = node.criteria.map((c, i) => (i === idx ? { ...c, confirmed } : c));
@@ -239,12 +243,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
         if (action === "create") {
           if (!target) throw new CartexError("bad-target", "创建批注必须提供 target");
           if (!body) throw new CartexError("bad-target", "创建批注必须提供 body");
-          if (target.edge !== undefined && !graph.edges.has(target.edge)) {
-            throw new CartexError("not-found", `依赖 ${target.edge} 不存在`);
-          }
-          if (target.node !== undefined && !graph.nodes.has(target.node)) {
-            throw new CartexError("not-found", `节点 ${target.node} 不存在`);
-          }
+          validateNoteTarget(graph, target);
           const noteId = id ?? `note-${now.replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomBytes(2).toString("hex")}`;
           if (graph.notes.has(noteId)) throw new CartexError("id-exists", `批注 ${noteId} 已存在`);
           const note: Note = {

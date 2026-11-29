@@ -3,12 +3,12 @@ import {
   CartexError,
   alignmentReport,
   formatIssue,
-  hasErrors,
   isUsingEdge,
   propagateStale,
   reconcile,
   validate,
   type CoverageMatrix,
+  type Issue,
   type ModuleNode,
   type NodeId,
   type VerifyNodeOutcome,
@@ -55,11 +55,20 @@ export function propagateDeprecationStale(runtime: CartexRuntime, deprecatedNode
   return transitioned;
 }
 
+function isErrorRelevantToModule(issue: Issue, modId: NodeId): boolean {
+  if (issue.severity !== "error") return false;
+  if (!issue.entity || issue.entity === "system" || issue.file === "system.yaml") return true;
+  if (issue.entity === modId || issue.entity === `节点 ${modId}`) return true;
+  if (issue.file === `nodes/${modId}.yaml`) return true;
+  if (issue.entity.startsWith(`${modId}--`)) return true;
+  return false;
+}
+
 /**
  * 运行现实探针验真（`scan` + `reconcile` + `verify`），并按 ADR-0003 / ADR-0013 落盘成熟度流转：
  * - `draft` / `deprecated`：永不自动变绿，仅返回对账与覆盖矩阵报告；
- * - `locked` / `verified` / `stale`：满足 validate 零错、无认领冲突、无阻断对账差异、
- *   覆盖矩阵 complete 且至少有 1 条已确认验收条款 → 置为 `verified` 并重新对齐作为使用方的依赖指纹；
+ * - `locked` / `verified` / `stale`：满足与本模块相关的 validate 零错、无涉本模块的认领冲突、
+ *   无阻断对账差异、覆盖矩阵 complete 且至少有 1 条已确认验收条款 → 置为 `verified` 并重新对齐；
  *   若不满足且原为 `verified` → 自动退回 `locked`。
  */
 export function runVerify(runtime: CartexRuntime, nodeId?: NodeId): VerifyRunResult {
@@ -68,7 +77,6 @@ export function runVerify(runtime: CartexRuntime, nodeId?: NodeId): VerifyRunRes
   const { graph, issues: readIssues } = runtime.store.read();
   const valIssues = validate(graph, { root: runtime.cartexDir, repoRoot: runtime.repoRoot });
   const allIssues = [...readIssues, ...valIssues];
-  const validationErrors = allIssues.filter((i) => i.severity === "error");
 
   const reality = scan(runtime.repoRoot, graph);
   writeRealitySnapshot(runtime.cartexDir, reality);
@@ -92,18 +100,20 @@ export function runVerify(runtime: CartexRuntime, nodeId?: NodeId): VerifyRunRes
     let coverage: CoverageMatrix | undefined;
     let error: string | undefined;
     try {
-      coverage = verify(runtime.repoRoot, graph, mod.id);
+      coverage = verify(runtime.repoRoot, graph, mod.id, { outDir: runtime.verifyDir });
       writeCoverageSnapshot(runtime.cartexDir, coverage);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }
 
     const blockedReasons: string[] = [];
-    if (hasErrors(allIssues)) {
-      blockedReasons.push(`意图图存在 ${validationErrors.length} 个校验错误：${validationErrors.slice(0, 3).map(formatIssue).join("；")}`);
+    const relevantErrors = allIssues.filter((i) => isErrorRelevantToModule(i, mod.id));
+    if (relevantErrors.length) {
+      blockedReasons.push(`意图图存在 ${relevantErrors.length} 个相关校验错误：${relevantErrors.slice(0, 3).map(formatIssue).join("；")}`);
     }
-    if (claimConflicts.length) {
-      blockedReasons.push(`存在 ${claimConflicts.length} 处文件认领冲突`);
+    const relevantConflicts = claimConflicts.filter((c) => c.claimants.includes(mod.id));
+    if (relevantConflicts.length) {
+      blockedReasons.push(`存在 ${relevantConflicts.length} 处涉及 ${mod.id} 的文件认领冲突`);
     }
     if (rec.blockedFromVerified.includes(mod.id)) {
       const nodeDiffs = rec.diffs.filter((d) => d.blocksVerified && d.consumer === mod.id);

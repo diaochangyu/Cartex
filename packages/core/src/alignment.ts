@@ -1,8 +1,8 @@
 // 契约对齐（ADR-0013）：使用方在依赖上记录它所对齐的提供方契约指纹；
 // 指纹与当前契约不一致即"未对齐"。成熟度只反映人的确认，对齐只反映契约是否最新。
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { CartexError } from "./issues.ts";
 import type { AccessesEdge, CartexEdge, CartexNode, DependsEdge, IntentGraph, NodeId } from "./schema.ts";
 
@@ -12,9 +12,20 @@ export function fingerprintOf(content: string): string {
 
 export const fingerprintKey = (node: NodeId, iface: string) => `${node}#${iface}`;
 
+function safeContractFile(root: string, contractPath: string): string | null {
+  if (isAbsolute(contractPath)) return null;
+  const norm = normalize(contractPath).replace(/\\/g, "/");
+  if (!norm.startsWith("contracts/") || norm.includes("..")) return null;
+  const rootAbs = resolve(root);
+  const full = resolve(rootAbs, norm);
+  const rel = relative(rootAbs, full).replace(/\\/g, "/");
+  if (!rel.startsWith("contracts/") || rel.startsWith("..")) return null;
+  return full;
+}
+
 /**
  * 计算每个接口的契约指纹：声明了契约文件的取文件内容（L1 YAML、L2/L3 类型或 schema），
- * 否则取 summary 文本（L0）。契约文件缺失时以缺失路径计算，文件出现后指纹随之变化。
+ * 否则取 summary 文本（L0）。契约文件缺失或非法路径时以缺失路径计算，文件出现后指纹随之变化。
  */
 export function computeFingerprints(nodes: Iterable<CartexNode>, root?: string): Map<string, string> {
   const out = new Map<string, string>();
@@ -23,8 +34,11 @@ export function computeFingerprints(nodes: Iterable<CartexNode>, root?: string):
     for (const i of node.interfaces) {
       let basis = `summary:${i.summary}`;
       if (i.contract) {
-        const file = root ? join(root, i.contract) : undefined;
-        basis = file && existsSync(file) ? `contract:${readFileSync(file, "utf8")}` : `missing:${i.contract}`;
+        const file = root ? safeContractFile(root, i.contract) : null;
+        basis =
+          file && existsSync(file) && statSync(file).isFile()
+            ? `contract:${readFileSync(file, "utf8")}`
+            : `missing:${i.contract}`;
       }
       out.set(fingerprintKey(node.id, i.id), fingerprintOf(basis));
     }

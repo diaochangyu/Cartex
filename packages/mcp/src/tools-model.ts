@@ -11,6 +11,8 @@ import {
   alignmentReport,
   impact,
   isNoteOpen,
+  parseEdgeId,
+  reconcile,
   renderSliceMarkdown,
   slice,
   type ImpactEntry,
@@ -18,6 +20,7 @@ import {
   type IntentGraph,
   type Note,
   type NoteTarget,
+  type ProposalOp,
 } from "@cartex/core";
 import { submitProposal } from "./proposals.ts";
 import { CANVAS_RESOURCE_URI } from "./resource.ts";
@@ -30,7 +33,7 @@ function errResult(e: unknown) {
   return { isError: true as const, content: [{ type: "text" as const, text: msg }] };
 }
 
-function validateNoteTarget(graph: IntentGraph, target: NoteTarget): void {
+export function validateNoteTarget(graph: IntentGraph, target: NoteTarget): void {
   if (target.edge !== undefined) {
     if (!graph.edges.has(target.edge)) throw new CartexError("not-found", `依赖 ${target.edge} 不存在`);
     return;
@@ -71,13 +74,34 @@ function formatImpactText(r: ImpactResult): string {
   ].join("\n");
 }
 
+function proposalTouchesNode(op: ProposalOp, nodeId: string, nodeContracts: ReadonlySet<string>): boolean {
+  switch (op.op) {
+    case "create_node":
+      return op.node.id === nodeId;
+    case "update_node":
+    case "delete_node":
+      return op.id === nodeId;
+    case "create_edge":
+      return op.edge.from === nodeId || op.edge.to === nodeId;
+    case "update_edge":
+    case "delete_edge": {
+      const ends = parseEdgeId(op.id);
+      return ends !== null && (ends.from === nodeId || ends.to === nodeId);
+    }
+    case "write_contract":
+      return nodeContracts.has(op.path);
+    case "update_system":
+      return false;
+  }
+}
+
 export function registerModelTools(server: McpServer, runtime: CartexRuntime): void {
   // 1. cartex_overview
   server.registerTool(
     "cartex_overview",
     {
       title: "Cartex 架构概览",
-      description: "获取项目意图图全局概览：原则与规则、节点成熟度与契约等级、未对齐依赖、里程碑进度、待审提议与未关闭批注。",
+      description: "获取项目意图图全局概览：原则与规则、节点成熟度与契约等级、未对齐依赖、里程碑进度、待审提议、未关闭批注与最近对账摘要。",
       inputSchema: {
         milestone: z.string().optional().describe("按里程碑 ID 筛选节点"),
         maturity: z.enum(["draft", "locked", "verified", "stale", "deprecated"]).optional().describe("按模块成熟度筛选"),
@@ -93,6 +117,8 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
         const pendingProposals = proposals.filter((p) => p.status === "pending");
         const appliedProposals = proposals.filter((p) => p.status === "applied");
         const openNotes = [...graph.notes.values()].filter(isNoteOpen);
+        const reality = runtime.readReality();
+        const rec = reality ? reconcile(graph, reality) : undefined;
 
         let nodes = [...graph.nodes.values()].sort((a, b) => a.id.localeCompare(b.id));
         if (milestone) {
@@ -137,11 +163,17 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
             return `- **${n.id}** (${m})：${n.name}${ifaces}`;
           }),
           "",
-          `## 治理状态`,
+          "## 治理状态",
           `- 未对齐依赖：${alignment.misaligned.length}，应置为 stale：${alignment.shouldBeStale.join("、") || "无"}`,
           `- 待审提议（locked 区）：${pendingProposals.length}；已先生效待阅（draft 区）：${appliedProposals.length}`,
           `- 未关闭批注：${openNotes.length}`,
         ];
+
+        if (rec) {
+          lines.push(
+            `- 最近对账：违规 ${rec.counts.violation}，提示 ${rec.counts.hint}，信息 ${rec.counts.info}，认领覆盖率 ${Math.round(rec.coverage.ownedRatio * 100)}%`,
+          );
+        }
 
         if (milestones.length) {
           lines.push("", "## 里程碑");
@@ -170,6 +202,15 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
             pendingProposals: pendingProposals.length,
             appliedProposals: appliedProposals.length,
             openNotes: openNotes.length,
+            ...(rec
+              ? {
+                  reconcileSummary: {
+                    counts: rec.counts,
+                    ownedRatio: rec.coverage.ownedRatio,
+                    blockedFromVerified: rec.blockedFromVerified,
+                  },
+                }
+              : {}),
           },
         };
       } catch (e) {
@@ -192,18 +233,16 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
         const s = slice(graph, nodeId);
         let md = renderSliceMarkdown(s);
 
+        const node = graph.nodes.get(nodeId);
+        const nodeContracts = new Set(
+          node && node.kind !== "spike"
+            ? node.interfaces.map((i) => i.contract).filter((c): c is string => typeof c === "string")
+            : [],
+        );
         const relatedProposals = runtime
           .listProposals()
           .filter((p) => p.status === "pending" || p.status === "applied")
-          .filter((p) =>
-            p.ops.some(
-              (op) =>
-                ("id" in op && op.id === nodeId) ||
-                (op.op === "create_node" && (op.node as { id?: string }).id === nodeId) ||
-                (op.op === "create_edge" && ((op.edge as { from?: string }).from === nodeId || (op.edge as { to?: string }).to === nodeId)) ||
-                ((op.op === "update_edge" || op.op === "delete_edge") && op.id.includes(nodeId)),
-            ),
-          );
+          .filter((p) => p.ops.some((op) => proposalTouchesNode(op, nodeId, nodeContracts)));
         if (relatedProposals.length) {
           md +=
             "\n\n## 关联待审提议\n" +
@@ -212,7 +251,10 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
 
         return {
           content: [{ type: "text", text: md }],
-          structuredContent: { slice: s, relatedProposals: relatedProposals.map((p) => ({ id: p.id, zone: p.zone, status: p.status, reason: p.reason })) },
+          structuredContent: {
+            slice: s,
+            relatedProposals: relatedProposals.map((p) => ({ id: p.id, zone: p.zone, status: p.status, reason: p.reason })),
+          },
         };
       } catch (e) {
         return errResult(e);
@@ -248,7 +290,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     {
       title: "Cartex 提议修改意图图",
       description:
-        "AI 提议对意图图的一组修改操作（ADR-0007）。仅涉 draft 区域先生效后审（可一键撤回）；涉及 locked 节点、契约或规则先审后生效。禁止改 ID/origin 或直接设置 locked/verified/deprecated。",
+        "AI 提议对意图图的一组修改操作（ADR-0007、ADR-0018）。仅涉 draft 区域先生效后审（可一键撤回）；涉及 locked 节点、契约、verify_cmd 或规则先审后生效。禁止改 ID/origin、自确认验收条款或直接设置 locked/verified/deprecated。",
       inputSchema: {
         reason: z.string().min(1),
         ops: z.array(ProposalOpSchema).min(1),
@@ -259,7 +301,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
       try {
         const res = submitProposal(
           runtime,
-          { reason, ops: ops as unknown as import("@cartex/core").ProposalOp[], ...(baseHashes !== undefined ? { baseHashes } : {}) },
+          { reason, ops: ops as unknown as ProposalOp[], ...(baseHashes !== undefined ? { baseHashes } : {}) },
           () => syncStalePropagation(runtime),
         );
         return {
@@ -277,7 +319,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     "cartex_note",
     {
       title: "Cartex 批注（AI）",
-      description: "创建批注（open）、追加回复或标记为已处理（addressed）。关闭（closed/wontfix）只能由人在画布上执行。",
+      description: "创建批注（open）、追加回复或标记为已处理（addressed）。关闭（closed/wontfix）与重开只能由人在画布上执行。",
       inputSchema: {
         action: z.enum(["create", "reply", "address"]),
         id: LocalIdSchema.optional(),
@@ -317,6 +359,9 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
         if (!id) throw new CartexError("bad-target", `${action} 必须提供批注 id`);
         const existing = graph.notes.get(id);
         if (!existing) throw new CartexError("not-found", `批注 ${id} 不存在`);
+        if (existing.status === "closed" || existing.status === "wontfix") {
+          throw new CartexError("invalid-state", `拒绝：批注 ${id} 已由人置为 ${existing.status}，AI 不能修改或重开已关闭的批注`);
+        }
 
         if (action === "reply") {
           if (!body) throw new CartexError("bad-target", "回复批注必须提供 body");
@@ -330,7 +375,6 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
           };
         }
 
-        // action === "address"
         const nextBody = body ? `${existing.body.trimEnd()}\n\n---\n**ai** (${now}, addressed):\n${body}\n` : existing.body;
         const updated: Note = { ...existing, status: "addressed", body: nextBody };
         runtime.store.saveNote(updated);
@@ -407,20 +451,21 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     },
     async ({ focus, mode }) => {
       try {
+        const focusReq = runtime.setFocus(focus ?? null, mode ?? "overview");
         const state = runtime.buildCanvasState();
         const pendingCount = state.proposals.filter((p) => p.status === "pending").length;
         const summary = [
           `Cartex 画布已就绪（version ${state.version}）：节点 ${state.nodes.length}，依赖 ${state.edges.length}，待审提议 ${pendingCount}`,
-          focus ? `聚焦节点：${focus}` : "",
-          mode ? `视图模式：${mode}` : "",
+          focusReq.focus ? `聚焦节点：${focusReq.focus}` : "",
+          `视图模式：${focusReq.mode}`,
         ]
           .filter(Boolean)
           .join("\n");
         return {
           content: [{ type: "text", text: summary }],
           structuredContent: {
-            focus: focus ?? null,
-            mode: mode ?? "overview",
+            focus: focusReq.focus,
+            mode: focusReq.mode,
             version: state.version,
             state,
           },

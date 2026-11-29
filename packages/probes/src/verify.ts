@@ -61,6 +61,8 @@ export function buildCoverageMatrix(node: ModuleNode, tests: TestResult[], comma
 export interface VerifyOptions {
   /** JUnit XML 的存放目录，默认 `<repoRoot>/.cartex/.runtime/verify`。 */
   outDir?: string;
+  /** verify_cmd 执行超时（毫秒），默认 120000（2 分钟），防止挂死阻塞 stdio。 */
+  timeoutMs?: number;
 }
 
 /** 运行模块的 verify_cmd。命令通过环境变量 CARTEX_JUNIT 得知 JUnit XML 应写到哪里。 */
@@ -78,6 +80,7 @@ export function verify(repoRoot: string, intent: IntentGraph, nodeId: string, op
     encoding: "utf8",
     env: { ...process.env, CARTEX_JUNIT: junit },
     maxBuffer: 64 * 1024 * 1024,
+    timeout: options.timeoutMs ?? 120_000,
   });
   if (!existsSync(junit)) {
     const tail = `${r.stderr ?? ""}${r.stdout ?? ""}`.trim().split("\n").slice(-10).join("\n");

@@ -107,7 +107,7 @@ describe("cartex impact", () => {
 
   it("accepts node#interface", async () => {
     const r = await cli(["impact", "core#reconcile", "--json"]);
-    expect(JSON.parse(r.out).direct.map((s: { node: string }) => s.node)).toEqual(["eval", "infer", "mcp"]);
+    expect(JSON.parse(r.out).direct.map((s: { node: string }) => s.node)).toEqual(["cli", "eval", "infer", "mcp"]);
   });
 });
 

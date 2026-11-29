@@ -1,29 +1,41 @@
-// packages/mcp 的工具入参校验 schema 与对外返回类型。
+// packages/mcp 的工具入参校验 schema；跨包共享的结果与协议类型统一从 @cartex/core 导入（AGENTS.md）。
 import { z } from "zod";
 import {
   LocalIdSchema,
   NodeIdSchema,
   NoteTargetSchema,
+  type CanvasMode,
   type CanvasState,
   type CoverageMatrix,
+  type FocusRequest,
   type ImpactResult,
-  type MilestoneProgress,
   type Maturity,
+  type McpAppToolProtocol,
+  type McpModelToolProtocol,
+  type MilestoneProgress,
   type NodeId,
   type Proposal,
   type ProposalDecision,
   type ProposalOp,
   type ProposalStatus,
   type ProposalZone,
+  type ProposeResult,
   type ReconcileResult,
+  type ReviewProposalResult,
+  type SetMaturityResult,
   type VerifyNodeOutcome,
+  type VerifyRunResult,
 } from "@cartex/core";
 
 export type {
+  CanvasMode,
   CanvasState,
   CoverageMatrix,
+  FocusRequest,
   ImpactResult,
   Maturity,
+  McpAppToolProtocol,
+  McpModelToolProtocol,
   MilestoneProgress,
   NodeId,
   Proposal,
@@ -31,9 +43,15 @@ export type {
   ProposalOp,
   ProposalStatus,
   ProposalZone,
+  ProposeResult,
   ReconcileResult,
+  ReviewProposalResult,
+  SetMaturityResult,
   VerifyNodeOutcome,
+  VerifyRunResult,
 };
+
+export const PROPOSAL_ID_PATTERN = /^prop-[a-z0-9-]+$/;
 
 export const ProposalOpSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("create_node"), node: z.record(z.string(), z.unknown()) }),
@@ -69,7 +87,7 @@ export const AppNoteInputSchema = z.object({
 });
 
 export const ReviewProposalInputSchema = z.object({
-  proposalId: z.string().min(1),
+  proposalId: z.string().regex(PROPOSAL_ID_PATTERN, "proposalId 格式无效"),
   decision: z.enum(["approve", "approve_partial", "reject", "revert"]),
   opIndices: z.array(z.number().int().nonnegative()).optional(),
   comment: z.string().optional(),
@@ -98,34 +116,6 @@ export interface CartexServerOptions {
   cartexDir: string;
   /** 仓库根目录；省略时取 `cartexDir` 的父目录。 */
   repoRoot?: string;
-  /** 可选自定义画布 HTML 路径（高于默认 `packages/canvas/dist/canvas.html`）。 */
+  /** 可选自定义画布 HTML 路径（高于默认随包路径）。 */
   canvasHtmlPath?: string;
-}
-
-export interface ProposeResult {
-  proposal: Proposal;
-  stalePropagated: NodeId[];
-  message: string;
-}
-
-export interface ReviewProposalResult {
-  proposal: Proposal;
-  stalePropagated: NodeId[];
-  message: string;
-}
-
-export interface SetMaturityResult {
-  nodeId: NodeId;
-  previousMaturity: Maturity;
-  nextMaturity: Maturity;
-  alignedEdges: string[];
-  stalePropagated: NodeId[];
-  warnings: string[];
-}
-
-export interface VerifyRunResult {
-  outcomes: VerifyNodeOutcome[];
-  stalePropagated: NodeId[];
-  reconcile: ReconcileResult;
-  claimConflicts: { file: string; claimants: NodeId[] }[];
 }

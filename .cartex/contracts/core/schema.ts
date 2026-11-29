@@ -1,5 +1,6 @@
 // core#schema（L2 契约）：cartex/v0 的全部实体类型、文档锚点工具与跨包共享的数据结构。
 import type {
+  CanvasMode,
   CanvasState,
   CartexEdge,
   CartexNode,
@@ -14,6 +15,7 @@ import type {
   EvalL3Task,
   EvalReport,
   FileGraph,
+  FocusRequest,
   InferRefinement,
   InferResult,
   InferTask,
@@ -22,6 +24,8 @@ import type {
   LayoutData,
   LlmCompleter,
   MarkdownHeading,
+  McpAppToolProtocol,
+  McpModelToolProtocol,
   Milestone,
   MilestoneGap,
   MilestoneProgress,
@@ -32,13 +36,18 @@ import type {
   ProposalReview,
   ProposalStatus,
   ProposalZone,
+  ProposeResult,
   RealityGraph,
+  ReviewProposalResult,
   Rule,
+  SetMaturityResult,
   System,
   VerifyNodeOutcome,
+  VerifyRunResult,
 } from "../../../packages/core/src/index.ts";
 
 export type {
+  CanvasMode,
   CanvasState,
   CartexEdge,
   CartexNode,
@@ -53,6 +62,7 @@ export type {
   EvalL3Task,
   EvalReport,
   FileGraph,
+  FocusRequest,
   InferRefinement,
   InferResult,
   InferTask,
@@ -61,6 +71,8 @@ export type {
   LayoutData,
   LlmCompleter,
   MarkdownHeading,
+  McpAppToolProtocol,
+  McpModelToolProtocol,
   Milestone,
   MilestoneGap,
   MilestoneProgress,
@@ -71,10 +83,14 @@ export type {
   ProposalReview,
   ProposalStatus,
   ProposalZone,
+  ProposeResult,
   RealityGraph,
+  ReviewProposalResult,
   Rule,
+  SetMaturityResult,
   System,
   VerifyNodeOutcome,
+  VerifyRunResult,
 };
 
 export interface CoreSchemaContract {

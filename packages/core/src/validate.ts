@@ -1,6 +1,6 @@
 // validate：在读取阶段的结构校验之上，做跨实体的一致性检查。
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, normalize } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { alignmentReport } from "./alignment.ts";
 import { markdownHasAnchor } from "./docs-anchor.ts";
 import { hasErrors, type Issue } from "./issues.ts";
@@ -86,8 +86,18 @@ export function validate(graph: IntentGraph, options: ValidateOptions = {}): Iss
     for (const i of node.kind === "spike" ? [] : node.interfaces) {
       if (ifaceIds.has(i.id)) err("duplicate", `节点 ${node.id} 的接口 ID ${i.id} 重复`, node.id, file);
       ifaceIds.add(i.id);
-      if (i.contract && options.root && !existsSync(join(options.root, i.contract))) {
-        err("contract-file", `节点 ${node.id} 的接口 ${i.id} 声明的契约文件 ${i.contract} 不存在`, node.id, file);
+      if (i.contract) {
+        const norm = normalize(i.contract).replace(/\\/g, "/");
+        if (isAbsolute(i.contract) || !norm.startsWith("contracts/") || norm.includes("..")) {
+          err("contract-file", `节点 ${node.id} 的接口 ${i.id} 声明的契约路径 ${i.contract} 必须位于 contracts/ 下且不得包含 ..`, node.id, file);
+        } else if (options.root) {
+          const rootAbs = resolve(options.root);
+          const full = resolve(rootAbs, norm);
+          const rel = relative(rootAbs, full).replace(/\\/g, "/");
+          if (!rel.startsWith("contracts/") || rel.startsWith("..") || !existsSync(full) || !statSync(full).isFile()) {
+            err("contract-file", `节点 ${node.id} 的接口 ${i.id} 声明的契约文件 ${i.contract} 不存在或不是常规文件`, node.id, file);
+          }
+        }
       }
       if ((i.level === "L2" || i.level === "L3") && !i.contract) {
         warn("contract-file", `节点 ${node.id} 的接口 ${i.id} 为 ${i.level}，但没有声明契约文件 contract`, node.id, file);

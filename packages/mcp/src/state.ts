@@ -3,20 +3,25 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
+  CartexError,
   IntentStore,
   alignmentReport,
   reconcile,
   validate,
+  type CanvasMode,
   type CanvasState,
   type CoverageMatrix,
+  type FocusRequest,
   type IntentGraph,
   type LayoutData,
   type Maturity,
   type MilestoneProgress,
+  type NodeId,
   type Proposal,
   type RealityGraph,
   type ReconcileResult,
 } from "@cartex/core";
+import { PROPOSAL_ID_PATTERN } from "./types.ts";
 
 const MATURITY_RANK: Record<Maturity, number> = {
   draft: 0,
@@ -75,11 +80,19 @@ function collectDiskDigest(dir: string, relBase = "", parts: string[] = []): str
   for (const e of entries) {
     const full = join(dir, e.name);
     const rel = relBase ? `${relBase}/${e.name}` : e.name;
+    // 跳过临时 JUnit XML，避免测试过程引起无意义的版本号抖动
+    if (rel.startsWith(".runtime/verify/") && rel.endsWith(".xml")) continue;
     if (e.isDirectory()) {
       collectDiskDigest(full, rel, parts);
     } else if (e.isFile()) {
       const st = statSync(full);
-      parts.push(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+      // 对意图图与布局文件做内容哈希，防止同毫秒定长修改（如 12 位指纹）发生摘要碰撞
+      if (!rel.startsWith(".runtime/") && st.size <= 256 * 1024) {
+        const h = createHash("sha1").update(readFileSync(full)).digest("hex").slice(0, 12);
+        parts.push(`${rel}:${h}`);
+      } else {
+        parts.push(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+      }
     }
   }
   return parts;
@@ -91,8 +104,11 @@ export class CartexRuntime {
   readonly store: IntentStore;
   readonly canvasHtmlPath?: string;
 
-  private _version = 1;
+  // 以时间戳起步，避免进程重启后 version 归 1 导致长连接画布错过轮询更新
+  private _version = Date.now();
   private _lastDigest = "";
+  private _focusSeq = 0;
+  private _focusRequest?: FocusRequest;
 
   constructor(cartexDir: string, repoRoot?: string, canvasHtmlPath?: string) {
     this.cartexDir = resolve(cartexDir);
@@ -140,6 +156,13 @@ export class CartexRuntime {
     return this._version;
   }
 
+  setFocus(focus: NodeId | null, mode: CanvasMode): FocusRequest {
+    this._focusSeq += 1;
+    this._focusRequest = { seq: this._focusSeq, focus, mode };
+    this.bumpVersion();
+    return this._focusRequest;
+  }
+
   readLayout(): LayoutData {
     if (!existsSync(this.layoutPath)) return {};
     try {
@@ -179,6 +202,12 @@ export class CartexRuntime {
     return out;
   }
 
+  private assertValidProposalId(id: string): void {
+    if (!PROPOSAL_ID_PATTERN.test(id)) {
+      throw new CartexError("invalid-id", `提议 ID ${JSON.stringify(id)} 格式无效`);
+    }
+  }
+
   listProposals(): Proposal[] {
     if (!existsSync(this.proposalsDir)) return [];
     const out: Proposal[] = [];
@@ -193,21 +222,40 @@ export class CartexRuntime {
   }
 
   readProposal(id: string): Proposal | null {
+    this.assertValidProposalId(id);
     const file = join(this.proposalsDir, `${id}.json`);
     if (!existsSync(file)) return null;
     return JSON.parse(readFileSync(file, "utf8")) as Proposal;
   }
 
   writeProposal(proposal: Proposal): void {
+    this.assertValidProposalId(proposal.id);
     mkdirSync(this.proposalsDir, { recursive: true });
     writeFileSync(join(this.proposalsDir, `${proposal.id}.json`), `${JSON.stringify(proposal, null, 2)}\n`, "utf8");
   }
 
+  /** 构建画布状态；若检测到外部契约变更触发 shouldBeStale，自动落盘一跳 stale（ADR-0013）。 */
   buildCanvasState(): CanvasState {
+    let { graph, issues: readIssues } = this.store.read();
+    let alignment = alignmentReport(graph);
+    if (alignment.shouldBeStale.length) {
+      let mutated = false;
+      for (const id of alignment.shouldBeStale) {
+        const node = graph.nodes.get(id);
+        if (node?.kind === "module" && (node.maturity === "locked" || node.maturity === "verified")) {
+          this.store.updateNode(id, { ...node, maturity: "stale" });
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        this.bumpVersion();
+        ({ graph, issues: readIssues } = this.store.read());
+        alignment = alignmentReport(graph);
+      }
+    }
+
     const version = this.getVersion();
-    const { graph, issues: readIssues } = this.store.read();
     const valIssues = validate(graph, { root: this.cartexDir, repoRoot: this.repoRoot });
-    const alignment = alignmentReport(graph);
     const reality = this.readReality();
     const rec: ReconcileResult | undefined = reality ? reconcile(graph, reality) : undefined;
     return {
@@ -224,6 +272,7 @@ export class CartexRuntime {
       proposals: this.listProposals(),
       layout: this.readLayout(),
       issues: [...readIssues, ...valIssues],
+      ...(this._focusRequest ? { focusRequest: this._focusRequest } : {}),
     };
   }
 }

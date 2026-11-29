@@ -365,3 +365,140 @@ describe("Probe verification & stale propagation", () => {
     );
   });
 });
+
+describe("P4.5 security & boundary hardening regressions", () => {
+  it("[AC:mcp-1] [AC:mcp-3] blocks AI self-confirming criteria, gates verify_cmd & data/external creation, blocks path traversal & closed-note edits", async () => {
+    const { client, runtime } = await setup();
+
+    // 1. AI 试图自确认验收条款 → 拒绝
+    const selfConfirm = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "尝试自确认条款",
+        ops: [{ op: "update_node", id: "app", patch: { criteria: [{ id: "app-1", text: "草稿条款", confirmed: true }] } }],
+      },
+    });
+    expect(selfConfirm.isError).toBe(true);
+    expect((selfConfirm.content as { text: string }[])[0]!.text).toContain("confirmed: true");
+
+    // 2. AI 修改 draft 模块的 verify_cmd → 强制进入 locked 区（先审后生效）
+    const cmdProp = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "尝试修改 verify_cmd",
+        ops: [{ op: "update_node", id: "app", patch: { verify_cmd: "echo pwned" } }],
+      },
+    });
+    expect(cmdProp.isError).toBeFalsy();
+    expect((cmdProp.structuredContent as { proposal: { zone: string; status: string } }).proposal).toMatchObject({
+      zone: "locked",
+      status: "pending",
+    });
+
+    // 3. AI 新建 external 节点 → 强制进入 locked 区
+    const extProp = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "新增外部节点",
+        ops: [
+          {
+            op: "create_node",
+            node: { id: "ext-lib", kind: "external", name: "Ext", summary: "外部库", packages: ["lodash"] },
+          },
+        ],
+      },
+    });
+    expect(extProp.isError).toBeFalsy();
+    expect((extProp.structuredContent as { proposal: { zone: string; status: string } }).proposal).toMatchObject({
+      zone: "locked",
+      status: "pending",
+    });
+
+    // 4. AI 试图物理删除 locked 模块 → 拒绝
+    const delLocked = await client.callTool({
+      name: "cartex_propose",
+      arguments: { reason: "删 locked", ops: [{ op: "delete_node", id: "far" }] },
+    });
+    expect(delLocked.isError).toBe(true);
+    expect((delLocked.content as { text: string }[])[0]!.text).toContain("拒绝物理删除");
+
+    // 5. AI 试图单提议先删后建同 ID → 拒绝
+    const delCreate = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "先删后建",
+        ops: [
+          { op: "delete_edge", id: "app--depends--base" },
+          { op: "delete_node", id: "app" },
+          { op: "create_node", node: { id: "app", kind: "module", name: "App2", summary: "重建", maturity: "draft" } },
+        ],
+      },
+    });
+    expect(delCreate.isError).toBe(true);
+    expect((delCreate.content as { text: string }[])[0]!.text).toContain("先删后建");
+
+    // 6. baseHashes 路径穿越 → 拒绝
+    const traversal = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "探测外部文件",
+        baseHashes: { "../../../etc/hosts": "000000000000" },
+        ops: [{ op: "update_node", id: "app", patch: { summary: "x" } }],
+      },
+    });
+    expect(traversal.isError).toBe(true);
+    expect((traversal.content as { text: string }[])[0]!.text).toContain("越界");
+
+    // 7. AI 不能把人已关闭的批注改为 addressed
+    await client.callTool({
+      name: "cartex_app_update_note",
+      arguments: { action: "create", id: "closed-note", target: { node: "app" }, body: "done" },
+    });
+    await client.callTool({ name: "cartex_app_update_note", arguments: { action: "close", id: "closed-note" } });
+    const reopenByAi = await client.callTool({ name: "cartex_note", arguments: { action: "address", id: "closed-note" } });
+    expect(reopenByAi.isError).toBe(true);
+    expect((reopenByAi.content as { text: string }[])[0]!.text).toContain("closed");
+
+    // 8. 批准已先生效的 draft create_edge 提议（不含显式 id）后，新建边正确标为 reviewed: true
+    const edgeProp = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "草稿模块新增对 svc 的依赖",
+        ops: [{ op: "create_edge", edge: { from: "app", kind: "depends", to: "svc", via: "call", uses: ["api"] } }],
+      },
+    });
+    expect(edgeProp.isError).toBeFalsy();
+    const edgePropId = (edgeProp.structuredContent as { proposal: { id: string } }).proposal.id;
+    expect(runtime.store.read().graph.edges.get("app--depends--svc")?.reviewed).toBe(false);
+    const approveApplied = await client.callTool({
+      name: "cartex_app_review_proposal",
+      arguments: { proposalId: edgePropId, decision: "approve" },
+    });
+    expect(approveApplied.isError).toBeFalsy();
+    expect(runtime.store.read().graph.edges.get("app--depends--svc")?.reviewed).toBe(true);
+  });
+
+  it("[AC:mcp-4] isolates unrelated verified modules from draft claim conflicts and auto-propagates stale on state refresh", async () => {
+    const { client, fixture, runtime } = await setup();
+
+    // 先将 base、svc、far 全部验证为 verified
+    await client.callTool({ name: "cartex_verify", arguments: {} });
+    expect((runtime.store.read().graph.nodes.get("far") as { maturity: string }).maturity).toBe("verified");
+
+    // draft 模块 app 抢占 src/base/** 制造认领冲突（仅涉及 app 与 base，不涉及 far）
+    await client.callTool({
+      name: "cartex_propose",
+      arguments: { reason: "冲突路径", ops: [{ op: "update_node", id: "app", patch: { paths: ["src/app/**", "src/base/**"] } }] },
+    });
+    await client.callTool({ name: "cartex_verify", arguments: {} });
+    // far 与冲突无关，应保持 verified；base 涉及冲突，退回 locked
+    expect((runtime.store.read().graph.nodes.get("far") as { maturity: string }).maturity).toBe("verified");
+    expect((runtime.store.read().graph.nodes.get("base") as { maturity: string }).maturity).toBe("locked");
+
+    // 外部直接修改契约文件 → 画布拉取状态时自动将一跳直接使用方 svc 落盘为 stale
+    writeFileSync(join(fixture.cartexDir, "contracts", "base", "api.ts"), "export interface BaseApi { v: 99 }\n");
+    const stateRes = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
+    expect(stateRes.isError).toBeFalsy();
+    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("stale");
+  });
+});

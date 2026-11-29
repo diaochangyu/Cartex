@@ -22,6 +22,7 @@ export {
   findStaleHashes,
   normalizeContractPath,
   reviewProposal,
+  safeCartexRelPath,
   submitProposal,
   touchedFiles,
 } from "./proposals.ts";
