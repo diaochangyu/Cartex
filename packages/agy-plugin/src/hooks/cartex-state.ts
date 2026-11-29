@@ -1,7 +1,7 @@
 // 轻量 .cartex/ 状态读取器（仅用 node:* + yaml + picomatch，不依赖 @cartex/core，严格遵守架构边界）。
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import picomatch from "picomatch";
 import { parse as parseYaml } from "yaml";
 import type {
@@ -11,6 +11,8 @@ import type {
   HookNodeSummary,
   HookProposalOp,
   HookProposalSummary,
+  PendingLockedGate,
+  PendingLockedTarget,
 } from "../types.ts";
 
 export interface CartexLocation {
@@ -18,14 +20,36 @@ export interface CartexLocation {
   repoRoot: string;
 }
 
+/** 对路径的最近已存在祖先执行 realpathSync，防止符号链接绕过目录边界检查。 */
+export function canonicalizePath(targetPath: string): string {
+  const abs = resolve(targetPath);
+  const tail: string[] = [];
+  let cur = abs;
+  while (true) {
+    if (existsSync(cur)) {
+      try {
+        const real = realpathSync(cur);
+        return tail.length > 0 ? join(real, ...tail.reverse()) : real;
+      } catch {
+        return abs;
+      }
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tail.push(basename(cur));
+    cur = parent;
+  }
+}
+
 /** 从给定的工作区路径向上查找 `.cartex/system.yaml`（绝不隐式读取 process.cwd()）。 */
 export function findCartexDir(workspaceRoot?: string): CartexLocation | null {
   if (!workspaceRoot || workspaceRoot.trim().length === 0) return null;
-  const start = resolve(workspaceRoot);
-  if (existsSync(join(start, "system.yaml")) && statSync(join(start, "system.yaml")).isFile()) {
-    return { cartexDir: start, repoRoot: dirname(start) };
+  const start = canonicalizePath(workspaceRoot);
+  const startDir = existsSync(start) && statSync(start).isFile() ? dirname(start) : start;
+  if (existsSync(join(startDir, "system.yaml")) && statSync(join(startDir, "system.yaml")).isFile()) {
+    return { cartexDir: startDir, repoRoot: dirname(startDir) };
   }
-  for (let dir = start; ; dir = dirname(dir)) {
+  for (let dir = startDir; ; dir = dirname(dir)) {
     const candidate = join(dir, ".cartex");
     const sysPath = join(candidate, "system.yaml");
     if (existsSync(sysPath) && statSync(sysPath).isFile()) {
@@ -46,8 +70,33 @@ function safeReadYaml(filePath: string): Record<string, unknown> | null {
   }
 }
 
-function sha256Short(text: string): string {
-  return createHash("sha256").update(text.replace(/\r\n/g, "\n")).digest("hex").slice(0, 12);
+/** 与 @cartex/core/src/alignment.ts 完全一致的契约指纹计算（标准化换行 + trim + sha256 前 12 位）。 */
+export function fingerprintOf(content: string): string {
+  return createHash("sha256").update(content.replace(/\r\n/g, "\n").trim()).digest("hex").slice(0, 12);
+}
+
+/** 与 @cartex/core/src/alignment.ts 完全一致的契约文件路径安全校验（必须位于 contracts/ 下）。 */
+function safeContractFile(cartexDir: string, contractPath: string): string | null {
+  if (isAbsolute(contractPath)) return null;
+  const norm = normalize(contractPath).replace(/\\/g, "/");
+  if (!norm.startsWith("contracts/") || norm.includes("..")) return null;
+  const rootAbs = resolve(cartexDir);
+  const full = resolve(rootAbs, norm);
+  const rel = relative(rootAbs, full).replace(/\\/g, "/");
+  if (!rel.startsWith("contracts/") || rel.startsWith("..")) return null;
+  return full;
+}
+
+function computeInterfaceFingerprint(cartexDir: string, iface: HookInterfaceSummary): string {
+  let basis = `summary:${iface.summary}`;
+  if (iface.contract) {
+    const file = safeContractFile(cartexDir, iface.contract);
+    basis =
+      file && existsSync(file) && statSync(file).isFile()
+        ? `contract:${readFileSync(file, "utf8")}`
+        : `missing:${iface.contract}`;
+  }
+  return fingerprintOf(basis);
 }
 
 function parseEdgeFileName(fileName: string): { id: string; from: string; kind: string; to: string } | null {
@@ -60,7 +109,7 @@ function parseEdgeFileName(fileName: string): { id: string; from: string; kind: 
 
 /** 读取 `.cartex/` 与 `.cartex/.runtime/proposals/` 的轻量快照。 */
 export function loadCartexSnapshot(cartexDir: string): CartexHookSnapshot {
-  const absCartex = resolve(cartexDir);
+  const absCartex = canonicalizePath(cartexDir);
   const repoRoot = dirname(absCartex);
 
   const sysDoc = safeReadYaml(join(absCartex, "system.yaml")) ?? {};
@@ -152,7 +201,7 @@ export function loadCartexSnapshot(cartexDir: string): CartexHookSnapshot {
         const ops = Array.isArray(raw.ops) ? (raw.ops as HookProposalOp[]) : [];
         proposals.push({ id: raw.id, zone, status, reason, ops });
       } catch {
-        // 忽略损坏的单个提议 JSON，避免阻塞正常读取
+        // 忽略损坏的单个提议 JSON
       }
     }
   }
@@ -170,20 +219,26 @@ export function loadCartexSnapshot(cartexDir: string): CartexHookSnapshot {
   };
 }
 
-/** 计算当前意图图中未对齐依赖的数量（按 ADR-0013 契约指纹规则）。 */
+/** 计算当前意图图中未对齐依赖的数量（与 @cartex/core/src/alignment.ts 100% 一致）。 */
 export function countMisalignedEdges(snapshot: CartexHookSnapshot): number {
   let count = 0;
   for (const edge of snapshot.edges) {
     if (edge.kind !== "depends" && edge.kind !== "accesses") continue;
     const provider = snapshot.nodes.get(edge.to);
-    if (!provider) continue;
+    const used =
+      edge.uses.length > 0
+        ? edge.uses
+        : provider && provider.kind !== "spike"
+          ? provider.interfaces.map((i) => i.id)
+          : [];
     let misaligned = false;
-    for (const ifaceId of edge.uses) {
+    for (const ifaceId of used) {
       const recorded = edge.aligned[ifaceId];
       if (recorded === undefined) continue;
-      const iface = provider.interfaces.find((i) => i.id === ifaceId);
-      if (!iface) continue;
-      const currentFp = computeInterfaceFingerprint(snapshot.cartexDir, iface);
+      const iface = provider && provider.kind !== "spike"
+        ? provider.interfaces.find((i) => i.id === ifaceId)
+        : undefined;
+      const currentFp = iface ? computeInterfaceFingerprint(snapshot.cartexDir, iface) : undefined;
       if (recorded !== currentFp) {
         misaligned = true;
         break;
@@ -194,51 +249,82 @@ export function countMisalignedEdges(snapshot: CartexHookSnapshot): number {
   return count;
 }
 
-function computeInterfaceFingerprint(cartexDir: string, iface: HookInterfaceSummary): string {
-  if (iface.contract) {
-    const full = join(cartexDir, iface.contract);
-    if (existsSync(full) && statSync(full).isFile()) {
-      return sha256Short(readFileSync(full, "utf8"));
-    }
-  }
-  return sha256Short(iface.summary);
-}
+/**
+ * 构建待审 locked 区提议的阻塞门禁集合（严格对齐 packages/mcp/src/proposals.ts 的 classifyProposalZone）：
+ * - 覆盖 locked/verified/stale 模块及存在 locked 区提议的 draft/新建模块（如改 interfaces/verify_cmd/L2 契约）；
+ * - 覆盖 update_system（修改全局规则）；
+ * - write_contract 反查引用该契约路径的所有节点；update_node 合并拟新增的 paths；
+ * - 边变更仅阻塞使用方 edge.from（仅 informs 阻塞 edge.to），不误杀无关提供方。
+ */
+export function findPendingLockedProposalGate(snapshot: CartexHookSnapshot): PendingLockedGate {
+  const byNode = new Map<string, PendingLockedTarget>();
+  const systemProposalIds: string[] = [];
 
-/** 找出所有存在 pending（locked 区）待审提议的 locked/verified/stale 模块及其关联提议 ID。 */
-export function findPendingLockedProposalTargets(
-  snapshot: CartexHookSnapshot,
-): Map<string, string[]> {
-  const result = new Map<string, string[]>();
-  const addTarget = (nodeId: string | undefined, proposalId: string) => {
+  const ensureTarget = (
+    nodeId: string | undefined,
+    proposalId: string,
+    extraPaths: readonly string[] = [],
+  ) => {
     if (!nodeId) return;
-    const node = snapshot.nodes.get(nodeId);
-    if (!node || node.kind !== "module") return;
-    if (node.maturity !== "locked" && node.maturity !== "verified" && node.maturity !== "stale") return;
-    const list = result.get(nodeId) ?? [];
-    if (!list.includes(proposalId)) list.push(proposalId);
-    result.set(nodeId, list);
+    const existing = snapshot.nodes.get(nodeId);
+    if (existing && existing.kind !== "module") return;
+    let entry = byNode.get(nodeId);
+    if (!entry) {
+      entry = {
+        nodeId,
+        maturity: existing?.maturity ?? "draft",
+        proposalIds: [],
+        paths: [...(existing?.paths ?? [])],
+      };
+      byNode.set(nodeId, entry);
+    }
+    if (!entry.proposalIds.includes(proposalId)) {
+      entry.proposalIds.push(proposalId);
+    }
+    for (const p of extraPaths) {
+      if (typeof p === "string" && p.length > 0 && !entry.paths.includes(p)) {
+        entry.paths.push(p);
+      }
+    }
   };
 
   for (const proposal of snapshot.proposals) {
     if (proposal.status !== "pending" || proposal.zone !== "locked") continue;
     for (const op of proposal.ops) {
       switch (op.op) {
-        case "update_node":
-        case "delete_node":
-          addTarget(op.id, proposal.id);
+        case "update_system": {
+          if (!systemProposalIds.includes(proposal.id)) {
+            systemProposalIds.push(proposal.id);
+          }
           break;
-        case "create_node":
-          addTarget(op.node?.id, proposal.id);
+        }
+        case "create_node": {
+          const newPaths = Array.isArray(op.node?.paths)
+            ? op.node.paths.filter((p): p is string => typeof p === "string")
+            : [];
+          ensureTarget(op.node?.id, proposal.id, newPaths);
           break;
+        }
+        case "update_node": {
+          const patchPaths = Array.isArray(op.patch?.paths)
+            ? op.patch.paths.filter((p): p is string => typeof p === "string")
+            : [];
+          ensureTarget(op.id, proposal.id, patchPaths);
+          break;
+        }
+        case "delete_node": {
+          ensureTarget(op.id, proposal.id);
+          break;
+        }
         case "create_edge": {
-          addTarget(op.edge?.from, proposal.id);
-          addTarget(op.edge?.to, proposal.id);
-          if (typeof op.edge?.id === "string") {
-            const parts = op.edge.id.split("--");
-            if (parts.length === 3) {
-              addTarget(parts[0], proposal.id);
-              addTarget(parts[2], proposal.id);
-            }
+          const parts = typeof op.edge?.id === "string" ? op.edge.id.split("--") : [];
+          const from = op.edge?.from ?? (parts.length === 3 ? parts[0] : undefined);
+          const kind = op.edge?.kind ?? (parts.length === 3 ? parts[1] : undefined);
+          const to = op.edge?.to ?? (parts.length === 3 ? parts[2] : undefined);
+          if (kind === "informs") {
+            ensureTarget(to, proposal.id);
+          } else {
+            ensureTarget(from, proposal.id);
           }
           break;
         }
@@ -247,23 +333,54 @@ export function findPendingLockedProposalTargets(
           if (typeof op.id === "string") {
             const parts = op.id.split("--");
             if (parts.length === 3) {
-              addTarget(parts[0], proposal.id);
-              addTarget(parts[2], proposal.id);
+              const [from, kind, to] = parts;
+              if (kind === "informs") {
+                ensureTarget(to, proposal.id);
+              } else {
+                ensureTarget(from, proposal.id);
+              }
             }
           }
           break;
         }
         case "write_contract": {
-          if (typeof op.path === "string" && op.path.startsWith("contracts/")) {
-            const seg = op.path.slice("contracts/".length).split("/")[0];
-            addTarget(seg, proposal.id);
+          if (typeof op.path === "string") {
+            const normPath = normalize(op.path).replace(/\\/g, "/");
+            let matchedAny = false;
+            for (const node of snapshot.nodes.values()) {
+              if (node.kind !== "module") continue;
+              if (node.interfaces.some((i) => i.contract && normalize(i.contract).replace(/\\/g, "/") === normPath)) {
+                ensureTarget(node.id, proposal.id);
+                matchedAny = true;
+              }
+            }
+            if (!matchedAny && normPath.startsWith("contracts/")) {
+              const seg = normPath.slice("contracts/".length).split("/")[0];
+              ensureTarget(seg, proposal.id);
+            }
           }
           break;
         }
       }
     }
   }
-  return result;
+
+  return {
+    targets: [...byNode.values()],
+    systemProposalIds,
+  };
+}
+
+/** 向后兼容导出：返回存在待审 locked 提议的模块 ID → 提议 ID 列表映射。 */
+export function findPendingLockedProposalTargets(
+  snapshot: CartexHookSnapshot,
+): Map<string, string[]> {
+  const gate = findPendingLockedProposalGate(snapshot);
+  const out = new Map<string, string[]>();
+  for (const t of gate.targets) {
+    out.set(t.nodeId, t.proposalIds);
+  }
+  return out;
 }
 
 /** 找出认领目标文件的所有模块节点（按节点 paths glob 匹配，与 probes 保持一致）。 */
@@ -272,7 +389,7 @@ export function matchOwnedModules(
   targetAbsPath: string,
   nodes: Iterable<HookNodeSummary>,
 ): HookNodeSummary[] {
-  const rel = relative(resolve(repoRoot), resolve(targetAbsPath)).replace(/\\/g, "/");
+  const rel = relative(canonicalizePath(repoRoot), canonicalizePath(targetAbsPath)).replace(/\\/g, "/");
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) return [];
   const matched: HookNodeSummary[] = [];
   for (const node of nodes) {
@@ -282,4 +399,10 @@ export function matchOwnedModules(
     }
   }
   return matched;
+}
+
+/** 判断相对路径是否命中一组 glob 模式。 */
+export function matchesAnyPathPattern(relPath: string, patterns: readonly string[]): boolean {
+  const norm = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  return patterns.some((pattern) => picomatch(pattern, { dot: true })(norm));
 }

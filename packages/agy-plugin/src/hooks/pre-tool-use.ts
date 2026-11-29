@@ -1,35 +1,23 @@
 // PreToolUse Hook（ADR-0007 / ADR-0003 纵深门禁）：
-// 1. 拦截直接写入或命令行修改 .cartex/**（含 .cartex/.runtime/**）；
-// 2. 拦截模型直接调用 *cartex_app_* 仅画布可调用工具；
-// 3. 拦截对存在待审 locked 提议模块所认领源码文件的写入。
-import { isAbsolute, normalize, relative, resolve } from "node:path";
+// 1. 拦截模型直接调用 *cartex_app_* 仅画布可调用工具；
+// 2. 拦截写工具与命令行修改 .cartex/**（含 .cartex/.runtime/**），防止路径/软链/补丁/子命令绕过，同时放行只读命令；
+// 3. 拦截写工具与命令行写入存在待审 locked 提议模块（或待审全局规则变更）所覆盖的源码文件。
+import { dirname, isAbsolute, normalize, relative, resolve } from "node:path";
 import type { PreToolUseInput, PreToolUseOutput } from "../types.ts";
 import {
+  canonicalizePath,
   findCartexDir,
-  findPendingLockedProposalTargets,
+  findPendingLockedProposalGate,
   loadCartexSnapshot,
+  matchesAnyPathPattern,
   matchOwnedModules,
 } from "./cartex-state.ts";
 import { resolveWorkspaceRoot } from "./session-start.ts";
 
-const WRITE_TOOL_NAMES = new Set<string>([
-  "write_file",
-  "edit_file",
-  "replace_file_content",
-  "multi_replace_file_content",
-  "write_to_file",
-  "create_file",
-  "delete_file",
-  "patch_file",
-  "apply_patch",
-]);
+const WRITE_TOOL_SUFFIX_RE =
+  /(?:^|[_./:-])(?:write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|create_file|delete_file|patch_file|apply_patch)$/;
 
-const COMMAND_TOOL_NAMES = new Set<string>([
-  "run_command",
-  "execute_command",
-  "bash",
-  "shell",
-]);
+const COMMAND_TOOL_SUFFIX_RE = /(?:^|[_./:-])(?:run_command|execute_command|bash|shell)$/;
 
 const PATH_KEYS = [
   "Path",
@@ -44,7 +32,28 @@ const PATH_KEYS = [
   "destination",
 ];
 
+const ARRAY_PATH_KEYS = ["paths", "Paths", "files", "Files"];
+const PATCH_TEXT_KEYS = ["patch", "Patch", "diff", "Diff", "input", "content"];
 const COMMAND_KEYS = ["CommandLine", "commandLine", "command", "cmd"];
+
+const CARTEX_TOKEN_RE = /(?:^|[/\\'"`])\.cartex(?:$|[/\\'"`*?])|\.carte[*?]/;
+const MUTATING_VERBS = new Set([
+  "rm",
+  "rmdir",
+  "mv",
+  "touch",
+  "mkdir",
+  "truncate",
+  "dd",
+  "chmod",
+  "chown",
+  "ln",
+  "install",
+  "tee",
+  "patch",
+]);
+const INLINE_INTERPRETERS = new Set(["node", "python", "python3", "ruby", "bun", "tsx", "perl"]);
+const SUBSHELL_BINARIES = new Set(["sh", "bash", "zsh", "dash"]);
 
 function extractToolNameAndArgs(input: PreToolUseInput): {
   toolName: string;
@@ -59,15 +68,48 @@ function extractToolNameAndArgs(input: PreToolUseInput): {
   return { toolName, toolArgs };
 }
 
-function extractTargetPaths(toolArgs: Record<string, unknown>): string[] {
+function extractPatchPaths(text: string): string[] {
   const out: string[] = [];
-  for (const key of PATH_KEYS) {
-    const val = toolArgs[key];
-    if (typeof val === "string" && val.trim().length > 0) {
-      out.push(val.trim());
+  for (const line of text.split(/\r?\n/)) {
+    const applyPatchMatch = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/.exec(line) ??
+      /^\*\*\*\s+Move to:\s+(.+)$/.exec(line);
+    if (applyPatchMatch?.[1]) {
+      out.push(applyPatchMatch[1].trim());
+      continue;
+    }
+    const unifiedMatch = /^(?:\+\+\+|---)\s+(?:[ab]\/)?([^\t\r\n]+)$/.exec(line);
+    if (unifiedMatch?.[1] && unifiedMatch[1].trim() !== "/dev/null") {
+      out.push(unifiedMatch[1].trim());
     }
   }
   return out;
+}
+
+function extractTargetPaths(toolArgs: Record<string, unknown>, isPatchTool: boolean): string[] {
+  const out = new Set<string>();
+  for (const key of PATH_KEYS) {
+    const val = toolArgs[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      out.add(val.trim());
+    }
+  }
+  for (const key of ARRAY_PATH_KEYS) {
+    const val = toolArgs[key];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === "string" && item.trim().length > 0) out.add(item.trim());
+      }
+    }
+  }
+  if (isPatchTool) {
+    for (const key of PATCH_TEXT_KEYS) {
+      const val = toolArgs[key];
+      if (typeof val === "string" && val.length > 0) {
+        for (const p of extractPatchPaths(val)) out.add(p);
+      }
+    }
+  }
+  return [...out];
 }
 
 function extractCommandLine(toolArgs: Record<string, unknown>): string {
@@ -80,70 +122,405 @@ function extractCommandLine(toolArgs: Record<string, unknown>): string {
   return "";
 }
 
-/** 判断目标路径是否指向 `.cartex` 或其任意子路径（含 `.cartex/.runtime/**`）。 */
+function resolveBaseDir(input: PreToolUseInput): string | undefined {
+  if (typeof input.cwd === "string" && input.cwd.trim().length > 0) return input.cwd.trim();
+  return resolveWorkspaceRoot(input);
+}
+
+/** 判断目标路径（含符号链接归约后）是否指向 `.cartex` 或其任意子路径（含 `.cartex/.runtime/**`）。 */
 export function isTargetInsideCartex(
   targetPath: string,
-  workspaceRoot?: string,
+  baseDir?: string,
   cartexDir?: string,
 ): boolean {
-  const resolved = isAbsolute(targetPath)
+  const rawResolved = isAbsolute(targetPath)
     ? resolve(targetPath)
-    : workspaceRoot
-      ? resolve(workspaceRoot, targetPath)
+    : baseDir
+      ? resolve(baseDir, targetPath)
       : normalize(targetPath);
+  const canonical = isAbsolute(rawResolved) ? canonicalizePath(rawResolved) : rawResolved;
 
   if (cartexDir) {
-    const rel = relative(resolve(cartexDir), resolve(resolved)).replace(/\\/g, "/");
+    const canonicalCartex = canonicalizePath(cartexDir);
+    const rel = relative(canonicalCartex, canonical).replace(/\\/g, "/");
     if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
       return true;
     }
   }
 
-  const segments = resolved.replace(/\\/g, "/").split("/");
-  return segments.includes(".cartex");
+  for (const candidate of [rawResolved, canonical]) {
+    const segments = candidate.replace(/\\/g, "/").split("/");
+    if (segments.includes(".cartex")) return true;
+  }
+  return false;
+}
+
+/** 将 shell 命令按未加引号的 `;`、`&&`、`||`、`|`、`\n` 拆分为子句。 */
+function splitShellSegments(commandLine: string): string[] {
+  const folded = commandLine.replace(/\\\r?\n/g, " ");
+  const segments: string[] = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+
+  for (let i = 0; i < folded.length; i++) {
+    const ch = folded[i]!;
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      cur += ch;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      const next = folded[i + 1];
+      if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = "";
+        i++;
+        continue;
+      }
+      if (ch === ";" || ch === "\n" || (ch === "|" && next !== "|")) {
+        // 保留 `>|` noclobber 重定向，不把 `>|` 当成管道分隔符
+        if (ch === "|" && cur.endsWith(">")) {
+          cur += ch;
+          continue;
+        }
+        if (cur.trim()) segments.push(cur.trim());
+        cur = "";
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+/** 对单个子句做轻量 shell 词法切分（去除外层引号，识别重定向目标）。 */
+function tokenizeSegment(segment: string): { tokens: string[]; redirectTargets: string[] } {
+  const tokens: string[] = [];
+  const redirectTargets: string[] = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let pendingRedirect = false;
+
+  const flush = () => {
+    if (!cur) return;
+    if (pendingRedirect) {
+      redirectTargets.push(cur);
+      pendingRedirect = false;
+    } else {
+      tokens.push(cur);
+    }
+    cur = "";
+  };
+
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if (/\s/.test(ch)) {
+        flush();
+        continue;
+      }
+      // 识别重定向操作符：>, >>, >|, 1>, 2>, &>, &>>（含 `(echo x)>.cartex/...`）
+      if (ch === ">") {
+        // 如果当前 token 是纯数字 fd（如 `1`、`2`）或 `&`，不把 fd 当成普通参数
+        if (/^(?:\d+|&)$/.test(cur)) {
+          cur = "";
+        } else {
+          flush();
+        }
+        const next = segment[i + 1];
+        if (next === ">" || next === "|") i++;
+        pendingRedirect = true;
+        continue;
+      }
+      if (ch === "(" || ch === ")") {
+        flush();
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  flush();
+  return { tokens, redirectTargets };
+}
+
+function commandHeadOf(tokens: string[]): { head: string; args: string[] } {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const t = tokens[idx]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || t === "sudo" || t === "env" || t === "command") {
+      idx++;
+      continue;
+    }
+    break;
+  }
+  const rawHead = tokens[idx] ?? "";
+  const head = rawHead.split("/").pop()?.toLowerCase() ?? "";
+  return { head, args: tokens.slice(idx + 1) };
+}
+
+function tokenReferencesCartex(token: string): boolean {
+  return CARTEX_TOKEN_RE.test(token);
+}
+
+export interface CommandAnalysis {
+  mutatesCartex: boolean;
+  writtenTargets: string[];
+}
+
+/** 分析 shell 命令：判断是否篡改 `.cartex/`，并提取可能写入的文件路径供待审提议门禁检查。 */
+export function analyzeShellCommand(commandLine: string): CommandAnalysis {
+  const folded = commandLine.replace(/\\\r?\n/g, " ");
+  const writtenTargets: string[] = [];
+  let mutatesCartex = false;
+
+  // 1. 跨行脚本/Heredoc/内联解释器整体检查（防止多行 heredoc 或 `-e`/`-c` 绕过）
+  if (CARTEX_TOKEN_RE.test(commandLine)) {
+    const hasInlineRunner =
+      /\b(?:python3?|node|ruby|bun|tsx|perl)\b[\s\S]*(?:-e\b|--eval\b|-c\b|<<)/.test(folded) ||
+      /\b(?:sh|bash|zsh)\b[\s\S]*-c\b/.test(folded);
+    const hasMutationHint =
+      /(?:write|append|rmSync|rmdir|unlink|rename|mkdir|shutil\.|open\s*\([^)]*['"][wax]|>\s*\S|>>\s*\S|\b(?:rm|mv|cp|sed|touch|tee)\b)/.test(
+        commandLine,
+      );
+    if (hasInlineRunner && hasMutationHint) {
+      mutatesCartex = true;
+    }
+  }
+
+  // 2. 逐子句词法分析（追踪 cd .cartex、重定向、命令首词动词，不把 grep/rg 搜索参数误判为动词）
+  const segments = splitShellSegments(commandLine);
+  let inCartexCwd = false;
+
+  for (const seg of segments) {
+    const { tokens, redirectTargets } = tokenizeSegment(seg);
+    for (const target of redirectTargets) {
+      writtenTargets.push(target);
+      if (inCartexCwd || tokenReferencesCartex(target)) {
+        mutatesCartex = true;
+      }
+    }
+
+    const { head, args } = commandHeadOf(tokens);
+    if (!head) continue;
+
+    if (head === "cd") {
+      const dest = args.find((a) => !a.startsWith("-")) ?? "";
+      if (tokenReferencesCartex(dest)) {
+        inCartexCwd = true;
+      } else if (dest === "" || (isAbsolute(dest) && !tokenReferencesCartex(dest))) {
+        inCartexCwd = false;
+      }
+      continue;
+    }
+
+    const anyArgCartex = args.some(tokenReferencesCartex);
+    const nonFlagArgs = args.filter((a) => !a.startsWith("-"));
+
+    if (MUTATING_VERBS.has(head)) {
+      if (inCartexCwd || anyArgCartex) {
+        mutatesCartex = true;
+      }
+      if (head === "tee" || head === "touch" || head === "truncate") {
+        writtenTargets.push(...nonFlagArgs);
+      } else if (head === "rm" || head === "mv") {
+        writtenTargets.push(...nonFlagArgs);
+      }
+      continue;
+    }
+
+    if (head === "cp") {
+      let dest: string | undefined;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "-t" && args[i + 1]) dest = args[++i];
+        else if (a.startsWith("--target-directory=")) dest = a.slice("--target-directory=".length);
+      }
+      if (!dest && nonFlagArgs.length >= 2) {
+        dest = nonFlagArgs[nonFlagArgs.length - 1];
+      }
+      if (dest) {
+        writtenTargets.push(dest);
+        if (tokenReferencesCartex(dest) || (inCartexCwd && !isAbsolute(dest))) {
+          mutatesCartex = true;
+        }
+      }
+      continue;
+    }
+
+    if (head === "sed" || head === "perl" || head === "yq") {
+      const hasInPlace = args.some((a) => /^-[a-zA-Z]*i/.test(a) || a === "--in-place" || a.startsWith("--in-place="));
+      if (hasInPlace) {
+        if (inCartexCwd || anyArgCartex) mutatesCartex = true;
+        writtenTargets.push(...nonFlagArgs);
+      }
+      continue;
+    }
+
+    if (head === "curl" || head === "wget") {
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        let outTarget: string | undefined;
+        if ((a === "-o" || a === "--output" || a === "-O") && args[i + 1]) {
+          outTarget = args[++i];
+        } else if (a.startsWith("--output=")) {
+          outTarget = a.slice("--output=".length);
+        }
+        if (outTarget) {
+          writtenTargets.push(outTarget);
+          if (inCartexCwd || tokenReferencesCartex(outTarget)) mutatesCartex = true;
+        }
+      }
+      continue;
+    }
+
+    if (head === "git") {
+      // 跳过 git 顶层选项（如 -C <dir>）找子命令
+      let subCmd = "";
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "-C" || a === "--git-dir" || a === "--work-tree") {
+          i++;
+          continue;
+        }
+        if (a.startsWith("-")) continue;
+        subCmd = a.toLowerCase();
+        break;
+      }
+      if (["apply", "checkout", "restore", "clean", "rm", "mv"].includes(subCmd)) {
+        if (inCartexCwd || anyArgCartex) mutatesCartex = true;
+      }
+      continue;
+    }
+
+    if (head === "find") {
+      const hasDelete = args.includes("-delete");
+      const execIdx = args.indexOf("-exec");
+      const execVerb = execIdx >= 0 ? (args[execIdx + 1]?.split("/").pop()?.toLowerCase() ?? "") : "";
+      if ((hasDelete || MUTATING_VERBS.has(execVerb) || execVerb === "sed") && (inCartexCwd || anyArgCartex)) {
+        mutatesCartex = true;
+      }
+      continue;
+    }
+
+    if (SUBSHELL_BINARIES.has(head) && (inCartexCwd || anyArgCartex)) {
+      const cIdx = args.indexOf("-c");
+      if (cIdx >= 0 && args[cIdx + 1]) {
+        const inner = analyzeShellCommand(args[cIdx + 1]!);
+        if (inner.mutatesCartex) mutatesCartex = true;
+        writtenTargets.push(...inner.writtenTargets);
+      }
+      continue;
+    }
+
+    if (INLINE_INTERPRETERS.has(head) && (inCartexCwd || anyArgCartex)) {
+      const isInline = args.some((a) => a === "-e" || a === "--eval" || a === "-c");
+      if (isInline && /(?:write|append|rm|unlink|rename|mkdir|shutil|open\s*\([^)]*['"][wax])/.test(seg)) {
+        mutatesCartex = true;
+      }
+    }
+  }
+
+  return { mutatesCartex, writtenTargets };
 }
 
 /** 判断 shell 命令是否试图写入、删除或篡改 `.cartex/`（放行只读命令与官方 `cartex` CLI 命令）。 */
 export function isCommandMutatingCartex(commandLine: string): boolean {
-  if (!commandLine.includes(".cartex")) return false;
+  return analyzeShellCommand(commandLine).mutatesCartex;
+}
 
-  // 重定向写入到 .cartex（如 `> .cartex/...`、`>> .cartex/...`、`1>.cartex/...`）
-  if (/(?:^|[\s;&|])(?:\d?>>?)\s*['"]?[^\s;&|'"]*\.cartex\b/.test(commandLine)) {
-    return true;
-  }
-  // tee 写入 .cartex
-  if (/\btee\b[^;&|\n]*\.cartex\b/.test(commandLine)) {
-    return true;
-  }
-  // 常见文件变更命令（rm / mv / cp / touch / mkdir / rmdir / truncate / dd / chmod / chown / ln / install）
-  if (
-    /\b(?:rm|mv|cp|touch|mkdir|rmdir|truncate|dd|chmod|chown|ln|install)\b[^;&|\n]*\.cartex\b/.test(
-      commandLine,
-    )
-  ) {
-    return true;
-  }
-  // sed -i / perl -i 原地编辑 .cartex
-  if (/\b(?:sed|perl)\b[^;&|\n]*-[a-zA-Z]*i[^;&|\n]*\.cartex\b/.test(commandLine)) {
-    return true;
-  }
-  // git checkout / restore / clean / rm / mv 修改 .cartex
-  if (/\bgit\s+(?:checkout|restore|clean|rm|mv)\b[^;&|\n]*\.cartex\b/.test(commandLine)) {
-    return true;
-  }
-  // find .cartex -delete / -exec rm
-  if (/\bfind\b[^;&|\n]*\.cartex\b[^;&|\n]*(?:-delete|-exec\s+rm\b)/.test(commandLine)) {
-    return true;
-  }
-  // node / python / ruby 内联脚本写入或删除 .cartex
-  if (
-    /\b(?:node|python|python3|ruby)\b[^;&|\n]*(?:-e|-c)\b[^;&|\n]*\.cartex\b/.test(commandLine) &&
-    /(?:write|append|rm|unlink|rename|mkdir|open\s*\([^)]*['"][wa])/.test(commandLine)
-  ) {
-    return true;
-  }
+function checkTargetsAgainstPendingProposals(
+  targets: readonly string[],
+  baseDir: string | undefined,
+  primaryLoc: { cartexDir: string; repoRoot: string } | null,
+): PreToolUseOutput | null {
+  for (const target of targets) {
+    const absTarget = isAbsolute(target)
+      ? canonicalizePath(target)
+      : baseDir
+        ? canonicalizePath(resolve(baseDir, target))
+        : primaryLoc
+          ? canonicalizePath(resolve(primaryLoc.repoRoot, target))
+          : null;
+    if (!absTarget) continue;
 
-  return false;
+    // 多根工作区 / 子仓库回退定位：若目标不在主 loc 下，从目标文件所在目录向上查找 .cartex/
+    let loc = primaryLoc;
+    if (loc) {
+      const relCheck = relative(canonicalizePath(loc.repoRoot), absTarget).replace(/\\/g, "/");
+      if (relCheck.startsWith("..") || isAbsolute(relCheck)) {
+        loc = findCartexDir(dirname(absTarget));
+      }
+    } else {
+      loc = findCartexDir(dirname(absTarget));
+    }
+    if (!loc) continue;
+
+    const snapshot = loadCartexSnapshot(loc.cartexDir);
+    const gate = findPendingLockedProposalGate(snapshot);
+    if (gate.targets.length === 0 && gate.systemProposalIds.length === 0) continue;
+
+    const relFile = relative(canonicalizePath(loc.repoRoot), absTarget).replace(/\\/g, "/");
+    if (!relFile || relFile.startsWith("..") || isAbsolute(relFile)) continue;
+
+    // 1. 待审模块提议阻塞（含 locked/verified/stale 及存在 locked 区提议的 draft/新建模块）
+    for (const blocked of gate.targets) {
+      if (blocked.paths.length > 0 && matchesAnyPathPattern(relFile, blocked.paths)) {
+        return {
+          decision: "deny",
+          reason: `文件 ${relFile} 归属模块 ${blocked.nodeId}（${blocked.maturity}），该模块存在待审 locked 提议（${blocked.proposalIds.join(", ")}）。请先由人在 Cartex 画布批准或驳回提议后再写入代码（ADR-0007）。`,
+        };
+      }
+    }
+
+    // 2. 待审全局系统规则变更（update_system）：阻塞已认领模块源码写入，防止在规则放宽获批前写入违规代码
+    if (gate.systemProposalIds.length > 0) {
+      const owners = matchOwnedModules(loc.repoRoot, absTarget, snapshot.nodes.values());
+      if (owners.length > 0) {
+        return {
+          decision: "deny",
+          reason: `文件 ${relFile} 归属模块 ${owners[0]!.id}，当前存在待审全局规则提议（${gate.systemProposalIds.join(", ")}）。请先由人在 Cartex 画布审批后再修改代码（ADR-0007）。`,
+        };
+      }
+    }
+  }
+  return null;
 }
 
 export function handlePreToolUse(input: PreToolUseInput): PreToolUseOutput {
@@ -158,27 +535,40 @@ export function handlePreToolUse(input: PreToolUseInput): PreToolUseOutput {
     };
   }
 
+  const baseDir = resolveBaseDir(input);
   const workspaceRoot = resolveWorkspaceRoot(input);
-  const loc = findCartexDir(workspaceRoot);
+  const primaryLoc = findCartexDir(baseDir) ?? findCartexDir(workspaceRoot);
 
-  // 门禁 2：拦截命令行直接修改 .cartex/**（含 .cartex/.runtime/**）
-  if (COMMAND_TOOL_NAMES.has(normalizedName)) {
+  // 门禁 2：拦截命令行直接修改 .cartex/**（含 .cartex/.runtime/**）以及写入待审 locked 模块源码
+  if (COMMAND_TOOL_SUFFIX_RE.test(normalizedName)) {
     const cmd = extractCommandLine(toolArgs);
-    if (cmd && isCommandMutatingCartex(cmd)) {
-      return {
-        decision: "deny",
-        reason:
-          "禁止通过命令行直接修改或删除 .cartex/（含 .cartex/.runtime/）。请改用 cartex_propose / cartex_note / cartex_verify 等 MCP 工具（ADR-0007）。",
-      };
+    if (cmd) {
+      const analysis = analyzeShellCommand(cmd);
+      if (analysis.mutatesCartex) {
+        return {
+          decision: "deny",
+          reason:
+            "禁止通过命令行直接修改或删除 .cartex/（含 .cartex/.runtime/）。请改用 cartex_propose / cartex_note / cartex_verify 等 MCP 工具（ADR-0007）。",
+        };
+      }
+      if (analysis.writtenTargets.length > 0) {
+        const pendingDeny = checkTargetsAgainstPendingProposals(
+          analysis.writtenTargets,
+          baseDir,
+          primaryLoc,
+        );
+        if (pendingDeny) return pendingDeny;
+      }
     }
     return { decision: "allow" };
   }
 
-  // 门禁 3：拦截写工具直写 .cartex/** 与有待审 locked 提议模块的代码写入
-  if (WRITE_TOOL_NAMES.has(normalizedName)) {
-    const targets = extractTargetPaths(toolArgs);
+  // 门禁 3：拦截写工具直写 .cartex/**（含软链归约）与待审 locked 提议覆盖的源码写入
+  if (WRITE_TOOL_SUFFIX_RE.test(normalizedName)) {
+    const isPatchTool = normalizedName.includes("patch");
+    const targets = extractTargetPaths(toolArgs, isPatchTool);
     for (const target of targets) {
-      if (isTargetInsideCartex(target, workspaceRoot, loc?.cartexDir)) {
+      if (isTargetInsideCartex(target, baseDir, primaryLoc?.cartexDir)) {
         return {
           decision: "deny",
           reason: `禁止直接编辑 .cartex/ 文件（${target}，含 .cartex/.runtime/）。请使用 cartex_propose / cartex_note / cartex_verify 等 MCP 工具维护意图图（ADR-0007）。`,
@@ -186,29 +576,9 @@ export function handlePreToolUse(input: PreToolUseInput): PreToolUseOutput {
       }
     }
 
-    if (loc && targets.length > 0) {
-      const snapshot = loadCartexSnapshot(loc.cartexDir);
-      const pendingTargets = findPendingLockedProposalTargets(snapshot);
-      if (pendingTargets.size > 0) {
-        for (const target of targets) {
-          const absTarget = isAbsolute(target)
-            ? resolve(target)
-            : workspaceRoot
-              ? resolve(workspaceRoot, target)
-              : resolve(loc.repoRoot, target);
-          const owners = matchOwnedModules(loc.repoRoot, absTarget, snapshot.nodes.values());
-          for (const owner of owners) {
-            const proposalIds = pendingTargets.get(owner.id);
-            if (proposalIds && proposalIds.length > 0) {
-              const relFile = relative(loc.repoRoot, absTarget).replace(/\\/g, "/");
-              return {
-                decision: "deny",
-                reason: `文件 ${relFile} 归属模块 ${owner.id}（${owner.maturity}），该模块存在待审 locked 提议（${proposalIds.join(", ")}）。请先由人在 Cartex 画布批准或驳回提议后再写入代码（ADR-0007）。`,
-              };
-            }
-          }
-        }
-      }
+    if (targets.length > 0) {
+      const pendingDeny = checkTargetsAgainstPendingProposals(targets, baseDir, primaryLoc);
+      if (pendingDeny) return pendingDeny;
     }
   }
 

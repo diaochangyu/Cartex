@@ -1,14 +1,17 @@
-// @cartex/agy-plugin 的类型定义：显式以 import type 引用 @cartex/mcp 与 @modelcontextprotocol/ext-apps，
-// 使 agy-plugin--depends--mcp 与 agy-plugin--depends--agy-host 在静态分析中落地，同时保持零运行时冗余。
+// @cartex/agy-plugin 的类型定义：显式以 import type 引用 @cartex/mcp、@cartex/canvas 与 @modelcontextprotocol/ext-apps，
+// 使 agy-plugin--depends--mcp / canvas / agy-host 在静态分析中落地，同时保持零运行时冗余。
+import type { CANVAS_BUNDLE_REL_PATH } from "@cartex/canvas";
 import type { APP_TOOL_NAMES, CartexServerOptions, MODEL_TOOL_NAMES } from "@cartex/mcp";
 import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps";
+
+export type CartexCanvasBundlePathRef = typeof CANVAS_BUNDLE_REL_PATH;
 
 export type CartexModelToolName = (typeof MODEL_TOOL_NAMES)[number];
 export type CartexAppToolName = (typeof APP_TOOL_NAMES)[number];
 export type CartexMcpServerConfigRef = CartexServerOptions;
 export type AgyHostUiContextRef = McpUiHostContext;
 
-export type HookEventName = "SessionStart" | "PreToolUse" | "Stop";
+export type HookEventName = "SessionStart" | "PreToolUse" | "PostInvocation" | "Stop";
 
 /** Antigravity Hook 公共 stdin 字段（camelCase，见 agy-customizations/docs/hooks.md）。 */
 export interface HookCommonInput {
@@ -58,6 +61,16 @@ export interface PreToolUseOutput {
   overwrite?: Record<string, unknown>;
 }
 
+export interface PostInvocationInput extends HookCommonInput {
+  invocationNum?: number;
+  initialNumSteps?: number;
+}
+
+export interface PostInvocationOutput {
+  injectSteps?: InjectedSystemMessageStep[];
+  terminationBehavior?: "" | "force_continue" | "terminate";
+}
+
 export interface StopInput extends HookCommonInput {
   executionNum?: number;
   terminationReason?: string;
@@ -72,7 +85,7 @@ export interface StopOutput {
   reason?: string;
 }
 
-export type HookOutput = SessionStartOutput | PreToolUseOutput | StopOutput;
+export type HookOutput = SessionStartOutput | PreToolUseOutput | PostInvocationOutput | StopOutput;
 
 /** 轻量意图图节点摘要（供 Hook 读取，不依赖 @cartex/core）。 */
 export interface HookInterfaceSummary {
@@ -104,7 +117,8 @@ export interface HookProposalOp {
   op: string;
   id?: string;
   path?: string;
-  node?: { id?: string };
+  patch?: Record<string, unknown>;
+  node?: { id?: string; paths?: string[] };
   edge?: { id?: string; from?: string; kind?: string; to?: string };
 }
 
@@ -114,6 +128,18 @@ export interface HookProposalSummary {
   status: string;
   reason: string;
   ops: HookProposalOp[];
+}
+
+export interface PendingLockedTarget {
+  nodeId: string;
+  maturity: string;
+  proposalIds: string[];
+  paths: string[];
+}
+
+export interface PendingLockedGate {
+  targets: PendingLockedTarget[];
+  systemProposalIds: string[];
 }
 
 export interface CartexHookSnapshot {

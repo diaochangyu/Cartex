@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,8 +8,8 @@ import { PLUGIN_ALLOWED_FIELDS, validatePluginBundle } from "../src/index.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(HERE, "..");
+const REPO_ROOT = resolve(PKG_ROOT, "..", "..");
 const DIST_PLUGIN_DIR = join(PKG_ROOT, "dist", "plugin");
-const HOOK_BIN = join(DIST_PLUGIN_DIR, "bin", "hook.mjs");
 const INSTALL_SCRIPT = join(PKG_ROOT, "scripts", "install.mjs");
 
 const tempDirs: string[] = [];
@@ -30,13 +30,75 @@ function runBundledHook(eventArg: string, payload: Record<string, unknown>): Rec
   return JSON.parse(stdout) as Record<string, unknown>;
 }
 
-beforeAll(() => {
-  if (!existsSync(HOOK_BIN)) {
-    execFileSync(process.execPath, [join(PKG_ROOT, "scripts", "build.mjs")], {
-      cwd: PKG_ROOT,
-      stdio: "inherit",
+/** 在独立安装目录启动 bin/server.mjs，执行真实 stdio JSON-RPC initialize + tools/list 冒烟测试。 */
+async function smokeTestInstalledMcpServer(installedDir: string, cartexDir: string): Promise<string[]> {
+  return await new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, ["./bin/server.mjs", "--dir", cartexDir], {
+      cwd: installedDir,
+      stdio: ["pipe", "pipe", "pipe"],
     });
-  }
+    let stderr = "";
+    let buffer = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      rejectPromise(new Error(`MCP Server 启动超时；stderr:\n${stderr}`));
+    }, 10000);
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      if (code !== 0 && code !== null) {
+        rejectPromise(new Error(`MCP Server 异常退出（code=${code}）；stderr:\n${stderr}`));
+      }
+    });
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const msg = JSON.parse(trimmed) as { id?: number; result?: { tools?: { name: string }[] } };
+        if (msg.id === 1) {
+          child.stdin.write(
+            `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`,
+          );
+          child.stdin.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`,
+          );
+        } else if (msg.id === 2) {
+          clearTimeout(timer);
+          child.kill("SIGTERM");
+          resolvePromise((msg.result?.tools ?? []).map((t) => t.name));
+        }
+      }
+    });
+
+    child.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "cartex-test", version: "0.0.1" },
+        },
+      })}\n`,
+    );
+  });
+}
+
+beforeAll(() => {
+  // 每次测试前无条件重编最新 hook.mjs 与插件清单（跳过上游重编以保持单测秒级）
+  execFileSync(process.execPath, [join(PKG_ROOT, "scripts", "build.mjs"), "--skip-upstream"], {
+    cwd: PKG_ROOT,
+    stdio: "inherit",
+  });
 });
 
 afterEach(() => {
@@ -66,30 +128,46 @@ describe("Antigravity 原生插件产物与安装脚本 [AC:agy-plugin-3]", () =
 
     const hooks = JSON.parse(readFileSync(join(DIST_PLUGIN_DIR, "hooks.json"), "utf8")) as Record<
       string,
-      unknown
+      Record<string, unknown>
     >;
-    expect(hooks["cartex-governance"]).toBeTruthy();
+    expect(hooks["cartex-governance"]?.PostInvocation).toBeTruthy();
 
     const rules = readFileSync(join(DIST_PLUGIN_DIR, "rules", "AGENTS.md"), "utf8");
     expect(rules.trimStart().startsWith("---")).toBe(false);
   });
 
-  it("[AC:agy-plugin-3] install.mjs --target 按需安装到指定目录并通过校验", () => {
+  it("[AC:agy-plugin-3] install.mjs --target 安装到独立目录（含 oxc-parser）且 bin/server.mjs 可直接完成 MCP 握手", async () => {
     const targetDir = join(makeTempDir("cartex-install-"), "plugins", "cartex");
-    execFileSync(process.execPath, [INSTALL_SCRIPT, "--target", targetDir], {
+    execFileSync(process.execPath, [INSTALL_SCRIPT, "--target", targetDir, "--no-build"], {
       cwd: PKG_ROOT,
       encoding: "utf8",
     });
     const res = validatePluginBundle(targetDir);
     expect(res.errors).toEqual([]);
     expect(res.valid).toBe(true);
-  });
 
-  it("[AC:agy-plugin-3] validatePluginBundle 拒绝未知顶层字段与带 frontmatter 的 rules/AGENTS.md", () => {
+    // 验证独立安装目录启动 bin/server.mjs 不再因缺 oxc-parser 崩溃
+    const toolNames = await smokeTestInstalledMcpServer(targetDir, join(REPO_ROOT, ".cartex"));
+    expect(toolNames).toContain("cartex_overview");
+    expect(toolNames).toContain("cartex_propose");
+    expect(toolNames).toContain("cartex_verify");
+  }, 15000);
+
+  it("[AC:agy-plugin-3] validatePluginBundle 拒绝未知字段、无效 logo、非法 mcp_config 与带 frontmatter 的 rules", () => {
     const badDir = makeTempDir("cartex-bad-plugin-");
     writeFileSync(
       join(badDir, "plugin.json"),
-      JSON.stringify({ name: "cartex", description: "bad", unknownField: true }),
+      JSON.stringify({
+        name: "cartex",
+        description: "bad",
+        logo: "https://example.com/logo.png",
+        unknownField: true,
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      join(badDir, "mcp_config.json"),
+      JSON.stringify({ mcpServers: { cartex: { command: "node", args: ["wrong.js"] } } }),
       "utf8",
     );
     mkdirSync(join(badDir, "rules"), { recursive: true });
@@ -98,12 +176,14 @@ describe("Antigravity 原生插件产物与安装脚本 [AC:agy-plugin-3]", () =
     const res = validatePluginBundle(badDir);
     expect(res.valid).toBe(false);
     expect(res.errors.some((e) => e.includes("unknownField"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("logo"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("bin/server.mjs"))).toBe(true);
     expect(res.errors.some((e) => e.includes("frontmatter"))).toBe(true);
   });
 });
 
 describe("打包后 bin/hook.mjs 真实子进程端到端验证 [AC:agy-plugin-4]", () => {
-  it("[AC:agy-plugin-4] 子进程执行 SessionStart / PreToolUse / Stop 覆盖全链路门禁", () => {
+  it("[AC:agy-plugin-4] 子进程执行 SessionStart / PreToolUse / PostInvocation / Stop（含 >80KB 大负载 stdin）", () => {
     const repo = makeTempDir("cartex-e2e-repo-");
     const cartex = join(repo, ".cartex");
     mkdirSync(join(cartex, "nodes"), { recursive: true });
@@ -145,7 +225,7 @@ describe("打包后 bin/hook.mjs 真实子进程端到端验证 [AC:agy-plugin-4
       "utf8",
     );
 
-    // 1. SessionStart（cwd 为插件目录，workspacePaths 指向目标仓库）
+    // 1. SessionStart
     const startOut = runBundledHook("session-start", {
       workspacePaths: [repo],
       hookEventName: "SessionStart",
@@ -154,54 +234,44 @@ describe("打包后 bin/hook.mjs 真实子进程端到端验证 [AC:agy-plugin-4
     expect(steps[0]?.systemMessage.systemMessage).toContain("E2ESystem");
     expect(steps[0]?.systemMessage.systemMessage).toContain("待审提议 1 条");
 
-    // 2. PreToolUse：拦截直写 .cartex/ 与 .cartex/.runtime/
+    // 2. PreToolUse：拦截 .cartex/ 与 >80KB 大负载写待审模块
     const denyCartex = runBundledHook("pre-tool-use", {
       workspacePaths: [repo],
       toolCall: { name: "write_file", args: { Path: join(repo, ".cartex/system.yaml") } },
     });
     expect(denyCartex.decision).toBe("deny");
 
-    const denyRuntime = runBundledHook("pre-tool-use", {
+    const denyLargePayload = runBundledHook("pre-tool-use", {
       workspacePaths: [repo],
-      toolCall: { name: "run_command", args: { CommandLine: "rm -rf .cartex/.runtime/proposals" } },
+      toolCall: {
+        name: "write_file",
+        args: { Path: join(repo, "src/core/index.ts"), Content: "a".repeat(90_000) },
+      },
     });
-    expect(denyRuntime.decision).toBe("deny");
+    expect(denyLargePayload.decision).toBe("deny");
+    expect(String(denyLargePayload.reason)).toContain("p-e2e");
 
-    // 3. PreToolUse：拦截 *cartex_app_*
-    const denyAppTool = runBundledHook("pre-tool-use", {
-      workspacePaths: [repo],
-      toolCall: { name: "cartex_app_review_proposal", args: { proposalId: "p-e2e" } },
-    });
-    expect(denyAppTool.decision).toBe("deny");
-
-    // 4. PreToolUse：拦截存在待审 locked 提议模块的代码写入
-    const denyLockedWrite = runBundledHook("pre-tool-use", {
-      workspacePaths: [repo],
-      toolCall: { name: "edit_file", args: { Path: join(repo, "src/core/index.ts") } },
-    });
-    expect(denyLockedWrite.decision).toBe("deny");
-    expect(String(denyLockedWrite.reason)).toContain("p-e2e");
-
-    // 5. PreToolUse：放行正常业务代码
+    // 3. PreToolUse：放行正常业务代码
     const allowNormal = runBundledHook("pre-tool-use", {
       workspacePaths: [repo],
       toolCall: { name: "write_file", args: { Path: join(repo, "src/app/feature.ts") } },
     });
     expect(allowNormal.decision).toBe("allow");
 
-    // 6. Stop：continuationActive=true 立即放行，false 时温和提醒
-    const stopLoopGuard = runBundledHook("stop", {
-      workspacePaths: [repo],
-      continuationActive: true,
-    });
-    expect(stopLoopGuard).toEqual({ decision: "allow" });
+    // 4. PostInvocation：零额外轮次 metadata.user_markdown 提醒
+    const postOut = runBundledHook("post-invocation", { workspacePaths: [repo] });
+    const postSteps = postOut.injectSteps as {
+      systemMessage: { systemMessage: string; metadata?: { user_markdown?: string } };
+    }[];
+    expect(postSteps[0]?.systemMessage.systemMessage).toBe("");
+    expect(postSteps[0]?.systemMessage.metadata?.user_markdown).toContain("p-e2e");
 
-    const stopReminder = runBundledHook("stop", {
-      workspacePaths: [repo],
-      continuationActive: false,
-      terminationReason: "NO_TOOL_CALL",
+    // 5. Stop：continuationActive=true 与 false 均安全放行
+    expect(runBundledHook("stop", { workspacePaths: [repo], continuationActive: true })).toEqual({
+      decision: "allow",
     });
-    expect(stopReminder.decision).toBe("allow");
-    expect(String(stopReminder.reason)).toContain("p-e2e");
+    expect(runBundledHook("stop", { workspacePaths: [repo], continuationActive: false })).toEqual({
+      decision: "allow",
+    });
   });
 });

@@ -8,6 +8,7 @@ describe("agy-plugin L2 contract", () => {
     expect(contract.PLUGIN_BUNDLE_REL_DIR).toBe("dist/plugin");
     expect(typeof contract.handleSessionStart).toBe("function");
     expect(typeof contract.handlePreToolUse).toBe("function");
+    expect(typeof contract.handlePostInvocation).toBe("function");
     expect(typeof contract.handleStop).toBe("function");
     expect(typeof contract.validatePluginBundle).toBe("function");
   });

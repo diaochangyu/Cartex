@@ -5,19 +5,26 @@ export {
   validatePluginBundle,
 } from "./manifest.ts";
 export {
+  canonicalizePath,
   countMisalignedEdges,
   findCartexDir,
+  findPendingLockedProposalGate,
   findPendingLockedProposalTargets,
+  fingerprintOf,
   loadCartexSnapshot,
+  matchesAnyPathPattern,
   matchOwnedModules,
   type CartexLocation,
 } from "./hooks/cartex-state.ts";
 export { handleSessionStart, resolveWorkspaceRoot } from "./hooks/session-start.ts";
 export {
+  analyzeShellCommand,
   handlePreToolUse,
   isCommandMutatingCartex,
   isTargetInsideCartex,
+  type CommandAnalysis,
 } from "./hooks/pre-tool-use.ts";
+export { handlePostInvocation } from "./hooks/post-invocation.ts";
 export { handleStop } from "./hooks/stop.ts";
 export { dispatchHook, normalizeEventName, runHookFromStdin } from "./hooks/engine.ts";
 export type {
@@ -36,8 +43,12 @@ export type {
   HookProposalSummary,
   HookToolCall,
   InjectedSystemMessageStep,
+  PendingLockedGate,
+  PendingLockedTarget,
   PluginManifest,
   PluginValidationResult,
+  PostInvocationInput,
+  PostInvocationOutput,
   PreToolUseInput,
   PreToolUseOutput,
   SessionStartInput,

@@ -1,4 +1,5 @@
 // 构建完整的 Antigravity 原生插件产物目录：packages/agy-plugin/dist/plugin/
+// 默认无条件重编上游 @cartex/mcp 与 @cartex/canvas，避免陈旧产物缓存陷阱（传 --skip-upstream 可跳过）。
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -17,8 +18,10 @@ const MCP_SERVER_BUNDLE = join(MCP_PKG_DIR, "dist", "server.mjs");
 const CANVAS_PKG_DIR = join(REPO_ROOT, "packages", "canvas");
 const CANVAS_HTML_BUNDLE = join(CANVAS_PKG_DIR, "dist", "canvas.html");
 
-function ensureUpstreamBundle(bundlePath, workspaceFilter) {
-  if (existsSync(bundlePath) && statSync(bundlePath).isFile()) return;
+const skipUpstream = process.argv.includes("--skip-upstream");
+
+function buildUpstreamBundle(bundlePath, workspaceFilter) {
+  if (skipUpstream && existsSync(bundlePath) && statSync(bundlePath).isFile()) return;
   console.log(`Building upstream dependency ${workspaceFilter}...`);
   execFileSync("pnpm", ["--filter", workspaceFilter, "build"], {
     cwd: REPO_ROOT,
@@ -29,9 +32,9 @@ function ensureUpstreamBundle(bundlePath, workspaceFilter) {
   }
 }
 
-// 1. 确保 packages/mcp 与 packages/canvas 产物就绪
-ensureUpstreamBundle(MCP_SERVER_BUNDLE, "@cartex/mcp");
-ensureUpstreamBundle(CANVAS_HTML_BUNDLE, "@cartex/canvas");
+// 1. 构建上游 packages/mcp 与 packages/canvas 产物
+buildUpstreamBundle(MCP_SERVER_BUNDLE, "@cartex/mcp");
+buildUpstreamBundle(CANVAS_HTML_BUNDLE, "@cartex/canvas");
 
 // 2. 清空并重建 dist/plugin/
 rmSync(OUT_DIR, { recursive: true, force: true });
@@ -63,7 +66,7 @@ const pluginManifest = JSON.parse(readFileSync(join(ASSETS_DIR, "plugin.json"), 
 const oxcParserVersion = mcpPkg?.dependencies?.["oxc-parser"] ?? "^0.160.0";
 
 const runtimePkg = {
-  name: `cartex-agy-plugin`,
+  name: "cartex-agy-plugin",
   version: pluginManifest.version ?? "0.1.0",
   private: true,
   type: "module",

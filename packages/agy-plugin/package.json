@@ -11,6 +11,7 @@
     "install-plugin": "node scripts/install.mjs"
   },
   "dependencies": {
+    "@cartex/canvas": "workspace:*",
     "@cartex/mcp": "workspace:*",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "picomatch": "^4.0.7",

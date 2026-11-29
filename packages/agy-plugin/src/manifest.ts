@@ -1,6 +1,6 @@
 // Antigravity 原生插件目录结构与清单校验工具（遵循 plugin/SKILL.md 与 agy-customizations/docs/hooks.md）。
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { extname, isAbsolute, join, normalize } from "node:path";
 import type { PluginValidationResult } from "./types.ts";
 
 export const PLUGIN_BUNDLE_REL_DIR = "dist/plugin";
@@ -20,6 +20,7 @@ export const PLUGIN_ALLOWED_FIELDS = new Set<string>([
 ]);
 
 const KEBAB_CASE_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ALLOWED_LOGO_EXTS = new Set([".png", ".svg", ".jpg", ".jpeg", ".webp"]);
 
 function readJsonFile(path: string, errors: string[], label: string): Record<string, unknown> | null {
   if (!existsSync(path) || !statSync(path).isFile()) {
@@ -62,6 +63,23 @@ export function validatePluginBundle(pluginDir: string): PluginValidationResult 
     if (typeof manifest.description !== "string" || manifest.description.trim().length === 0) {
       errors.push(`plugin.json 缺少非空 description`);
     }
+    if (manifest.logo !== undefined) {
+      if (
+        typeof manifest.logo !== "string" ||
+        manifest.logo.trim().length === 0 ||
+        /^https?:\/\//i.test(manifest.logo) ||
+        isAbsolute(manifest.logo) ||
+        normalize(manifest.logo).replace(/\\/g, "/").startsWith("..") ||
+        !ALLOWED_LOGO_EXTS.has(extname(manifest.logo).toLowerCase())
+      ) {
+        errors.push(`plugin.json 的 logo 必须是插件内相对图片路径（.png/.svg/.jpg/.jpeg/.webp）`);
+      } else {
+        const logoFull = join(pluginDir, manifest.logo);
+        if (!existsSync(logoFull) || !statSync(logoFull).isFile()) {
+          errors.push(`plugin.json 声明的 logo 文件不存在：${manifest.logo}`);
+        }
+      }
+    }
     if (manifest.suggestedPrompts !== undefined) {
       if (
         !Array.isArray(manifest.suggestedPrompts) ||
@@ -85,8 +103,13 @@ export function validatePluginBundle(pluginDir: string): PluginValidationResult 
       if (cartexServer.command !== "node") {
         errors.push(`mcp_config.json 的 mcpServers.cartex.command 必须为 "node"`);
       }
-      if (!Array.isArray(cartexServer.args) || cartexServer.args.length === 0) {
-        errors.push(`mcp_config.json 的 mcpServers.cartex.args 必须指向 bin/server.mjs`);
+      const args = cartexServer.args;
+      if (
+        !Array.isArray(args) ||
+        args.length === 0 ||
+        !args.some((a) => typeof a === "string" && a.endsWith("bin/server.mjs"))
+      ) {
+        errors.push(`mcp_config.json 的 mcpServers.cartex.args 必须包含指向 bin/server.mjs 的参数`);
       }
     }
   }
@@ -100,6 +123,7 @@ export function validatePluginBundle(pluginDir: string): PluginValidationResult 
     } else {
       let hasSessionStart = false;
       let hasPreToolUse = false;
+      let hasPostInvocation = false;
       let hasStop = false;
       for (const name of hookNames) {
         const entry = hooksJson[name] as Record<string, unknown> | undefined;
@@ -113,10 +137,14 @@ export function validatePluginBundle(pluginDir: string): PluginValidationResult 
             }
           }
         }
+        if (Array.isArray(entry.PostInvocation) && entry.PostInvocation.length > 0) {
+          hasPostInvocation = true;
+        }
         if (Array.isArray(entry.Stop) && entry.Stop.length > 0) hasStop = true;
       }
       if (!hasSessionStart) errors.push(`hooks.json 缺少 SessionStart 处理器`);
       if (!hasPreToolUse) errors.push(`hooks.json 缺少 PreToolUse 处理器`);
+      if (!hasPostInvocation) errors.push(`hooks.json 缺少 PostInvocation 处理器`);
       if (!hasStop) errors.push(`hooks.json 缺少 Stop 处理器`);
     }
   }

@@ -19,6 +19,13 @@
         ]
       }
     ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./bin/hook.mjs post-invocation",
+        "timeout": 10
+      }
+    ],
     "Stop": [
       {
         "type": "command",
