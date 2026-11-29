@@ -81,7 +81,7 @@ describe("schema", () => {
   });
 
   it("exports inferred TS types", () => {
-    const n: CartexNode = { id: "m", kind: "module", name: "M", summary: "s", maturity: "draft", origin: "human", reviewed: false, axes: {}, paths: [], public: [], interfaces: [], criteria: [] };
+    const n: CartexNode = { id: "m", kind: "module", name: "M", summary: "s", maturity: "draft", origin: "human", reviewed: false, axes: {}, paths: [], public: [], docs: [], interfaces: [], criteria: [] };
     const m: ModuleNode | undefined = n.kind === "module" ? n : undefined;
     expect(m?.id).toBe("m");
   });

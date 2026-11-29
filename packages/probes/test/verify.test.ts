@@ -32,6 +32,7 @@ const node = (criteria: string[]): ModuleNode => ({
   axes: {},
   paths: [],
   public: [],
+  docs: [],
   interfaces: [],
   criteria: criteria.map((id) => ({ id, text: `${id} 的行为`, confirmed: id !== "x-3" })),
   verify_cmd: "true",
@@ -53,7 +54,7 @@ describe("JUnit and coverage matrix", () => {
     ]);
   });
 
-  it("marks each criterion covered, failing or uncovered and flags unknown tags", () => {
+  it("[AC:probes-4] marks each criterion covered, failing or uncovered and flags unknown tags", () => {
     const m = buildCoverageMatrix(node(["x-1", "x-2", "x-3"]), parseJUnit(XML), "cmd", 1);
     expect(m.criteria.map((c) => [c.criterion, c.status, c.tests.length, c.confirmed])).toEqual([
       ["x-1", "covered", 2, true],
@@ -80,7 +81,7 @@ describe("verify", () => {
     return dir;
   }
 
-  it("runs verify_cmd with CARTEX_JUNIT and reads the report", () => {
+  it("[AC:probes-4] runs verify_cmd with CARTEX_JUNIT and reads the report", () => {
     const dir = repoWith('cp t/report.xml "$CARTEX_JUNIT"');
     const m = verify(dir, readIntentGraph(join(dir, ".cartex")).graph, "base");
     expect(m).toMatchObject({ node: "base", exitCode: 0, complete: true });

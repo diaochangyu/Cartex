@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, normalize, sep } from "node:path";
-import type { IntentGraph, NodeId } from "@cartex/core";
+import type { IntentGraph, NodeId, WorkspacePackageInfo } from "@cartex/core";
 
 export type Resolution =
   | { type: "file"; file: string }
@@ -11,12 +11,7 @@ export type Resolution =
   | { type: "builtin" }
   | { type: "unresolved" };
 
-export interface WorkspacePackage {
-  name: string;
-  dir: string;
-  /** 包入口文件（相对仓库根目录）。 */
-  entry?: string;
-}
+export type WorkspacePackage = WorkspacePackageInfo;
 
 const toPosix = (p: string) => p.split(sep).join("/");
 const BUILTINS = new Set(builtinModules);
@@ -46,18 +41,26 @@ export function splitPackage(specifier: string): { name: string; subpath: string
   return { name: parts.slice(0, n).join("/"), subpath: parts.slice(n).join("/") };
 }
 
-function entryOf(pkg: Record<string, unknown>): string | undefined {
-  const exp = pkg.exports;
-  const dot = exp && typeof exp === "object" && !Array.isArray(exp) ? (exp as Record<string, unknown>)["."] ?? exp : exp;
-  const pick = (v: unknown): string | undefined => {
-    if (typeof v === "string") return v;
-    if (v && typeof v === "object") {
+function collectEntryCandidates(pkg: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const push = (v: unknown) => {
+    if (typeof v === "string" && v) out.push(v);
+    else if (v && typeof v === "object" && !Array.isArray(v)) {
       const o = v as Record<string, unknown>;
-      return pick(o.import ?? o.default ?? o.node ?? o.require);
+      for (const k of ["source", "types", "import", "default", "node", "require"]) if (k in o) push(o[k]);
     }
-    return undefined;
   };
-  return pick(dot) ?? (typeof pkg.main === "string" ? pkg.main : undefined);
+  if (typeof pkg.source === "string") out.push(pkg.source);
+  const exp = pkg.exports;
+  if (exp && typeof exp === "object" && !Array.isArray(exp)) {
+    const o = exp as Record<string, unknown>;
+    push("." in o ? o["."] : o);
+  } else push(exp);
+  if (typeof pkg.module === "string") out.push(pkg.module);
+  if (typeof pkg.main === "string") out.push(pkg.main);
+  // 未构建的 TS 仓库中 dist 尚不存在时，回退到常见源码入口
+  out.push("src/index", "index");
+  return out;
 }
 
 /** 从文件清单中的 package.json 发现 workspace 包（不含仓库根目录的 package.json）。 */
@@ -73,9 +76,18 @@ export function discoverWorkspacePackages(root: string, files: readonly string[]
     }
     if (typeof pkg.name !== "string" || out.has(pkg.name)) continue;
     const dir = dirname(f);
-    const e = entryOf(pkg);
-    const entry = resolvePath(root, e ? join(dir, e) : dir);
-    out.set(pkg.name, { name: pkg.name, dir, ...(entry ? { entry } : {}) });
+    let entry: string | null = null;
+    for (const c of collectEntryCandidates(pkg)) {
+      entry = resolvePath(root, join(dir, c));
+      if (entry) break;
+    }
+    const description = typeof pkg.description === "string" && pkg.description.trim() ? pkg.description.trim() : undefined;
+    out.set(pkg.name, {
+      name: pkg.name,
+      dir,
+      ...(entry ? { entry } : {}),
+      ...(description ? { description } : {}),
+    });
   }
   return out;
 }
@@ -103,7 +115,9 @@ export function resolveSpecifier(
   const { name, subpath } = splitPackage(specifier);
   const ws = workspace.get(name);
   if (ws) {
-    const file = subpath ? resolvePath(root, join(ws.dir, subpath)) : (ws.entry ?? null);
+    const file = subpath
+      ? (resolvePath(root, join(ws.dir, subpath)) ?? resolvePath(root, join(ws.dir, "src", subpath)))
+      : (ws.entry ?? null);
     return file ? { type: "file", file } : { type: "unresolved" };
   }
   const ext = externals.get(name);

@@ -8,7 +8,7 @@ axes: { layer: analysis }
 paths: ["packages/infer/src/**", "packages/infer/test/**", "packages/infer/vitest.config.ts"]
 public: ["packages/infer/src/index.ts"]
 interfaces:
-  - { id: infer, level: L0, summary: "生成确定性骨架任务包，结合宿主 Agent 精化结果或启发式规则产出 origin=inferred 的 .cartex/ 草稿（绝不凭空造边）" }
+  - { id: infer, level: L2, contract: contracts/infer/infer.ts, summary: "生成确定性骨架任务包，结合宿主 Agent 精化结果或启发式规则产出 origin=inferred 的 .cartex/ 草稿（绝不凭空造边）" }
 verify_cmd: pnpm --filter @cartex/infer exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
 criteria:
   - { id: infer-1, confirmed: false, text: "prepareInferTask 基于 scanFileGraph 生成互不重叠的候选模块骨架、公开入口导出符号、单元间引用计数与文档标题索引" }

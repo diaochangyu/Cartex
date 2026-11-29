@@ -5,7 +5,11 @@ import { join, relative, sep } from "node:path";
 
 export const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
 
-export const isSourceFile = (file: string) => SOURCE_EXTENSIONS.some((ext) => file.endsWith(ext));
+export const isSourceFile = (file: string) =>
+  !file.startsWith(".cartex/") && SOURCE_EXTENSIONS.some((ext) => file.endsWith(ext));
+
+export const isDocFile = (file: string) =>
+  !file.startsWith(".cartex/") && !file.includes("/fixtures/") && /\.(?:md|mdx)$/i.test(file);
 
 const toPosix = (p: string) => p.split(sep).join("/");
 
@@ -25,7 +29,7 @@ function gitFiles(root: string): string[] | null {
 
 function walk(root: string, dir = root): string[] {
   return readdirSync(dir).flatMap((f) => {
-    if (f === "node_modules" || f.startsWith(".")) return [];
+    if (f === "node_modules" || f === "dist" || f.startsWith(".")) return [];
     const p = join(dir, f);
     return statSync(p).isDirectory() ? walk(root, p) : [toPosix(relative(root, p))];
   });
@@ -34,7 +38,7 @@ function walk(root: string, dir = root): string[] {
 /** 仓库中的全部文件（相对仓库根目录、使用 `/`），已排序。 */
 export function listFiles(root: string): string[] {
   const files = gitFiles(root) ?? walk(root);
-  return files.filter((f) => existsSync(join(root, f))).sort();
+  return files.filter((f) => existsSync(join(root, f)) && statSync(join(root, f)).isFile()).sort();
 }
 
 export function listSourceFiles(root: string): string[] {

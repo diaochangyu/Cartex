@@ -3,3 +3,5 @@ uses:
   - infer
 origin: ai
 reviewed: false
+aligned:
+  infer: 9961b0025c55

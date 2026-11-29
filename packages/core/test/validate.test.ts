@@ -113,4 +113,27 @@ describe("validate", () => {
     expect(msgs.find((m) => m.includes("未对齐"))).toContain("传播规则应将其置为 stale");
     expect(validate({ ...g, edges, fingerprints }).every((i) => i.severity === "warning")).toBe(true);
   });
+
+  it("validates docs file paths and Markdown heading anchors when repoRoot is given", () => {
+    const g = loadFixture();
+    const nodes = new Map(g.nodes);
+    const appA = nodes.get("app-a")!;
+    if (appA.kind !== "module") throw new Error("fixture");
+    nodes.set("app-a", {
+      ...appA,
+      docs: [
+        { path: "GLOSSARY.md", anchor: "对账" },
+        { path: "GLOSSARY.md", anchor: "不存在的章节" },
+        { path: "docs/missing.md" },
+        { path: "../escape.md" },
+      ],
+    });
+    const repoRoot = new URL("../../../", import.meta.url).pathname;
+    const issues = validate({ ...g, nodes }, { repoRoot }).filter((i) => i.code === "doc-link");
+    expect(issues.map((i) => i.message)).toEqual([
+      expect.stringContaining("不存在标题锚点 #不存在的章节"),
+      expect.stringContaining("不存在的文档 docs/missing.md"),
+      expect.stringContaining("必须是仓库内的相对路径"),
+    ]);
+  });
 });

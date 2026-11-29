@@ -13,7 +13,9 @@
   },
   "dependencies": {
     "@cartex/core": "workspace:*",
-    "@cartex/probes": "workspace:*"
+    "@cartex/probes": "workspace:*",
+    "@cartex/infer": "workspace:*",
+    "@cartex/eval": "workspace:*"
   },
   "devDependencies": {
     "vitest": "^5.1.2"

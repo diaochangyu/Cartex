@@ -7,6 +7,7 @@ import {
   type CartexEdge,
   type CartexNode,
   type Criterion,
+  type DocLink,
   type EdgeKind,
   type IntentGraph,
   type Interface,
@@ -62,7 +63,7 @@ export interface SliceNote {
 }
 
 export interface ContextSlice {
-  system: { name: string; summary: string };
+  system: { name: string; summary: string; docs: DocLink[] };
   /** 无法自动检测的原则（未检测）。 */
   principles: string[];
   /** 自动检测的规则。 */
@@ -79,6 +80,7 @@ export interface ContextSlice {
     reviewed: boolean;
     paths: string[];
     public: string[];
+    docs: DocLink[];
     interfaces: Interface[];
     owner?: NodeId;
     question?: string;
@@ -247,6 +249,7 @@ export function slice(graph: IntentGraph, nodeId: NodeId): ContextSlice {
     reviewed: node.reviewed,
     paths: node.kind === "module" || node.kind === "spike" ? node.paths : [],
     public: node.kind === "module" ? node.public : [],
+    docs: node.kind === "module" ? node.docs : [],
     interfaces: interfacesOf(node),
   };
   if (node.kind === "data" && node.owner !== undefined) self.owner = node.owner;
@@ -257,7 +260,7 @@ export function slice(graph: IntentGraph, nodeId: NodeId): ContextSlice {
   }
 
   return {
-    system: { name: graph.system.name, summary: graph.system.summary },
+    system: { name: graph.system.name, summary: graph.system.summary, docs: [...graph.system.docs] },
     principles: [...graph.system.principles],
     rules: graph.system.rules.map((r) => ({ id: r.id, description: describeRule(r), ...(r.summary !== undefined ? { summary: r.summary } : {}) })),
     position: { axes: { ...axes }, ancestors, children, overview: { ...(primaryAxis !== undefined ? { axis: primaryAxis } : {}), groups, others } },
@@ -334,6 +337,11 @@ export function renderSliceMarkdown(s: ContextSlice): string {
   if (n.question) out.push(`- 问题：${n.question}`, `- 状态：${n.status ?? ""}`, `- 结论：${n.conclusion ?? "（尚无）"}`);
   out.push(`- 领地 paths：${n.paths.length ? n.paths.map(code).join("、") : "（无）"}`);
   if (n.kind === "module") out.push(`- 公开入口 public：${n.public.length ? n.public.map(code).join("、") : "（无）"}`);
+  if (n.docs.length) {
+    out.push(
+      `- 关联文档：${n.docs.map((d) => `${code(`${d.path}${d.anchor ? `#${d.anchor}` : ""}`)}${d.summary ? `（${d.summary}）` : ""}`).join("、")}`,
+    );
+  }
   if (n.interfaces.length) out.push("- 对外接口：", ...n.interfaces.map(ifaceLine));
   if (s.ownedData.length) out.push(`- 作为属主的数据节点：${s.ownedData.map((d) => code(d.id)).join("、")}`);
   out.push("");

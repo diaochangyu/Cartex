@@ -52,6 +52,7 @@ describe("store", () => {
       axes: { layer: "app" },
       paths: ["src/c/**"],
       public: ["src/c/index.ts"],
+      docs: [],
       interfaces: [],
       criteria: [{ id: "c-1", text: "启动时打印版本", confirmed: false }],
     };

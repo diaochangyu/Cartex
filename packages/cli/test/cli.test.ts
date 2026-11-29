@@ -106,7 +106,7 @@ describe("cartex impact", () => {
 
   it("accepts node#interface", async () => {
     const r = await cli(["impact", "core#reconcile", "--json"]);
-    expect(JSON.parse(r.out).direct.map((s: { node: string }) => s.node)).toEqual(["mcp"]);
+    expect(JSON.parse(r.out).direct.map((s: { node: string }) => s.node)).toEqual(["eval", "infer", "mcp"]);
   });
 });
 
@@ -153,9 +153,9 @@ describe("cartex align", () => {
   });
 
   it("re-aligns a draft consumer freely but asks a human to confirm for locked consumers", async () => {
-    const coreYaml = readFileSync(join(CARTEX, "nodes/core.yaml"), "utf8").replace("cartex/v0 的全部类型定义与校验", "cartex/v0 的全部类型定义与校验（新增 flow）");
+    const schemaContract = `${readFileSync(join(CARTEX, "contracts/core/schema.ts"), "utf8")}\nexport type AddedInV2 = string;\n`;
     const probesYaml = readFileSync(join(CARTEX, "nodes/probes.yaml"), "utf8").replace("maturity: draft", "maturity: locked");
-    const dir = mutated({ "nodes/core.yaml": coreYaml, "nodes/probes.yaml": probesYaml });
+    const dir = mutated({ "contracts/core/schema.ts": schemaContract, "nodes/probes.yaml": probesYaml });
 
     const slice = await cli(["slice", "canvas", "--dir", dir]);
     expect(slice.out).toContain("## ⚠️ 未对齐的依赖");
@@ -254,6 +254,63 @@ describe("cartex validate --base", () => {
     const r = await cli(["validate", join(tinyRepo(TINY), ".cartex"), "--base", "HEAD"]);
     expect(r.code).toBe(1);
     expect(r.err).toContain("Git");
+  });
+});
+
+describe("cartex infer and eval", () => {
+  it("runs heuristic infer, task-packet infer (--emit-task / --apply) and three-layer eval (--emit-tasks / --score)", async () => {
+    const repo = tinyRepo({
+      ...TINY,
+      "README.md": "# Tiny\n\nTiny 由 base 与 app 组成。\n\n## 架构\n\napp 调用 base。\n",
+    });
+    const outHeuristic = join(mkdtempSync(join(tmpdir(), "cartex-cli-inf-")), ".cartex");
+    const r1 = await cli(["infer", repo, "--out", outHeuristic]);
+    expect(r1.code).toBe(0);
+    expect(r1.out).toContain("模式：heuristic");
+
+    const eval1 = await cli(["eval", repo, "--cartex", outHeuristic]);
+    expect(eval1.code).toBe(0);
+    expect(eval1.out).toContain("## L1 结构正确性：✅ 通过");
+
+    // 两段式任务包流程
+    const work = mkdtempSync(join(tmpdir(), "cartex-cli-pkt-"));
+    const taskFile = join(work, "infer-task.json");
+    const refineFile = join(work, "refinement.json");
+    const refinedCartex = join(work, ".cartex");
+    expect((await cli(["infer", repo, "--emit-task", taskFile])).code).toBe(0);
+    const task = JSON.parse(readFileSync(taskFile, "utf8"));
+    writeFileSync(
+      refineFile,
+      JSON.stringify({
+        generatorId: "test-agent:pro",
+        system: { name: "Tiny", summary: "小系统", docs: [{ path: "README.md", anchor: "架构" }] },
+        modules: task.units.map((u: { unitId: string; suggestedId: string; suggestedName: string }) => ({
+          id: u.suggestedId,
+          name: u.suggestedName,
+          summary: `${u.suggestedName} 模块`,
+          unitIds: [u.unitId],
+        })),
+      }),
+    );
+    const rApply = await cli(["infer", repo, "--out", refinedCartex, "--apply", refineFile]);
+    expect(rApply.code).toBe(0);
+    expect(rApply.out).toContain("模式：refined");
+
+    const tasksDir = join(work, "eval-tasks");
+    expect((await cli(["eval", repo, "--cartex", refinedCartex, "--emit-tasks", tasksDir])).code).toBe(0);
+    writeFileSync(
+      join(tasksDir, "l2-judge-answer.json"),
+      JSON.stringify({
+        judgeId: "test-judge:flash",
+        documentedConcepts: [{ name: "base", matchedModuleIds: ["base"], covered: true }],
+        moduleAccuracy: [{ moduleId: "base", score: 1, verdict: "ok" }],
+        layeringScore: 1,
+        summary: "一致",
+      }),
+    );
+    const rScore = await cli(["eval", repo, "--cartex", refinedCartex, "--score", tasksDir]);
+    expect(rScore.code).toBe(0);
+    expect(rScore.out).toContain("✅ 独立评判");
   });
 });
 

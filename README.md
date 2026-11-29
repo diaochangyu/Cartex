@@ -17,6 +17,8 @@ pnpm exec cartex align --missing       # 为依赖建立契约指纹基线（ADR
 pnpm exec cartex scan                  # 扫描代码得到现实图，与意图图对账
 pnpm exec cartex verify core           # 运行 verify_cmd，输出验收覆盖矩阵
 pnpm exec cartex validate --base HEAD  # 与 Git 基线对比，发现节点文件被改名
+pnpm exec cartex infer <repo>          # 反向生成 .cartex/ 草稿（支持 --emit-task / --apply 与宿主 Agent 协作）
+pnpm exec cartex eval <repo>           # 运行三层自动评测（支持 --emit-tasks / --score 独立子代理盲评）
 pnpm graph                             # cartex render，输出 mermaid 视图
 pnpm typecheck && pnpm test            # 即 pnpm -r typecheck / pnpm -r test
 ```

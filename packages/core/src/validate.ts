@@ -1,15 +1,18 @@
 // validate：在读取阶段的结构校验之上，做跨实体的一致性检查。
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
 import { alignmentReport } from "./alignment.ts";
+import { markdownHasAnchor } from "./docs-anchor.ts";
 import { hasErrors, type Issue } from "./issues.ts";
 import { ruleViolations, selectorProblem, toList } from "./rules.ts";
-import { BUILTIN_KIND_AXIS, edgeId, type CartexEdge, type CartexNode, type IntentGraph, type ModuleNode } from "./schema.ts";
+import { BUILTIN_KIND_AXIS, edgeId, type CartexEdge, type CartexNode, type DocLink, type IntentGraph, type ModuleNode } from "./schema.ts";
 import { readIntentGraph } from "./store.ts";
 
 export interface ValidateOptions {
   /** `.cartex/` 目录；提供时检查契约文件是否存在。 */
   root?: string;
+  /** 仓库根目录（默认取 `root` 的父目录）；提供时检查 `docs` 文档链接与标题锚点是否存在。 */
+  repoRoot?: string;
 }
 
 const KIND_LABEL: Record<CartexNode["kind"], string> = {
@@ -253,6 +256,36 @@ export function validate(graph: IntentGraph, options: ValidateOptions = {}): Iss
     }
   }
 
+  // ---- 文档链接（docs）----
+  const repoRoot = options.repoRoot ?? (options.root ? dirname(options.root) : undefined);
+  const checkDocs = (docs: readonly DocLink[], ownerLabel: string, entity: string, file: string) => {
+    for (const d of docs) {
+      const clean = normalize(d.path).replace(/\\/g, "/");
+      if (d.path.startsWith("/") || clean.startsWith("../") || clean === "..") {
+        err("doc-link", `${ownerLabel} 的文档链接 ${d.path} 必须是仓库内的相对路径`, entity, file);
+        continue;
+      }
+      if (!repoRoot) continue;
+      const full = join(repoRoot, d.path);
+      if (!existsSync(full) || !statSync(full).isFile()) {
+        err("doc-link", `${ownerLabel} 引用了不存在的文档 ${d.path}`, entity, file);
+        continue;
+      }
+      if (d.anchor !== undefined && /\.(?:md|mdx)$/i.test(d.path)) {
+        const text = readFileSync(full, "utf8");
+        if (!markdownHasAnchor(text, d.anchor)) {
+          err("doc-link", `${ownerLabel} 引用的文档 ${d.path} 中不存在标题锚点 #${d.anchor}`, entity, file);
+        }
+      }
+    }
+  };
+  checkDocs(system.docs, "system", "system", "system.yaml");
+  for (const node of nodes.values()) {
+    if (node.kind === "module" && node.docs.length) {
+      checkDocs(node.docs, `模块 ${node.id}`, node.id, nodeFile(node.id));
+    }
+  }
+
   return issues;
 }
 
@@ -264,8 +297,8 @@ export interface ValidateDirResult {
 }
 
 /** 读取并校验一个 `.cartex/` 目录。 */
-export function validateDir(root: string): ValidateDirResult {
+export function validateDir(root: string, options: Omit<ValidateOptions, "root"> = {}): ValidateDirResult {
   const { graph, issues } = readIntentGraph(root);
-  const all = [...issues, ...validate(graph, { root })];
+  const all = [...issues, ...validate(graph, { root, ...options })];
   return { graph, issues: all, ok: !hasErrors(all) };
 }

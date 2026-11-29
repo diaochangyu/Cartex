@@ -17,6 +17,7 @@ export type IssueCode =
   | "duplicate" // 同一作用域内 ID 重复
   | "hierarchy" // 模块层级问题
   | "contract-file" // 声明的契约文件不存在
+  | "doc-link" // 声明的文档链接或标题锚点不存在
   | "spike" // 探索的状态与结论不一致
   | "alignment"; // 契约指纹缺失、多余或未对齐
 

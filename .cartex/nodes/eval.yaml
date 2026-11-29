@@ -8,7 +8,7 @@ axes: { layer: analysis }
 paths: ["packages/eval/src/**", "packages/eval/test/**", "packages/eval/vitest.config.ts"]
 public: ["packages/eval/src/index.ts"]
 interfaces:
-  - { id: run, level: L0, summary: "运行 L1 结构检查、L2 官方文档盲评、L3 历史提交回放三层评测，支持导出盲测任务包与本地真值判分" }
+  - { id: run, level: L2, contract: contracts/eval/run.ts, summary: "运行 L1 结构检查、L2 官方文档盲评、L3 历史提交回放三层评测，支持导出盲测任务包与本地真值判分" }
 verify_cmd: pnpm --filter @cartex/eval exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
 criteria:
   - { id: eval-1, confirmed: false, text: "L1 纯确定性检验意图图校验、认领覆盖率、零认领冲突、非空 paths、可观测依赖精确一致以及 docs 文件与标题锚点有效率" }

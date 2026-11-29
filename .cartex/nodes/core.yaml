@@ -8,10 +8,10 @@ axes: { layer: foundation }
 paths: ["packages/core/src/**", "packages/core/test/**", "packages/core/vitest.config.ts"]
 public: ["packages/core/src/index.ts"]
 interfaces:
-  - { id: schema, level: L0, summary: "cartex/v0 的全部类型定义与校验（含 docs 文档链接），以及现实图、文件图、覆盖矩阵、反向生成与评测任务包等跨包共享的数据结构" }
-  - { id: store, level: L0, summary: "读写 .cartex/ 目录，保证一实体一文件与 ID 不可变" }
-  - { id: graph, level: L0, summary: "切片、影响范围、过期传播、契约对齐检查、规则检测" }
-  - { id: reconcile, level: L0, summary: "意图图与现实图对账，产出差异列表" }
+  - { id: schema, level: L2, contract: contracts/core/schema.ts, summary: "cartex/v0 的全部类型定义与校验（含 docs 文档链接），以及现实图、文件图、覆盖矩阵、反向生成与评测任务包等跨包共享的数据结构" }
+  - { id: store, level: L2, contract: contracts/core/store.ts, summary: "读写 .cartex/ 目录，保证一实体一文件与 ID 不可变" }
+  - { id: graph, level: L2, contract: contracts/core/graph.ts, summary: "切片、影响范围、过期传播、契约对齐检查、规则检测" }
+  - { id: reconcile, level: L2, contract: contracts/core/reconcile.ts, summary: "意图图与现实图对账，产出差异列表" }
 verify_cmd: pnpm --filter @cartex/core exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
 criteria:
   - { id: core-1, confirmed: true, text: "validate 对悬空连线、不存在的接口、关系方向错误、forbid / only 违规、数据节点无属主、里程碑引用不存在、试图修改 ID 各返回 error 级问题，信息中指出具体的实体与文件" }

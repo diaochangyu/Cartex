@@ -34,6 +34,7 @@ const PLACEHOLDER_SYSTEM: System = {
   schema: SCHEMA_VERSION,
   name: "(system.yaml 无效)",
   summary: "(system.yaml 无效)",
+  docs: [],
   axes: {},
   rules: [],
   principles: [],

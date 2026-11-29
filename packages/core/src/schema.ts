@@ -35,6 +35,14 @@ export const CriterionSchema = z.strictObject({
   confirmed: z.boolean().default(false),
 });
 
+export const DocLinkSchema = z.strictObject({
+  /** 相对仓库根目录的文档路径，例如 `README.md`、`docs/adr/0001.md`。 */
+  path: z.string().min(1),
+  /** Markdown 标题锚点（不含前导 `#`）。 */
+  anchor: z.string().min(1).optional(),
+  summary: z.string().min(1).optional(),
+});
+
 const governance = {
   origin: OriginSchema,
   reviewed: z.boolean().default(false),
@@ -55,6 +63,8 @@ export const ModuleNodeSchema = z.strictObject({
   paths: z.array(z.string().min(1)).default([]),
   /** 公开入口：允许其他模块直接引用的文件。 */
   public: z.array(z.string().min(1)).default([]),
+  /** 关联的设计或架构文档及标题锚点。 */
+  docs: z.array(DocLinkSchema).default([]),
   interfaces: z.array(InterfaceSchema).default([]),
   criteria: z.array(CriterionSchema).default([]),
   /** 必须输出 JUnit XML（ADR-0006）。 */
@@ -170,6 +180,7 @@ export const SystemSchema = z.strictObject({
   schema: z.literal(SCHEMA_VERSION),
   name: z.string().min(1),
   summary: z.string().min(1),
+  docs: z.array(DocLinkSchema).default([]),
   axes: z.record(z.string().regex(/^[a-z0-9-]+$/), AxisSchema).default({}),
   rules: z.array(RuleSchema).default([]),
   principles: z.array(z.string().min(1)).default([]),
@@ -216,6 +227,7 @@ export type Origin = z.infer<typeof OriginSchema>;
 export type ContractLevel = z.infer<typeof ContractLevelSchema>;
 export type Interface = z.infer<typeof InterfaceSchema>;
 export type Criterion = z.infer<typeof CriterionSchema>;
+export type DocLink = z.infer<typeof DocLinkSchema>;
 export type NodeKind = z.infer<typeof NodeKindSchema>;
 export type EdgeKind = z.infer<typeof EdgeKindSchema>;
 

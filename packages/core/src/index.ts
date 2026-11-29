@@ -74,3 +74,5 @@ export type {
   UnmappedPackage,
 } from "./reality.ts";
 export { detectRenames, type RenameSuspect } from "./renames.ts";
+export { extractMarkdownHeadings, markdownHasAnchor, slugifyHeading, type MarkdownHeading } from "./docs-anchor.ts";
+export type * from "./infer-eval.ts";

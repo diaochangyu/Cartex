@@ -8,8 +8,8 @@ axes: { layer: analysis }
 paths: ["packages/probes/src/**", "packages/probes/test/**", "packages/probes/vitest.config.ts"]
 public: ["packages/probes/src/index.ts"]
 interfaces:
-  - { id: scan, level: L0, summary: "扫描仓库：导出确定性的文件级扫描 scanFileGraph，并按 paths 认领文件汇总为模块级现实依赖、穿透记录与未归属文件（RealityGraph）" }
-  - { id: verify, level: L0, summary: '运行 verify_cmd（JUnit XML 写到环境变量 CARTEX_JUNIT 指定的文件），按测试名中的 [AC:<条款ID>] 产出覆盖矩阵' }
+  - { id: scan, level: L2, contract: contracts/probes/scan.ts, summary: "扫描仓库：导出确定性的文件级扫描 scanFileGraph，并按 paths 认领文件汇总为模块级现实依赖、穿透记录与未归属文件（RealityGraph）" }
+  - { id: verify, level: L2, contract: contracts/probes/verify.ts, summary: '运行 verify_cmd（JUnit XML 写到环境变量 CARTEX_JUNIT 指定的文件），按测试名中的 [AC:<条款ID>] 产出覆盖矩阵' }
 verify_cmd: pnpm --filter @cartex/probes exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
 criteria:
   - { id: probes-1, confirmed: false, text: "scanFileGraph 在尚无意图图时确定性输出源码文件、Markdown 文档标题锚点、workspace 包以及解析后的文件级与第三方包引用" }

@@ -1,4 +1,4 @@
-// 解析单个文件的 import：静态 import / export from、动态 import()、require()，包括 import type。
+// 解析单个文件的 import（静态 import / export from、动态 import()、require()、import type）与公开导出符号。
 import { parseSync } from "oxc-parser";
 
 export interface ImportRef {
@@ -11,6 +11,7 @@ export interface ImportRef {
 
 export interface ParseResult {
   imports: ImportRef[];
+  exportedNames: string[];
   errors: string[];
 }
 
@@ -45,6 +46,7 @@ const literalValue = (n: unknown): string | undefined => {
 export function parseImports(file: string, text: string): ParseResult {
   const r = parseSync(file, text);
   const imports: ImportRef[] = [];
+  const exported = new Set<string>();
   for (const imp of r.module.staticImports) {
     imports.push({
       specifier: imp.moduleRequest.value,
@@ -54,6 +56,12 @@ export function parseImports(file: string, text: string): ParseResult {
     });
   }
   for (const exp of r.module.staticExports) {
+    for (const e of exp.entries) {
+      if (e.exportName.name) exported.add(e.exportName.name);
+      else if (e.importName.kind === "All" || e.importName.kind === "AllButDefault") {
+        if (e.moduleRequest?.value) exported.add(`* from ${e.moduleRequest.value}`);
+      }
+    }
     const withSource = exp.entries.filter((e) => e.moduleRequest);
     const first = withSource[0];
     if (!first?.moduleRequest) continue;
@@ -83,5 +91,5 @@ export function parseImports(file: string, text: string): ParseResult {
     }
   });
   imports.sort((a, b) => a.line - b.line || a.specifier.localeCompare(b.specifier));
-  return { imports, errors: r.errors.map((e) => e.message) };
+  return { imports, exportedNames: [...exported].sort(), errors: r.errors.map((e) => e.message) };
 }

@@ -1,7 +1,9 @@
-// cartex 命令行入口：validate / slice / impact / render。
-import { existsSync, writeFileSync } from "node:fs";
+// cartex 命令行入口：validate / slice / impact / render / align / scan / verify / infer / eval。
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { emitEvalTasks, renderEvalMarkdown, runEval, scoreEvalTasks } from "@cartex/eval";
+import { applyInferRefinement, inferRepo, prepareInferTask } from "@cartex/infer";
 import { scan, verify, writeCoverageSnapshot, writeRealitySnapshot } from "@cartex/probes";
 import {
   CartexError,
@@ -49,7 +51,11 @@ export const USAGE = `用法：
                                             按提供方当前契约重新对齐依赖；使用方已锁定时
                                             需由人加 --confirm-no-impact（ADR-0013）
   cartex scan [--json] [--dir d]            扫描代码得到现实图并与意图图对账；有违规时退出码非零
-  cartex verify [node] [--json] [--dir d]   运行 verify_cmd，输出验收覆盖矩阵`;
+  cartex verify [node] [--json] [--dir d]   运行 verify_cmd，输出验收覆盖矩阵
+  cartex infer <repo> [--out dir] [--emit-task file | --apply file] [--json]
+                                            反向生成 .cartex/ 草稿，或导出/应用宿主 Agent 精化任务包
+  cartex eval <repo> [--cartex dir] [--emit-tasks dir | --score dir] [--commits n] [--json]
+                                            运行三层自动评测，或导出独立盲测任务包/判分汇总`;
 
 /** 从 cwd 向上查找 `.cartex/`；找不到时返回 cwd/.cartex。 */
 export function findCartexDir(cwd: string): string {
@@ -139,6 +145,12 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         missing: { type: "boolean", default: false },
         "confirm-no-impact": { type: "boolean", default: false },
         base: { type: "string" },
+        "emit-task": { type: "string" },
+        apply: { type: "string" },
+        cartex: { type: "string" },
+        "emit-tasks": { type: "string" },
+        score: { type: "string" },
+        commits: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -273,6 +285,78 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         });
         io.out(values.json ? JSON.stringify(matrices, null, 2) : matrices.map(formatCoverage).join("\n\n"));
         return matrices.every((m) => m.complete) ? 0 : 1;
+      }
+      case "infer": {
+        const repoArg = positionals[0];
+        if (!repoArg) {
+          io.err(`缺少目标仓库路径\n\n${USAGE}`);
+          return 2;
+        }
+        const repoRoot = resolve(io.cwd, repoArg);
+        if (values["emit-task"] && values.apply) {
+          io.err(`--emit-task 与 --apply 不能同时使用\n\n${USAGE}`);
+          return 2;
+        }
+        if (values["emit-task"]) {
+          const task = prepareInferTask(repoRoot);
+          const outFile = resolve(io.cwd, values["emit-task"]);
+          mkdirSync(dirname(outFile), { recursive: true });
+          writeFileSync(outFile, `${JSON.stringify(task, null, 2)}\n`);
+          if (values.json) io.out(JSON.stringify({ taskFile: outFile, unitCount: task.units.length, docCount: task.docs.length }, null, 2));
+          else io.out(`✅ 已导出反向生成骨架任务包：${outFile}（候选单元 ${task.units.length} 个，文档 ${task.docs.length} 份）`);
+          return 0;
+        }
+        const outOpt = values.out ? { outDir: resolve(io.cwd, values.out) } : {};
+        const res = values.apply
+          ? applyInferRefinement(repoRoot, JSON.parse(readFileSync(resolve(io.cwd, values.apply), "utf8")), {
+              ...outOpt,
+              mode: "refined",
+            })
+          : await inferRepo(repoRoot, outOpt);
+        if (values.json) {
+          io.out(JSON.stringify(res, null, 2));
+        } else {
+          io.out(
+            `✅ 已生成 ${res.outDir}（模式：${res.mode}，生成者：${res.generatorId}，模块 ${res.moduleCount}，外部节点 ${res.externalCount}，依赖 ${res.edgeCount}）`,
+          );
+          if (res.droppedDocLinks.length) io.out(`· 已过滤 ${res.droppedDocLinks.length} 条无效文档链接/锚点`);
+          if (res.demotedRules.length) io.out(`· 已将 ${res.demotedRules.length} 条与现有代码冲突的候选规则转为 open 批注`);
+        }
+        return 0;
+      }
+      case "eval": {
+        const repoArg = positionals[0];
+        if (!repoArg) {
+          io.err(`缺少目标仓库路径\n\n${USAGE}`);
+          return 2;
+        }
+        if (values["emit-tasks"] && values.score) {
+          io.err(`--emit-tasks 与 --score 不能同时使用\n\n${USAGE}`);
+          return 2;
+        }
+        const repoRoot = resolve(io.cwd, repoArg);
+        const cartexOpt = values.cartex ? { cartexDir: resolve(io.cwd, values.cartex) } : {};
+        const commitLimit = values.commits ? Number.parseInt(values.commits, 10) : 10;
+        if (!Number.isFinite(commitLimit) || commitLimit < 1) {
+          io.err(`--commits 必须是正整数\n\n${USAGE}`);
+          return 2;
+        }
+        if (values["emit-tasks"]) {
+          const tasksDir = resolve(io.cwd, values["emit-tasks"]);
+          const emitted = emitEvalTasks(repoRoot, { ...cartexOpt, tasksDir, commitLimit });
+          if (values.json) {
+            io.out(JSON.stringify(emitted, null, 2));
+          } else {
+            io.out(renderEvalMarkdown(emitted.report));
+            io.out(`✅ 已导出盲测任务包：\n- L2 官方文档盲评：${emitted.l2TaskPath}\n- L3 历史变更盲测预测：${emitted.l3TaskPath}`);
+          }
+          return emitted.report.l1.passed ? 0 : 1;
+        }
+        const report = values.score
+          ? scoreEvalTasks(repoRoot, { ...cartexOpt, tasksDir: resolve(io.cwd, values.score), commitLimit })
+          : await runEval(repoRoot, { ...cartexOpt, commitLimit });
+        io.out(values.json ? JSON.stringify(report, null, 2) : renderEvalMarkdown(report));
+        return report.l1.passed ? 0 : 1;
       }
       default:
         io.err(`未知命令 ${command}\n\n${USAGE}`);
