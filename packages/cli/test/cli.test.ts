@@ -101,8 +101,8 @@ describe("cartex impact", () => {
     expect(result.direct.map((s: { node: string }) => s.node).sort()).toEqual(["canvas", "cli", "eval", "infer", "mcp", "probes"]);
     const text = (await cli(["impact", "core"])).out;
     expect(text).toContain("已锁定者将变为 stale，draft 将被标为未对齐");
-    for (const id of ["probes", "infer", "eval", "mcp"]) expect(text).toMatch(new RegExp(`^- ${id}（将变为 stale`, "m"));
-    for (const id of ["canvas", "cli"]) expect(text).toMatch(new RegExp(`^- ${id}（draft，将被标为未对齐`, "m"));
+    for (const id of ["probes", "infer", "eval", "mcp", "canvas"]) expect(text).toMatch(new RegExp(`^- ${id}（将变为 stale`, "m"));
+    for (const id of ["cli"]) expect(text).toMatch(new RegExp(`^- ${id}（draft，将被标为未对齐`, "m"));
   });
 
   it("accepts node#interface", async () => {
@@ -162,7 +162,7 @@ describe("cartex align", () => {
     expect(slice.out).toContain("## ⚠️ 未对齐的依赖");
     expect((await cli(["validate", dir])).out).toContain("probes 是 locked，传播规则应将其置为 stale");
 
-    expect((await cli(["align", "canvas--depends--core", "--dir", dir])).out).toContain("已重新对齐：canvas--depends--core");
+    expect((await cli(["align", "cli--depends--core", "--dir", dir])).out).toContain("已重新对齐：cli--depends--core");
     const refused = await cli(["align", "probes--depends--core", "--dir", dir]);
     expect(refused.code).toBe(1);
     expect(refused.err).toContain("--confirm-no-impact");

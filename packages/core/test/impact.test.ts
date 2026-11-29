@@ -52,10 +52,10 @@ describe("impact", () => {
     expect(impact(withMaturity(g, { "app-b": "deprecated" }), "base-lib").direct.find((d) => d.node === "app-b")?.effect).toBe("none");
   });
 
-  it("lists probes, infer, eval, mcp (stale) and canvas, cli (misaligned) as direct users of core in this repository", () => {
+  it("lists canvas, eval, infer, mcp, probes (stale) and cli (misaligned) as direct users of core in this repository", () => {
     const r = impact(loadRepo(), "core");
     expect(r.direct.map((s) => [s.node, s.effect])).toEqual([
-      ["canvas", "misaligned"],
+      ["canvas", "stale"],
       ["cli", "misaligned"],
       ["eval", "stale"],
       ["infer", "stale"],
