@@ -33,7 +33,7 @@ function mutated(files: Record<string, string | null>): string {
 const EDGE = "via: call\nuses: []\norigin: human\nreviewed: true\n";
 
 describe("cartex validate", () => {
-  it("exits 0 on this repository's .cartex", async () => {
+  it("[AC:cli-1] exits 0 on this repository's .cartex", async () => {
     const r = await cli(["validate", ".cartex"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("错误 0");
@@ -65,7 +65,7 @@ describe("cartex validate", () => {
 });
 
 describe("cartex slice", () => {
-  it("prints principles, rules, canvas paths, mcp/core interfaces and informs sources for canvas", async () => {
+  it("[AC:cli-1] prints principles, rules, canvas paths, mcp/core interfaces and informs sources for canvas", async () => {
     const r = await cli(["slice", "canvas"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("## 原则（未检测）");
@@ -94,12 +94,13 @@ describe("cartex slice", () => {
 });
 
 describe("cartex impact", () => {
-  it("lists probes, infer, eval, mcp, canvas and cli as direct users of core", async () => {
+  it("[AC:cli-1] lists probes, infer, eval, mcp, canvas and cli as direct users of core", async () => {
     const r = await cli(["impact", "core", "--json"]);
     expect(r.code).toBe(0);
     const result = JSON.parse(r.out);
     expect(result.direct.map((s: { node: string }) => s.node).sort()).toEqual(["canvas", "cli", "eval", "infer", "mcp", "probes"]);
-    const text = (await cli(["impact", "core"])).out;
+    const draftCli = readFileSync(join(CARTEX, "nodes/cli.yaml"), "utf8").replace(/maturity:\s*\w+/, "maturity: draft");
+    const text = (await cli(["impact", "core", "--dir", mutated({ "nodes/cli.yaml": draftCli })])).out;
     expect(text).toContain("已锁定者将变为 stale，draft 将被标为未对齐");
     for (const id of ["probes", "infer", "eval", "mcp", "canvas"]) expect(text).toMatch(new RegExp(`^- ${id}（将变为 stale`, "m"));
     for (const id of ["cli"]) expect(text).toMatch(new RegExp(`^- ${id}（draft，将被标为未对齐`, "m"));
@@ -112,12 +113,12 @@ describe("cartex impact", () => {
 });
 
 describe("cartex render", () => {
-  it("renders mermaid with P0 shapes, legend and dark-theme-readable text colours", async () => {
+  it("[AC:cli-1] renders mermaid with P0 shapes, legend and dark-theme-readable text colours", async () => {
     const r = await cli(["render"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("```mermaid\nflowchart BT");
     expect(r.out).toContain('subgraph L_foundation["layer: foundation"]');
-    expect(r.out).toContain('core["Core · locked"]');
+    expect(r.out).toMatch(/core\["Core · (?:locked|verified)"\]/);
     expect(r.out).toContain('intent_store[("意图图存储")]');
     expect(r.out).toContain('llm{{"LLM"}}');
     expect(r.out).toContain('ext_apps_in_agy(["✔ MCP App 在 agy 中的可行性"])');
@@ -153,10 +154,11 @@ describe("cartex align", () => {
     expect((await cli(["validate", dir])).out).toContain("警告 0");
   });
 
-  it("re-aligns a draft consumer freely but asks a human to confirm for locked consumers", async () => {
+  it("[AC:cli-1] re-aligns a draft consumer freely but asks a human to confirm for locked consumers", async () => {
     const schemaContract = `${readFileSync(join(CARTEX, "contracts/core/schema.ts"), "utf8")}\nexport type AddedInV2 = string;\n`;
-    const probesYaml = readFileSync(join(CARTEX, "nodes/probes.yaml"), "utf8").replace("maturity: draft", "maturity: locked");
-    const dir = mutated({ "contracts/core/schema.ts": schemaContract, "nodes/probes.yaml": probesYaml });
+    const probesYaml = readFileSync(join(CARTEX, "nodes/probes.yaml"), "utf8").replace(/maturity:\s*\w+/, "maturity: locked");
+    const cliYaml = readFileSync(join(CARTEX, "nodes/cli.yaml"), "utf8").replace(/maturity:\s*\w+/, "maturity: draft");
+    const dir = mutated({ "contracts/core/schema.ts": schemaContract, "nodes/probes.yaml": probesYaml, "nodes/cli.yaml": cliYaml });
 
     const slice = await cli(["slice", "canvas", "--dir", dir]);
     expect(slice.out).toContain("## ⚠️ 未对齐的依赖");
@@ -192,7 +194,7 @@ const TINY: Record<string, string> = {
 };
 
 describe("cartex scan", () => {
-  it("reconciles this repository without violations and lists unobservable dependencies", async () => {
+  it("[AC:cli-2] reconciles this repository without violations and lists unobservable dependencies", async () => {
     const r = await cli(["scan"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("违规 0");
@@ -214,7 +216,7 @@ describe("cartex scan", () => {
 });
 
 describe("cartex verify", () => {
-  it("shows every core acceptance criterion covered by a passing [AC:…] test", async () => {
+  it("[AC:cli-2] shows every core acceptance criterion covered by a passing [AC:…] test", async () => {
     const r = await cli(["verify", "core"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("core：✅ 全部条款已覆盖");
@@ -259,7 +261,7 @@ describe("cartex validate --base", () => {
 });
 
 describe("cartex infer and eval", () => {
-  it("runs heuristic infer, task-packet infer (--emit-task / --apply) and three-layer eval (--emit-tasks / --score)", async () => {
+  it("[AC:cli-3] runs heuristic infer, task-packet infer (--emit-task / --apply) and three-layer eval (--emit-tasks / --score)", async () => {
     const repo = tinyRepo({
       ...TINY,
       "README.md": "# Tiny\n\nTiny 由 base 与 app 组成。\n\n## 架构\n\napp 调用 base。\n",
@@ -316,7 +318,7 @@ describe("cartex infer and eval", () => {
 });
 
 describe("cartex binary", () => {
-  it("runs through bin/cartex.mjs with the right exit codes", () => {
+  it("[AC:cli-3] runs through bin/cartex.mjs with the right exit codes", () => {
     const ok = spawnSync(process.execPath, [BIN, "validate", CARTEX], { encoding: "utf8" });
     expect(ok.status).toBe(0);
     const bad = spawnSync(process.execPath, [BIN, "validate", mutated({ "edges/canvas--depends--ghost.yaml": EDGE })], { encoding: "utf8" });
