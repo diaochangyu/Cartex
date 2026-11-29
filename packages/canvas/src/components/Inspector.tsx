@@ -120,39 +120,57 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
         </div>
       ) : null}
 
-      <div className="cx-section">
-        <h4>宿主协作</h4>
-        <div className="cx-actions">
-          <button
-            type="button"
-            className="cx-btn"
-            onClick={() =>
-              run(() =>
-                bridge.updateModelContext(
-                  `[Cartex 节点] ${node.id}（${node.name}，${maturity ?? node.kind}）：${node.summary ?? ""}`,
-                  nodeFileUri,
-                ),
-              )
-            }
-          >
-            附为上下文胶囊
-          </button>
-          <button
-            type="button"
-            className="cx-btn"
-            onClick={() => run(() => bridge.sendMessage(`请使用 cartex_slice("${node.id}") 查看模块 ${node.id} 的上下文并协助处理。`, "current"))}
-          >
-            发到本会话
-          </button>
-          <button
-            type="button"
-            className="cx-btn"
-            onClick={() => run(() => bridge.sendMessage(`[Cartex 派发] 请负责模块 ${node.id}，先调用 cartex_slice("${node.id}")。`, "new"))}
-          >
-            派发新会话
-          </button>
-        </div>
-      </div>
+      {(() => {
+        const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
+        if (!caps.updateModelContext && !caps.message) return null;
+        return (
+          <div className="cx-section">
+            <h4>宿主协作</h4>
+            <div className="cx-actions">
+              {caps.updateModelContext ? (
+                <button
+                  type="button"
+                  className="cx-btn"
+                  onClick={() =>
+                    run(() =>
+                      bridge.updateModelContext(
+                        `[Cartex 节点] ${node.id}（${node.name}，${maturity ?? node.kind}）：${node.summary ?? ""}`,
+                        nodeFileUri,
+                      ),
+                    )
+                  }
+                >
+                  附为上下文胶囊
+                </button>
+              ) : null}
+              {caps.message ? (
+                <>
+                  <button
+                    type="button"
+                    className="cx-btn"
+                    onClick={() =>
+                      run(() =>
+                        bridge.sendMessage(`请使用 cartex_slice("${node.id}") 查看模块 ${node.id} 的上下文并协助处理。`, "current"),
+                      )
+                    }
+                  >
+                    发到本会话
+                  </button>
+                  <button
+                    type="button"
+                    className="cx-btn"
+                    onClick={() =>
+                      run(() => bridge.sendMessage(`[Cartex 派发] 请负责模块 ${node.id}，先调用 cartex_slice("${node.id}")。`, "new"))
+                    }
+                  >
+                    派发新会话
+                  </button>
+                </>
+              ) : null}
+            </div>
+          </div>
+        );
+      })()}
 
       {node.kind === "module" && node.criteria.length > 0 ? (
         <div className="cx-section">

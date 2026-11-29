@@ -16,6 +16,7 @@ import type {
   AppUpdateNoteInput,
   AppUpdateNoteOutput,
   HostBridge,
+  HostCapabilities,
 } from "./types.ts";
 
 const AuxPaneResponseSchema = z.object({ isError: z.boolean().optional() }).passthrough();
@@ -57,6 +58,15 @@ export class McpAppHostBridge implements HostBridge {
     const ctx = this.app.getHostContext();
     if (ctx?.theme) applyDocumentTheme(ctx.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  }
+
+  getCapabilities(): HostCapabilities {
+    if (!this.connected) return { message: true, updateModelContext: true };
+    const caps = this.app.getHostCapabilities();
+    return {
+      message: Boolean(caps?.message),
+      updateModelContext: Boolean(caps?.updateModelContext),
+    };
   }
 
   private async callTool<T>(name: string, args: Record<string, unknown>): Promise<T> {
@@ -123,10 +133,13 @@ export class McpAppHostBridge implements HostBridge {
       : filePath.startsWith("/")
         ? `file://${filePath}`
         : `file:///${filePath.replace(/^\/+/, "")}`;
-    await this.app.request(
+    const res = await this.app.request(
       { method: "com.google.antigravity/toggle-aux-pane", params: { tabType: "fileView", uri } },
       AuxPaneResponseSchema,
     );
+    if (res.isError) {
+      throw new Error("当前视图不支持打开文件（仅侧边栏会话视图支持）");
+    }
   }
 
   onFocus(cb: (focus: NodeId | null, mode?: CanvasMode) => void): () => void {

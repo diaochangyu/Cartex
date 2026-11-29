@@ -45,17 +45,26 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [actionError, setActionError] = useState<string | null>(null);
 
   const versionRef = useRef<number | undefined>(undefined);
+  const prevRepoRootRef = useRef<string | undefined>(undefined);
   const lastFocusSeqRef = useRef(0);
   const initializedCollapsedRef = useRef(false);
   const inFlightRef = useRef(false);
   const pendingRefreshRef = useRef(false);
 
   const applyIncomingState = useCallback((next: CanvasState) => {
+    const repoChanged = prevRepoRootRef.current !== undefined && next.repoRoot !== prevRepoRootRef.current;
+    prevRepoRootRef.current = next.repoRoot;
     versionRef.current = next.version;
     setState(next);
-    if (!initializedCollapsedRef.current) {
+    if (!initializedCollapsedRef.current || repoChanged) {
       initializedCollapsedRef.current = true;
       setCollapsedIds(readCollapsedFromLayout(next.layout));
+    }
+    if (repoChanged) {
+      setSelectedNodeId(null);
+      setFocusNodeId(null);
+      setAxisFilter("");
+      setActionError(null);
     }
     if (next.focusRequest && next.focusRequest.seq > lastFocusSeqRef.current) {
       lastFocusSeqRef.current = next.focusRequest.seq;
@@ -109,6 +118,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         setFocusNodeId(focus);
         setFocusSeq((s) => s + 1);
       }
+      // cartex_canvas 仅返回轻量聚焦元数据，此处触发即时刷新以同步新节点并展开折叠祖先
+      if (active) void refreshNow();
     });
     const unsubPush = bridge.onStatePush((pushed) => {
       if (active) applyIncomingState(pushed);

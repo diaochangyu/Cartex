@@ -17,9 +17,15 @@ export type AppSaveLayoutOutput = McpAppToolProtocol["cartex_app_save_layout"]["
 export type AppMarkReviewedInput = McpAppToolProtocol["cartex_app_mark_reviewed"]["input"];
 export type AppMarkReviewedOutput = McpAppToolProtocol["cartex_app_mark_reviewed"]["output"];
 
+export interface HostCapabilities {
+  message: boolean;
+  updateModelContext: boolean;
+}
+
 export interface HostBridge {
   readonly mode: "mcp-app" | "mock";
   connect(): Promise<void>;
+  getCapabilities?(): HostCapabilities;
   getState(sinceVersion?: number): Promise<AppGetStateOutput>;
   reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput>;
   setMaturity(input: AppSetMaturityInput): Promise<AppSetMaturityOutput>;

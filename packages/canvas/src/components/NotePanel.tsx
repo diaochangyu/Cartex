@@ -115,13 +115,15 @@ export function NotePanel({ notes, selectedNodeId, repoRoot, bridge, onRefresh, 
               >
                 回复
               </button>
-              <button
-                type="button"
-                className="cx-btn"
-                onClick={() => run(() => bridge.updateModelContext(`[Cartex 批注 ${n.id}] ${n.body.trim()}`, noteUri))}
-              >
-                附为胶囊
-              </button>
+              {(bridge.getCapabilities?.() ?? { message: true, updateModelContext: true }).updateModelContext ? (
+                <button
+                  type="button"
+                  className="cx-btn"
+                  onClick={() => run(() => bridge.updateModelContext(`[Cartex 批注 ${n.id}] ${n.body.trim()}`, noteUri))}
+                >
+                  附为胶囊
+                </button>
+              ) : null}
               {n.status === "open" || n.status === "addressed" ? (
                 <>
                   <button type="button" className="cx-btn" onClick={() => run(() => bridge.updateNote({ action: "close", id: n.id }))}>
