@@ -1,21 +1,52 @@
 kind: module
 name: Core
 summary: 意图图的数据结构、读写校验、图计算（切片、影响范围、过期传播）与两图对账。
-maturity: locked
+maturity: verified
 origin: human
 reviewed: true
-axes: { layer: foundation }
-paths: ["packages/core/src/**", "packages/core/test/**", "packages/core/vitest.config.ts"]
-public: ["packages/core/src/index.ts"]
+axes:
+  layer: foundation
+paths:
+  - packages/core/src/**
+  - packages/core/test/**
+  - packages/core/vitest.config.ts
+public:
+  - packages/core/src/index.ts
+docs: []
 interfaces:
-  - { id: schema, level: L2, contract: contracts/core/schema.ts, summary: "cartex/v0 的全部类型定义与校验（含 docs 文档链接），以及现实图、文件图、覆盖矩阵、反向生成与评测任务包等跨包共享的数据结构" }
-  - { id: store, level: L2, contract: contracts/core/store.ts, summary: "读写 .cartex/ 目录，保证一实体一文件与 ID 不可变" }
-  - { id: graph, level: L2, contract: contracts/core/graph.ts, summary: "切片、影响范围、过期传播、契约对齐检查、规则检测" }
-  - { id: reconcile, level: L2, contract: contracts/core/reconcile.ts, summary: "意图图与现实图对账，产出差异列表" }
-verify_cmd: pnpm --filter @cartex/core exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
+  - id: schema
+    level: L2
+    summary: cartex/v0 的全部类型定义与校验（含 docs 文档链接），以及现实图、文件图、覆盖矩阵、反向生成与评测任务包等跨包共享的数据结构
+    contract: contracts/core/schema.ts
+  - id: store
+    level: L2
+    summary: 读写 .cartex/ 目录，保证一实体一文件与 ID 不可变
+    contract: contracts/core/store.ts
+  - id: graph
+    level: L2
+    summary: 切片、影响范围、过期传播、契约对齐检查、规则检测
+    contract: contracts/core/graph.ts
+  - id: reconcile
+    level: L2
+    summary: 意图图与现实图对账，产出差异列表
+    contract: contracts/core/reconcile.ts
 criteria:
-  - { id: core-1, confirmed: true, text: "validate 对悬空连线、不存在的接口、关系方向错误、forbid / only 违规、数据节点无属主、里程碑引用不存在、试图修改 ID 各返回 error 级问题，信息中指出具体的实体与文件" }
-  - { id: core-2, confirmed: true, text: "store 拒绝修改已有节点或依赖的 ID 与来源；按一实体一文件写回后可以无损读回" }
-  - { id: core-3, confirmed: true, text: "slice 的 Markdown 中原则与规则位于最前，并包含本节点的 paths / public、直接相邻节点用到的接口及其契约等级、informs 来源、未关闭的批注与验收条款" }
-  - { id: core-4, confirmed: true, text: "提供方契约变化后只影响直接使用方：locked / verified 的应变为 stale，draft 的只标记为未对齐，更远的节点只列为可能受影响" }
-  - { id: core-5, confirmed: true, text: "reconcile 对差异表的每一行，按使用方成熟度给出规定的严重程度以及是否阻止变绿" }
+  - id: core-1
+    text: validate 对悬空连线、不存在的接口、关系方向错误、forbid / only 违规、数据节点无属主、里程碑引用不存在、试图修改 ID 各返回
+      error 级问题，信息中指出具体的实体与文件
+    confirmed: true
+  - id: core-2
+    text: store 拒绝修改已有节点或依赖的 ID 与来源；按一实体一文件写回后可以无损读回
+    confirmed: true
+  - id: core-3
+    text: slice 的 Markdown 中原则与规则位于最前，并包含本节点的 paths /
+      public、直接相邻节点用到的接口及其契约等级、informs 来源、未关闭的批注与验收条款
+    confirmed: true
+  - id: core-4
+    text: 提供方契约变化后只影响直接使用方：locked / verified 的应变为 stale，draft 的只标记为未对齐，更远的节点只列为可能受影响
+    confirmed: true
+  - id: core-5
+    text: reconcile 对差异表的每一行，按使用方成熟度给出规定的严重程度以及是否阻止变绿
+    confirmed: true
+verify_cmd: pnpm --filter @cartex/core exec vitest run --reporter=junit
+  --outputFile="$CARTEX_JUNIT"

@@ -1,18 +1,44 @@
 kind: module
 name: Canvas
-summary: React Flow + ELK 画布，通过 HostBridge 运行在 agy 侧边栏（MCP App）与本地预览中，产出单文件 HTML 供 MCP Server 挂载。
-maturity: locked
+summary: React Flow + ELK 画布，通过 HostBridge 运行在 agy 侧边栏（MCP App）与本地预览中，产出单文件 HTML
+  供 MCP Server 挂载。
+maturity: verified
 origin: human
 reviewed: true
-axes: { layer: interface }
-paths: ["packages/canvas/src/**", "packages/canvas/scripts/**", "packages/canvas/test/**", "packages/canvas/vitest.config.ts"]
-public: ["packages/canvas/src/index.ts"]
+axes:
+  layer: interface
+paths:
+  - packages/canvas/src/**
+  - packages/canvas/scripts/**
+  - packages/canvas/test/**
+  - packages/canvas/vitest.config.ts
+public:
+  - packages/canvas/src/index.ts
+docs: []
 interfaces:
-  - { id: bundle, level: L2, contract: contracts/canvas/bundle.ts, summary: "单文件 HTML 画布产物（packages/canvas/dist/canvas.html）及 HostBridge / 布局 / 图模型公开 API" }
-verify_cmd: pnpm --filter @cartex/canvas exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
+  - id: bundle
+    level: L2
+    summary: 单文件 HTML 画布产物（packages/canvas/dist/canvas.html）及 HostBridge / 布局 /
+      图模型公开 API
+    contract: contracts/canvas/bundle.ts
 criteria:
-  - { id: canvas-1, confirmed: true, text: "ELK 嵌套布局引擎零重叠排布多层嵌套模块，优先保留 layout.json 手动坐标，折叠容器时自动汇总跨边界依赖边" }
-  - { id: canvas-2, confirmed: true, text: "支持 overview / impact / diff / proposals 四种视图模式转换、维度筛选、里程碑进度与四类节点及成熟度/流向样式表达" }
-  - { id: canvas-3, confirmed: true, text: "HostBridge 支持 2 秒增量版本号轮询、focusRequest 聚焦联动、上下文胶囊（updateModelContext）、本会话/新会话派发与打开文件" }
-  - { id: canvas-4, confirmed: true, text: "治理面板完整对接 7 个 app-tools：提议审阅（全部/部分批准、驳回、一键撤回）、锁定/解冻/废弃/确认无影响、条款确认、批注生命周期与保存布局" }
-  - { id: canvas-5, confirmed: true, text: "esbuild 构建产出单文件 packages/canvas/dist/canvas.html（< 10 MiB、零外部资源），且被 packages/mcp 的 ui://cartex/canvas.html 自动发现挂载" }
+  - id: canvas-1
+    text: ELK 嵌套布局引擎零重叠排布多层嵌套模块，优先保留 layout.json 手动坐标，折叠容器时自动汇总跨边界依赖边
+    confirmed: true
+  - id: canvas-2
+    text: 支持 overview / impact / diff / proposals 四种视图模式转换、维度筛选、里程碑进度与四类节点及成熟度/流向样式表达
+    confirmed: true
+  - id: canvas-3
+    text: HostBridge 支持 2 秒增量版本号轮询、focusRequest
+      聚焦联动、上下文胶囊（updateModelContext）、本会话/新会话派发与打开文件
+    confirmed: true
+  - id: canvas-4
+    text: 治理面板完整对接 7 个
+      app-tools：提议审阅（全部/部分批准、驳回、一键撤回）、锁定/解冻/废弃/确认无影响、条款确认、批注生命周期与保存布局
+    confirmed: true
+  - id: canvas-5
+    text: esbuild 构建产出单文件 packages/canvas/dist/canvas.html（< 10 MiB、零外部资源），且被
+      packages/mcp 的 ui://cartex/canvas.html 自动发现挂载
+    confirmed: true
+verify_cmd: pnpm --filter @cartex/canvas exec vitest run --reporter=junit
+  --outputFile="$CARTEX_JUNIT"

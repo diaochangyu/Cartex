@@ -1,16 +1,35 @@
 kind: module
 name: Infer
 summary: 从已有仓库反向生成意图图草稿：确定性骨架加宿主 Agent 命名、合并拆分与文档链接，不凭空造边。
-maturity: locked
+maturity: verified
 origin: human
 reviewed: true
-axes: { layer: analysis }
-paths: ["packages/infer/src/**", "packages/infer/test/**", "packages/infer/vitest.config.ts"]
-public: ["packages/infer/src/index.ts"]
+axes:
+  layer: analysis
+paths:
+  - packages/infer/src/**
+  - packages/infer/test/**
+  - packages/infer/vitest.config.ts
+public:
+  - packages/infer/src/index.ts
+docs: []
 interfaces:
-  - { id: infer, level: L2, contract: contracts/infer/infer.ts, summary: "生成确定性骨架任务包，结合宿主 Agent 精化结果或启发式规则产出 origin=inferred 的 .cartex/ 草稿（绝不凭空造边）" }
-verify_cmd: pnpm --filter @cartex/infer exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
+  - id: infer
+    level: L2
+    summary: 生成确定性骨架任务包，结合宿主 Agent 精化结果或启发式规则产出 origin=inferred 的 .cartex/ 草稿（绝不凭空造边）
+    contract: contracts/infer/infer.ts
 criteria:
-  - { id: infer-1, confirmed: true, text: "prepareInferTask 基于 scanFileGraph 生成互不重叠的候选模块骨架、公开入口导出符号、单元间引用计数与文档标题索引" }
-  - { id: infer-2, confirmed: true, text: "启发式直出与精化应用（applyInferRefinement / LlmCompleter）产出的所有节点与依赖均标记 origin=inferred、reviewed=false、maturity=draft，且边完全由 probes.scan 确定性推导（0 未声明 / 0 未落地可观测依赖）" }
-  - { id: infer-3, confirmed: true, text: "精化中的模块合并与拆分保持 paths 互不重叠，无效的 docs 链接或锚点被过滤，与代码冲突的候选规则转为 open 批注使 cartex validate 通过" }
+  - id: infer-1
+    text: prepareInferTask 基于 scanFileGraph 生成互不重叠的候选模块骨架、公开入口导出符号、单元间引用计数与文档标题索引
+    confirmed: true
+  - id: infer-2
+    text: 启发式直出与精化应用（applyInferRefinement / LlmCompleter）产出的所有节点与依赖均标记
+      origin=inferred、reviewed=false、maturity=draft，且边完全由 probes.scan 确定性推导（0
+      未声明 / 0 未落地可观测依赖）
+    confirmed: true
+  - id: infer-3
+    text: 精化中的模块合并与拆分保持 paths 互不重叠，无效的 docs 链接或锚点被过滤，与代码冲突的候选规则转为 open 批注使 cartex
+      validate 通过
+    confirmed: true
+verify_cmd: pnpm --filter @cartex/infer exec vitest run --reporter=junit
+  --outputFile="$CARTEX_JUNIT"
