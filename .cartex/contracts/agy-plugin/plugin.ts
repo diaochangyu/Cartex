@@ -7,6 +7,8 @@ import type {
   PLUGIN_BUNDLE_REL_DIR,
   PluginManifest,
   PluginValidationResult,
+  PostInvocationInput,
+  PostInvocationOutput,
   PreToolUseInput,
   PreToolUseOutput,
   SessionStartInput,
@@ -14,6 +16,7 @@ import type {
   StopInput,
   StopOutput,
   dispatchHook,
+  handlePostInvocation,
   handlePreToolUse,
   handleSessionStart,
   handleStop,
@@ -27,6 +30,8 @@ export type {
   HookOutput,
   PluginManifest,
   PluginValidationResult,
+  PostInvocationInput,
+  PostInvocationOutput,
   PreToolUseInput,
   PreToolUseOutput,
   SessionStartInput,
@@ -40,6 +45,7 @@ export interface AgyPluginContract {
   readonly PLUGIN_ALLOWED_FIELDS: typeof PLUGIN_ALLOWED_FIELDS;
   handleSessionStart: typeof handleSessionStart;
   handlePreToolUse: typeof handlePreToolUse;
+  handlePostInvocation: typeof handlePostInvocation;
   handleStop: typeof handleStop;
   dispatchHook: typeof dispatchHook;
   runHookFromStdin: typeof runHookFromStdin;
