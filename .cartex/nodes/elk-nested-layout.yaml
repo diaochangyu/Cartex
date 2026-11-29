@@ -1,8 +1,12 @@
 kind: spike
 name: ELK 嵌套布局
 question: elkjs 能否把嵌套模块与汇总后的依赖画清楚，并在 200 个节点内保持可读？
-status: open
-conclusion: null
+status: concluded
+conclusion: >-
+  可行。采用无 Web Worker 的 elkjs/lib/elk.bundled.js（1570 KiB，兼容沙箱 iframe CSP），
+  实测 14 节点 73ms、50 节点 157ms、200 节点展开 482ms、半数折叠+汇总边 280ms，全部零重叠。
+  正式画布需启用 hierarchyHandling=INCLUDE_CHILDREN 并优先保留 layout.json 手动坐标。
+evidence: spikes/elk-nested-layout/CONCLUSION.md
 paths: ["spikes/elk-nested-layout/**"]
 origin: human
 reviewed: true
