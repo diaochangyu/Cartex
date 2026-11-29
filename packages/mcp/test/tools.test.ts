@@ -485,15 +485,45 @@ describe("P4.5 security & boundary hardening regressions", () => {
     await client.callTool({ name: "cartex_verify", arguments: {} });
     expect((runtime.store.read().graph.nodes.get("far") as { maturity: string }).maturity).toBe("verified");
 
-    // draft 模块 app 抢占 src/base/** 制造认领冲突（仅涉及 app 与 base，不涉及 far）
-    await client.callTool({
+    // draft 模块 app 试图经 cartex_propose 抢占 src/base/** → 直接被拒绝（P45-1）
+    const hijack = await client.callTool({
       name: "cartex_propose",
       arguments: { reason: "冲突路径", ops: [{ op: "update_node", id: "app", patch: { paths: ["src/app/**", "src/base/**"] } }] },
     });
+    expect(hijack.isError).toBe(true);
+    expect((hijack.content as { text: string }[])[0]!.text).toContain("文件认领冲突");
+
+    // 即使手工/CLI 写入了冲突 paths，runVerify 仍只降级涉事节点，不误伤无关 verified 模块 far
+    const appNode = runtime.store.read().graph.nodes.get("app")!;
+    if (appNode.kind === "module") {
+      runtime.store.updateNode("app", { ...appNode, paths: ["src/app/**", "src/base/**"] });
+    }
     await client.callTool({ name: "cartex_verify", arguments: {} });
-    // far 与冲突无关，应保持 verified；base 涉及冲突，退回 locked
     expect((runtime.store.read().graph.nodes.get("far") as { maturity: string }).maturity).toBe("verified");
     expect((runtime.store.read().graph.nodes.get("base") as { maturity: string }).maturity).toBe("locked");
+
+    // P45-2：批准修改 verified 模块 far 的 verify_cmd → 自动退回 locked 待探针重验
+    const modFarProp = await client.callTool({
+      name: "cartex_propose",
+      arguments: { reason: "调整 far 验证命令", ops: [{ op: "update_node", id: "far", patch: { verify_cmd: "node scripts/run-test.mjs far far-1" } }] },
+    });
+    const modFarId = (modFarProp.structuredContent as { proposal: { id: string } }).proposal.id;
+    const approveFar = await client.callTool({ name: "cartex_app_review_proposal", arguments: { proposalId: modFarId, decision: "approve" } });
+    expect(approveFar.isError).toBeFalsy();
+    expect((runtime.store.read().graph.nodes.get("far") as { maturity: string }).maturity).toBe("locked");
+
+    // P45-3：新建非 open 的 spike → 强制入 locked 区
+    const spikeProp = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "直接写 concluded 探索",
+        ops: [{ op: "create_node", node: { id: "sp-1", kind: "spike", name: "Spike", question: "Q?", status: "concluded", conclusion: "OK" } }],
+      },
+    });
+    expect((spikeProp.structuredContent as { proposal: { zone: string; status: string } }).proposal).toMatchObject({
+      zone: "locked",
+      status: "pending",
+    });
 
     // 外部直接修改契约文件 → 画布拉取状态时自动将一跳直接使用方 svc 落盘为 stale
     writeFileSync(join(fixture.cartexDir, "contracts", "base", "api.ts"), "export interface BaseApi { v: 99 }\n");

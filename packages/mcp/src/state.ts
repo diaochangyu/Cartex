@@ -260,6 +260,7 @@ export class CartexRuntime {
     const rec: ReconcileResult | undefined = reality ? reconcile(graph, reality) : undefined;
     return {
       version,
+      repoRoot: this.repoRoot,
       system: graph.system,
       nodes: [...graph.nodes.values()].sort((a, b) => a.id.localeCompare(b.id)),
       edges: [...graph.edges.values()].sort((a, b) => a.id.localeCompare(b.id)),

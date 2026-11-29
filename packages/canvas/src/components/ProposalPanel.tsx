@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import type { Proposal } from "@cartex/core";
+import type { Proposal, ProposalOp } from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
 
 export interface ProposalPanelProps {
@@ -9,8 +9,46 @@ export interface ProposalPanelProps {
   onError: (msg: string) => void;
 }
 
+function summarizeOp(op: ProposalOp): { title: string; detail?: string; danger?: boolean } {
+  switch (op.op) {
+    case "create_node":
+      return {
+        title: `create_node ${op.node.id} (${op.node.kind})`,
+        detail: `${op.node.name}${op.node.kind === "module" && op.node.verify_cmd ? ` · verify_cmd: ${op.node.verify_cmd}` : ""}`,
+        danger: op.node.kind === "module" && Boolean(op.node.verify_cmd),
+      };
+    case "update_node": {
+      const keys = Object.keys(op.patch);
+      const hasCmd = "verify_cmd" in op.patch;
+      const cmdPart = hasCmd ? ` · ⚠️ verify_cmd=${String(op.patch.verify_cmd)}` : "";
+      return {
+        title: `update_node ${op.id}`,
+        detail: `字段: ${keys.join(", ")}${cmdPart}`,
+        danger: hasCmd || "interfaces" in op.patch,
+      };
+    }
+    case "delete_node":
+      return { title: `delete_node ${op.id}`, danger: true };
+    case "create_edge":
+      return { title: `create_edge ${op.edge.id}`, detail: `${op.edge.from} → ${op.edge.to}` };
+    case "update_edge":
+      return { title: `update_edge ${op.id}`, detail: `字段: ${Object.keys(op.patch).join(", ")}` };
+    case "delete_edge":
+      return { title: `delete_edge ${op.id}`, danger: true };
+    case "update_system":
+      return { title: "update_system", detail: `字段: ${Object.keys(op.patch).join(", ")}`, danger: true };
+    case "write_contract":
+      return {
+        title: `write_contract ${op.path}`,
+        detail: op.content.slice(0, 120).replace(/\s+/g, " "),
+        danger: true,
+      };
+  }
+}
+
 export function ProposalPanel({ proposals, bridge, onRefresh, onError }: ProposalPanelProps) {
   const [selectedOps, setSelectedOps] = useState<Record<string, number[]>>({});
+  const [conflictIds, setConflictIds] = useState<Record<string, "approve" | "revert">>({});
 
   const active = proposals.filter((p) => p.status === "pending" || p.status === "applied");
   const history = proposals.filter((p) => p.status !== "pending" && p.status !== "applied").slice(0, 8);
@@ -23,12 +61,23 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
     });
   };
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = async (fn: () => Promise<unknown>, proposalId?: string, kind?: "approve" | "revert") => {
     try {
       await fn();
+      if (proposalId) {
+        setConflictIds((prev) => {
+          const next = { ...prev };
+          delete next[proposalId];
+          return next;
+        });
+      }
       await onRefresh();
     } catch (e) {
-      onError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (proposalId && kind && (msg.includes("冲突") || msg.includes("force"))) {
+        setConflictIds((prev) => ({ ...prev, [proposalId]: kind }));
+      }
+      onError(msg);
     }
   };
 
@@ -38,6 +87,7 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
       {active.length === 0 ? <p className="cx-muted">当前没有待审或待阅提议。</p> : null}
       {active.map((p) => {
         const picked = selectedOps[p.id] ?? p.ops.map((_, i) => i);
+        const conflict = conflictIds[p.id];
         return (
           <div key={p.id} className="cx-card">
             <div className="cx-card-head">
@@ -47,24 +97,28 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
             </div>
             <p>{p.reason}</p>
             <ul className="cx-list">
-              {p.ops.map((op, i) => (
-                <li key={i}>
-                  {p.status === "pending" ? (
-                    <label>
-                      <input type="checkbox" checked={picked.includes(i)} onChange={() => toggleOp(p.id, i, p.ops.length)} />
-                      <code>{op.op}</code>
-                    </label>
-                  ) : (
-                    <code>{op.op}</code>
-                  )}
-                </li>
-              ))}
+              {p.ops.map((op, i) => {
+                const info = summarizeOp(op);
+                return (
+                  <li key={i} className={info.danger ? "cx-op-danger" : undefined}>
+                    {p.status === "pending" ? (
+                      <label>
+                        <input type="checkbox" checked={picked.includes(i)} onChange={() => toggleOp(p.id, i, p.ops.length)} />
+                        <code>{info.title}</code>
+                      </label>
+                    ) : (
+                      <code>{info.title}</code>
+                    )}
+                    {info.detail ? <div className="cx-muted">{info.detail}</div> : null}
+                  </li>
+                );
+              })}
             </ul>
             <div className="cx-actions">
               <button
                 type="button"
                 className="cx-btn cx-btn-primary"
-                onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "approve" }))}
+                onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "approve" }), p.id, "approve")}
               >
                 全部批准
               </button>
@@ -91,9 +145,20 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
                 <button
                   type="button"
                   className="cx-btn cx-btn-danger"
-                  onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "revert" }))}
+                  onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "revert" }), p.id, "revert")}
                 >
                   一键撤回
+                </button>
+              ) : null}
+              {conflict ? (
+                <button
+                  type="button"
+                  className="cx-btn cx-btn-danger"
+                  onClick={() =>
+                    run(() => bridge.reviewProposal({ proposalId: p.id, decision: conflict, force: true }), p.id, conflict)
+                  }
+                >
+                  强制{conflict === "revert" ? "撤回" : "确认"}
                 </button>
               ) : null}
             </div>

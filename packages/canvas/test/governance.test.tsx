@@ -6,13 +6,22 @@ import type { CanvasState } from "@cartex/core";
 import { Inspector } from "../src/components/Inspector.tsx";
 import { NotePanel } from "../src/components/NotePanel.tsx";
 import { ProposalPanel } from "../src/components/ProposalPanel.tsx";
-import { MockHostBridge } from "../src/index.ts";
+import { CartexCanvasApp, MockHostBridge } from "../src/index.ts";
+
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
 
 afterEach(() => cleanup());
 
 function makeGovernanceState(): CanvasState {
   return {
     version: 10,
+    repoRoot: "/workspace/demo",
     system: {
       schema: "cartex/v0",
       name: "Cartex",
@@ -109,10 +118,12 @@ describe("HostBridge & human governance panels", () => {
 
     await waitFor(() => expect(bridge.actions.length).toBe(4));
     expect(bridge.actions.map((a) => a.kind)).toEqual(["updateModelContext", "sendMessage", "sendMessage", "openFile"]);
+    expect(bridge.actions[0]?.payload.resourceUri).toBe("file:///workspace/demo/.cartex/nodes/svc.yaml");
     expect(bridge.actions[2]?.payload.target).toBe("new");
+    expect(bridge.actions[3]?.payload.filePath).toBe("/workspace/demo/src/svc/index.ts");
   });
 
-  it("[AC:canvas-4] invokes all governance app-tools: maturity, criteria, markReviewed, proposals (approve/partial/revert), notes, layout", async () => {
+  it("[AC:canvas-4] invokes all governance app-tools: maturity, criteria, markReviewed, proposals (detail/approve/partial/revert), notes (reply/close), layout", async () => {
     const bridge = new MockHostBridge(makeGovernanceState());
     const state = bridge.currentState;
 
@@ -131,10 +142,11 @@ describe("HostBridge & human governance panels", () => {
     ]);
     unmount();
 
-    // 2. ProposalPanel：部分批准 pending 提议 & 一键撤回 applied 提议
+    // 2. ProposalPanel：展示 op 详情（BUG-3）、部分批准 pending 提议 & 一键撤回 applied 提议
     const pRender = render(
       <ProposalPanel proposals={state.proposals} bridge={bridge} onRefresh={async () => {}} onError={() => {}} />,
     );
+    expect(screen.getByText(/write_contract contracts\/svc\/api\.ts/)).toBeDefined();
     fireEvent.click(screen.getByText(/部分批准/));
     fireEvent.click(screen.getByText("一键撤回"));
     await waitFor(() =>
@@ -142,15 +154,36 @@ describe("HostBridge & human governance panels", () => {
     );
     pRender.unmount();
 
-    // 3. NotePanel：关闭批注
+    // 3. NotePanel：回复批注（BUG-7）与关闭批注
     render(
-      <NotePanel notes={state.notes} selectedNodeId="svc" bridge={bridge} onRefresh={async () => {}} onError={() => {}} />,
+      <NotePanel
+        notes={state.notes}
+        selectedNodeId="svc"
+        repoRoot="/workspace/demo"
+        bridge={bridge}
+        onRefresh={async () => {}}
+        onError={() => {}}
+      />,
     );
+    fireEvent.change(screen.getByPlaceholderText("回复内容…"), { target: { value: "同意拆分" } });
+    fireEvent.click(screen.getByText("回复"));
     fireEvent.click(screen.getByText("关闭"));
-    await waitFor(() => expect(bridge.toolCalls.some((c) => c.name === "cartex_app_update_note")).toBe(true));
+    await waitFor(() => expect(bridge.toolCalls.filter((c) => c.name === "cartex_app_update_note").length).toBe(2));
 
     // 4. 保存 layout.json
     const saved = await bridge.saveLayout({ nodes: { svc: { x: 100, y: 200 } } });
     expect((saved.layout as { nodes: { svc: { x: number } } }).nodes.svc.x).toBe(100);
+  });
+
+  it("[AC:canvas-3] [AC:canvas-4] mounts full CartexCanvasApp with Toolbar, CanvasView, and focusRequest sync", async () => {
+    const initial = makeGovernanceState();
+    initial.focusRequest = { seq: 1, focus: "svc", mode: "proposals" };
+    const bridge = new MockHostBridge(initial);
+
+    render(<CartexCanvasApp bridge={bridge} pollIntervalMs={0} />);
+    await waitFor(() => expect(screen.getByText("Cartex")).toBeDefined());
+    expect(screen.getByText("自动布局")).toBeDefined();
+    // focusRequest 自动选中 svc 并在画布节点与详情面板同时渲染
+    expect(screen.getAllByText("svc").length).toBeGreaterThanOrEqual(2);
   });
 });

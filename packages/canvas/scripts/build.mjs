@@ -27,8 +27,8 @@ const jsFile = result.outputFiles.find((f) => f.path.endsWith(".js"));
 const cssFile = result.outputFiles.find((f) => f.path.endsWith(".css"));
 if (!jsFile) throw new Error("esbuild 未产出 JS 文件");
 
-const jsText = jsFile.text.replace(/<\/script>/gi, "<\\/script>");
-const cssText = (cssFile?.text ?? "").replace(/<\/style>/gi, "<\\/style>");
+const jsText = jsFile.text.replace(/<\/script/gi, "<\\/script");
+const cssText = (cssFile?.text ?? "").replace(/<\/style/gi, "<\\/style");
 
 const html = `<!doctype html>
 <html lang="zh-CN">

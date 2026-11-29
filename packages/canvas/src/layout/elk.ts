@@ -23,6 +23,8 @@ export interface LayoutResult {
   visibleEdges: AggregatedEdge[];
   hiddenNodeIds: Set<NodeId>;
   parentIds: Set<NodeId>;
+  /** 每个节点对应的当前可见代表节点（折叠后代映射到其可见祖先，用于视图汇总）。 */
+  representativeOf: Record<NodeId, NodeId>;
 }
 
 const DEFAULT_WIDTH = 210;
@@ -40,7 +42,7 @@ const ROOT_LAYOUT_OPTIONS: Record<string, string> = {
 };
 
 const GROUP_LAYOUT_OPTIONS: Record<string, string> = {
-  "elk.padding": "[top=44,left=18,bottom=18,right=18]",
+  "elk.padding": "[top=68,left=20,bottom=20,right=20]",
 };
 
 interface ElkInstance {
@@ -67,7 +69,13 @@ export function aggregateCollapsedGraph(
   nodes: readonly CartexNode[],
   edges: readonly CartexEdge[],
   collapsedIds: ReadonlySet<NodeId>,
-): { visibleNodes: CartexNode[]; hiddenNodeIds: Set<NodeId>; visibleEdges: AggregatedEdge[]; parentIds: Set<NodeId> } {
+): {
+  visibleNodes: CartexNode[];
+  hiddenNodeIds: Set<NodeId>;
+  visibleEdges: AggregatedEdge[];
+  parentIds: Set<NodeId>;
+  representativeOf: Record<NodeId, NodeId>;
+} {
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const parentOf = new Map<NodeId, NodeId>();
   const parentIds = new Set<NodeId>();
@@ -97,8 +105,11 @@ export function aggregateCollapsedGraph(
   };
 
   const hiddenNodeIds = new Set<NodeId>();
+  const representativeOf: Record<NodeId, NodeId> = {};
   for (const n of nodes) {
-    if (visibleRepresentative(n.id) !== n.id) hiddenNodeIds.add(n.id);
+    const rep = visibleRepresentative(n.id);
+    representativeOf[n.id] = rep;
+    if (rep !== n.id) hiddenNodeIds.add(n.id);
   }
   const visibleNodes = nodes.filter((n) => !hiddenNodeIds.has(n.id));
 
@@ -123,7 +134,7 @@ export function aggregateCollapsedGraph(
     aggregated: b.edges.length > 1 || b.edges[0]!.from !== b.from || b.edges[0]!.to !== b.to,
   }));
 
-  return { visibleNodes, hiddenNodeIds, visibleEdges, parentIds };
+  return { visibleNodes, hiddenNodeIds, visibleEdges, parentIds, representativeOf };
 }
 
 /** 运行 ELK 嵌套布局；默认保留 `layout.json` 中已保存的手动坐标，`forceAutoLayout` 时全部重排。 */
@@ -134,7 +145,7 @@ export async function computeElkLayout(
   collapsedIds: ReadonlySet<NodeId> = new Set(),
   forceAutoLayout = false,
 ): Promise<LayoutResult> {
-  const { visibleNodes, hiddenNodeIds, visibleEdges, parentIds } = aggregateCollapsedGraph(nodes, edges, collapsedIds);
+  const { visibleNodes, hiddenNodeIds, visibleEdges, parentIds, representativeOf } = aggregateCollapsedGraph(nodes, edges, collapsedIds);
   const visibleSet = new Set(visibleNodes.map((n) => n.id));
   const childrenByParent = new Map<NodeId, CartexNode[]>();
   const roots: CartexNode[] = [];
@@ -194,5 +205,5 @@ export async function computeElkLayout(
   };
   collect(laidOut);
 
-  return { positions, visibleEdges, hiddenNodeIds, parentIds };
+  return { positions, visibleEdges, hiddenNodeIds, parentIds, representativeOf };
 }

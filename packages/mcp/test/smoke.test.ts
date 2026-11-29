@@ -43,9 +43,14 @@ describe("ui:// resource & esbuild stdio smoke test", () => {
 
     const runtime = new CartexRuntime(fixture.cartexDir, fixture.repoRoot);
     const resolved = loadCanvasHtml(runtime);
-    expect(["bundled:canvas", "fallback"]).toContain(resolved.source);
+    const formalCanvasExists = existsSync(resolve(PKG_ROOT, "..", "canvas", "dist", "canvas.html"));
+    expect(resolved.source).toBe(formalCanvasExists ? "bundled:canvas" : "fallback");
     expect(resolved.html).not.toContain("EVIL");
     expect(resolved.html).toContain("Cartex Canvas");
+    if (formalCanvasExists) {
+      expect(resolved.html).toContain('<div id="root"></div>');
+      expect(resolved.html).not.toContain("占位视图");
+    }
 
     const customHtml = join(fixture.repoRoot, "custom.html");
     writeFileSync(customHtml, "<html><body>custom-canvas</body></html>");

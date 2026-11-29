@@ -202,12 +202,40 @@ describe("Four view modes & axis filtering", () => {
     // 3. diff：叠加未声明依赖虚拟边，标记阻断变绿节点 app
     const diff = transformCanvasView(state, laid, { mode: "diff", selectedNodeId: null, axisFilter: "", collapsedIds: new Set() });
     expect(diff.nodes.find((n) => n.id === "app")?.highlight).toBe("diff-blocked");
-    expect(diff.edges.some((e) => e.kind === "diff-undeclared" && e.from === "app" && e.to === "base")).toBe(true);
+    expect(diff.edges.some((e) => e.kind === "diff-violation" && e.from === "app" && e.to === "base")).toBe(true);
     expect(diff.edges.find((e) => e.id === "child-b--depends--base")?.dashed).toBe(true);
 
-    // 4. proposals：高亮被活跃提议触及的 child-b
+    // 4. proposals：高亮被活跃提议触及的 child-b；且验证父节点 grp 永远排在子节点 child-a/child-b 之前（BUG-2）
     const prop = transformCanvasView(state, laid, { mode: "proposals", selectedNodeId: null, axisFilter: "", collapsedIds: new Set() });
     expect(prop.nodes.find((n) => n.id === "child-b")?.highlight).toBe("proposal");
     expect(prop.nodes.find((n) => n.id === "base")?.highlight).toBe("dimmed");
+    const grpIdx = prop.nodes.findIndex((n) => n.id === "grp");
+    const childAIdx = prop.nodes.findIndex((n) => n.id === "child-a");
+    expect(grpIdx).toBeGreaterThanOrEqual(0);
+    expect(grpIdx).toBeLessThan(childAIdx);
+
+    // 5. write_contract 提议在 proposals 视图中能正确高亮契约所属节点 base（BUG-6）
+    const stateWithContractProp = {
+      ...state,
+      proposals: [
+        {
+          id: "prop-c",
+          createdAt: "2026-11-29T00:00:00.000Z",
+          author: "ai" as const,
+          reason: "改 base 契约",
+          zone: "locked" as const,
+          status: "pending" as const,
+          ops: [{ op: "write_contract" as const, path: "contracts/base/api.ts", content: "export type X = 2;\n" }],
+          baseHashes: {},
+        },
+      ],
+    };
+    const propContract = transformCanvasView(stateWithContractProp, laid, {
+      mode: "proposals",
+      selectedNodeId: null,
+      axisFilter: "",
+      collapsedIds: new Set(),
+    });
+    expect(propContract.nodes.find((n) => n.id === "base")?.highlight).toBe("proposal");
   });
 });

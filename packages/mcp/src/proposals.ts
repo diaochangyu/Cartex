@@ -27,6 +27,7 @@ import {
   type ReviewProposalResult,
   type System,
 } from "@cartex/core";
+import { scan } from "@cartex/probes";
 import type { CartexRuntime } from "./state.ts";
 
 export const ABSENT_HASH = "absent";
@@ -157,6 +158,7 @@ export function classifyProposalZone(graph: IntentGraph, ops: readonly ProposalO
     if (op.op === "create_node") {
       const raw = op.node as unknown as Record<string, unknown>;
       if (raw.kind === "data" || raw.kind === "external") return "locked";
+      if (raw.kind === "spike" && raw.status !== undefined && raw.status !== "open") return "locked";
       if (raw.kind === "module" && raw.verify_cmd !== undefined) return "locked";
       if (hasHighLevelContract(raw.interfaces)) return "locked";
     }
@@ -171,13 +173,18 @@ export function classifyProposalZone(graph: IntentGraph, ops: readonly ProposalO
       }
     }
     if (op.op === "create_edge") {
-      const from = (op.edge as unknown as { from?: unknown }).from;
-      if (typeof from === "string" && isLockedOrHigher(graph.nodes.get(from))) return "locked";
+      const e = op.edge as unknown as { from?: unknown; kind?: unknown; to?: unknown };
+      if (typeof e.from === "string" && isLockedOrHigher(graph.nodes.get(e.from))) return "locked";
+      if (e.kind === "informs" && typeof e.to === "string" && isLockedOrHigher(graph.nodes.get(e.to))) return "locked";
     }
     if (op.op === "update_edge" || op.op === "delete_edge") {
       const existing = graph.edges.get(op.id);
-      const from = existing?.from ?? parseEdgeId(op.id)?.from;
+      const parsed = parseEdgeId(op.id);
+      const from = existing?.from ?? parsed?.from;
+      const to = existing?.to ?? parsed?.to;
+      const kind = existing?.kind ?? parsed?.kind;
       if (from && isLockedOrHigher(graph.nodes.get(from))) return "locked";
+      if (kind === "informs" && to && isLockedOrHigher(graph.nodes.get(to))) return "locked";
     }
   }
   return "draft";
@@ -350,6 +357,14 @@ function dryRunOps(cartexDir: string, repoRoot: string, baseGraph: IntentGraph, 
           origin: existing.origin,
           reviewed: !options.asAi,
         };
+        // ADR-0003：已 verified 模块若修改了验证要素（criteria / paths / public / verify_cmd），自动退回 locked 待探针重验
+        if (
+          existing.kind === "module" &&
+          existing.maturity === "verified" &&
+          ("criteria" in patchCopy || "paths" in patchCopy || "public" in patchCopy || "verify_cmd" in patchCopy)
+        ) {
+          merged.maturity = "locked";
+        }
         const updated = normalizeNodeForWrite(merged, op.id);
         g.nodes.set(op.id, updated);
         if (!createdNodeIds.has(op.id)) updatedNodeIds.add(op.id);
@@ -466,6 +481,23 @@ function dryRunOps(cartexDir: string, repoRoot: string, baseGraph: IntentGraph, 
   if (hasErrors(issues)) {
     const errors = issues.filter((i) => i.severity === "error").map(formatIssue).join("\n");
     throw new CartexError("validation-failed", `提议未通过意图图校验：\n${errors}`);
+  }
+
+  // 若提议涉及 paths 变更，检查是否在当前仓库引入新的文件认领冲突（防止 draft 抢占已锁定模块文件）
+  const touchesPaths = ops.some(
+    (op) =>
+      (op.op === "create_node" && Array.isArray((op.node as { paths?: unknown }).paths) && ((op.node as { paths: unknown[] }).paths.length > 0)) ||
+      (op.op === "update_node" && "paths" in op.patch),
+  );
+  if (touchesPaths && existsSync(repoRoot)) {
+    const beforeConflicts = new Set((scan(repoRoot, baseGraph).claimConflicts ?? []).map((c) => `${c.file}:${c.claimants.join(",")}`));
+    const afterConflicts = (scan(repoRoot, g).claimConflicts ?? []).filter(
+      (c) => !beforeConflicts.has(`${c.file}:${c.claimants.join(",")}`),
+    );
+    if (afterConflicts.length) {
+      const desc = afterConflicts.slice(0, 5).map((c) => `${c.file}（${c.claimants.join("、")}）`).join("；");
+      throw new CartexError("claim-conflict", `提议引入了文件认领冲突（同一文件只能归属一个节点）：${desc}`);
+    }
   }
 
   return {

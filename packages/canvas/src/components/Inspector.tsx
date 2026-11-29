@@ -10,6 +10,12 @@ export interface InspectorProps {
   onError: (msg: string) => void;
 }
 
+export function resolveRepoFilePath(repoRoot: string | undefined, relOrAbs: string): string {
+  if (relOrAbs.startsWith("file://") || relOrAbs.startsWith("/")) return relOrAbs;
+  if (!repoRoot) return relOrAbs;
+  return `${repoRoot.replace(/\/+$/, "")}/${relOrAbs.replace(/^\/+/, "")}`;
+}
+
 export function Inspector({ state, node, bridge, onRefresh, onError }: InspectorProps) {
   if (!node) {
     return (
@@ -36,6 +42,8 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
 
   const maturity = node.kind === "module" ? node.maturity : null;
   const cov = state.coverage[node.id];
+  const nodeFileUri = `file://${resolveRepoFilePath(state.repoRoot, `.cartex/nodes/${node.id}.yaml`)}`;
+  const unreviewedEdges = state.edges.filter((e) => !e.reviewed && (e.from === node.id || e.to === node.id));
 
   return (
     <div className="cx-inspector">
@@ -47,6 +55,17 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
           ID: <code>{node.id}</code> · origin: {node.origin} · reviewed: {String(node.reviewed)}
         </div>
         {node.summary ? <p>{node.summary}</p> : null}
+        {!node.reviewed ? (
+          <div className="cx-actions">
+            <button
+              type="button"
+              className="cx-btn"
+              onClick={() => run(() => bridge.markReviewed({ entityKind: "node", id: node.id, reviewed: true }))}
+            >
+              标记已阅
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {node.kind === "module" ? (
@@ -77,16 +96,27 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
                 废弃
               </button>
             ) : null}
-            {!node.reviewed ? (
-              <button
-                type="button"
-                className="cx-btn"
-                onClick={() => run(() => bridge.markReviewed({ entityKind: "node", id: node.id, reviewed: true }))}
-              >
-                标记已阅
-              </button>
-            ) : null}
           </div>
+        </div>
+      ) : null}
+
+      {unreviewedEdges.length > 0 ? (
+        <div className="cx-section">
+          <h4>待阅关联依赖（{unreviewedEdges.length}）</h4>
+          <ul className="cx-list">
+            {unreviewedEdges.map((e) => (
+              <li key={e.id}>
+                <code>{e.id}</code>
+                <button
+                  type="button"
+                  className="cx-link"
+                  onClick={() => run(() => bridge.markReviewed({ entityKind: "edge", id: e.id, reviewed: true }))}
+                >
+                  标记已阅
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
 
@@ -100,6 +130,7 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
               run(() =>
                 bridge.updateModelContext(
                   `[Cartex 节点] ${node.id}（${node.name}，${maturity ?? node.kind}）：${node.summary ?? ""}`,
+                  nodeFileUri,
                 ),
               )
             }
@@ -157,7 +188,11 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
               <li key={iface.id}>
                 <strong>{iface.id}</strong> [{iface.level}]：{iface.summary}
                 {iface.contract ? (
-                  <button type="button" className="cx-link" onClick={() => run(() => bridge.openFile(`.cartex/${iface.contract}`))}>
+                  <button
+                    type="button"
+                    className="cx-link"
+                    onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, `.cartex/${iface.contract}`)))}
+                  >
                     打开契约
                   </button>
                 ) : null}
@@ -173,12 +208,40 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
           <ul className="cx-list">
             {node.public.map((p) => (
               <li key={p}>
-                <button type="button" className="cx-link" onClick={() => run(() => bridge.openFile(p))}>
+                <button type="button" className="cx-link" onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, p)))}>
                   {p}
                 </button>
               </li>
             ))}
           </ul>
+        </div>
+      ) : null}
+
+      {node.kind === "module" && node.docs.length > 0 ? (
+        <div className="cx-section">
+          <h4>关联文档</h4>
+          <ul className="cx-list">
+            {node.docs.map((d, i) => (
+              <li key={i}>
+                <button type="button" className="cx-link" onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, d.path)))}>
+                  {d.path}{d.anchor ? `#${d.anchor}` : ""}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {node.kind === "spike" && node.evidence ? (
+        <div className="cx-section">
+          <h4>探索证据</h4>
+          <button
+            type="button"
+            className="cx-link"
+            onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, node.evidence!)))}
+          >
+            {node.evidence}
+          </button>
         </div>
       ) : null}
     </div>

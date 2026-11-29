@@ -119,6 +119,8 @@ export interface VerifyRunResult {
 /** 画布轮询获取的完整状态快照（ADR-0009）。 */
 export interface CanvasState {
   version: number;
+  /** 仓库绝对路径，供画布构造合法 `file:///...` URI 打开源码与契约文件。 */
+  repoRoot?: string;
   system: System;
   nodes: CartexNode[];
   edges: CartexEdge[];

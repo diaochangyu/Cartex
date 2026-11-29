@@ -118,7 +118,11 @@ export class McpAppHostBridge implements HostBridge {
   }
 
   async openFile(filePath: string): Promise<void> {
-    const uri = filePath.startsWith("file://") ? filePath : `file://${filePath}`;
+    const uri = filePath.startsWith("file://")
+      ? filePath
+      : filePath.startsWith("/")
+        ? `file://${filePath}`
+        : `file:///${filePath.replace(/^\/+/, "")}`;
     await this.app.request(
       { method: "com.google.antigravity/toggle-aux-pane", params: { tabType: "fileView", uri } },
       AuxPaneResponseSchema,

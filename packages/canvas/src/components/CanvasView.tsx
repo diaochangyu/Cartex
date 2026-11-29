@@ -7,6 +7,7 @@ import {
   MiniMap,
   Position,
   ReactFlow,
+  useNodesState,
   useReactFlow,
   type Edge,
   type Node,
@@ -26,10 +27,11 @@ function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
   const { model, onToggleCollapse } = data;
   const n = model.node;
   const maturity = n.kind === "module" ? n.maturity : n.kind;
+  const expandedGroup = model.isParent && !model.isCollapsed;
 
   return (
     <div
-      className={`cx-node cx-kind-${n.kind} cx-mat-${maturity} cx-hl-${model.highlight}`}
+      className={`cx-node cx-kind-${n.kind} cx-mat-${maturity} cx-hl-${model.highlight} ${expandedGroup ? "cx-node-group-expanded" : ""}`}
       style={{ width: model.width, minHeight: model.height }}
     >
       <Handle type="target" position={Position.Left} />
@@ -85,6 +87,21 @@ export interface CanvasViewProps {
   onNodePositionCommit: (id: NodeId, pos: { x: number; y: number }) => void;
 }
 
+function buildFlowNodes(
+  models: readonly ViewNodeModel[],
+  onToggleCollapse: (id: NodeId) => void,
+): CartexFlowNode[] {
+  return models.map((m) => ({
+    id: m.id,
+    type: "cartex",
+    position: { x: m.x, y: m.y },
+    width: m.width,
+    height: m.height,
+    ...(m.parentId ? { parentId: m.parentId, extent: "parent" as const } : {}),
+    data: { model: m, onToggleCollapse },
+  }));
+}
+
 export function CanvasView({
   view,
   focusNodeId,
@@ -93,17 +110,13 @@ export function CanvasView({
   onToggleCollapse,
   onNodePositionCommit,
 }: CanvasViewProps) {
-  const rfNodes = useMemo<CartexFlowNode[]>(
-    () =>
-      view.nodes.map((m) => ({
-        id: m.id,
-        type: "cartex",
-        position: { x: m.x, y: m.y },
-        ...(m.parentId ? { parentId: m.parentId, extent: "parent" as const } : {}),
-        data: { model: m, onToggleCollapse },
-      })),
-    [view.nodes, onToggleCollapse],
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<CartexFlowNode>(
+    buildFlowNodes(view.nodes, onToggleCollapse),
   );
+
+  useEffect(() => {
+    setRfNodes(buildFlowNodes(view.nodes, onToggleCollapse));
+  }, [view.nodes, onToggleCollapse, setRfNodes]);
 
   const rfEdges = useMemo<Edge[]>(
     () =>
@@ -140,10 +153,13 @@ export function CanvasView({
         nodes={rfNodes}
         edges={rfEdges}
         nodeTypes={NODE_TYPES}
+        onNodesChange={onNodesChange}
         fitView
         onNodeClick={(_ev, node) => onSelectNode(node.id)}
         onPaneClick={() => onSelectNode(null)}
-        onNodeDragStop={(_ev, node) => onNodePositionCommit(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) })}
+        onNodeDragStop={(_ev, node) =>
+          onNodePositionCommit(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) })
+        }
       >
         <Background gap={18} size={1} />
         <Controls />

@@ -51,6 +51,10 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
   padding: 8px 10px; border-radius: 8px; background: var(--cx-surface);
   border: 1.5px solid var(--cx-border); color: var(--cx-text); font-size: 12px;
 }
+.cx-node-group-expanded {
+  background: rgba(30, 41, 59, 0.28);
+  border-style: dashed;
+}
 .cx-kind-external { border-style: dashed; }
 .cx-kind-data { border-radius: 14px; }
 .cx-mat-draft { border-color: #94a3b8; }

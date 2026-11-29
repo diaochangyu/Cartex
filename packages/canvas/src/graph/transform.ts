@@ -1,4 +1,4 @@
-// 纯函数图模型转换：将 CanvasState 映射为 React Flow 节点/边，支持 4 种视图模式与维度筛选。
+// 纯函数图模型转换：将 CanvasState 映射为 React Flow 节点/边，支持 4 种视图模式、维度筛选、折叠汇总与父→子拓扑排序。
 import type { CanvasMode, CanvasState, CartexEdge, CartexNode, Diff, NodeId } from "@cartex/core";
 import type { AggregatedEdge, LayoutResult } from "../layout/elk.ts";
 
@@ -115,6 +115,26 @@ function matchesAxis(node: CartexNode, axisFilter: string): boolean {
   return v ? node.axes[k ?? ""] === v : (k ?? "") in node.axes;
 }
 
+/** 父节点在前、子节点在后的拓扑排序，满足 React Flow 对 `parentId` 顺序的要求（BUG-2）。 */
+function sortParentBeforeChild(nodes: ViewNodeModel[]): ViewNodeModel[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const depthCache = new Map<NodeId, number>();
+  const depthOf = (id: NodeId, trail = new Set<NodeId>()): number => {
+    const cached = depthCache.get(id);
+    if (cached !== undefined) return cached;
+    const n = byId.get(id);
+    if (!n?.parentId || !byId.has(n.parentId) || trail.has(id)) {
+      depthCache.set(id, 0);
+      return 0;
+    }
+    trail.add(id);
+    const d = 1 + depthOf(n.parentId, trail);
+    depthCache.set(id, d);
+    return d;
+  };
+  return [...nodes].sort((a, b) => depthOf(a.id) - depthOf(b.id) || a.id.localeCompare(b.id));
+}
+
 export function transformCanvasView(
   state: CanvasState,
   layoutResult: LayoutResult,
@@ -126,41 +146,61 @@ export function transformCanvasView(
   },
 ): TransformedView {
   const { mode, selectedNodeId, axisFilter, collapsedIds } = options;
+  const repOf = (id: NodeId): NodeId => layoutResult.representativeOf[id] ?? id;
 
-  const misalignedEdges = new Set(state.alignment.misaligned.map((m) => m.edge));
-  const misalignedByConsumer = new Map<NodeId, number>();
-  for (const m of state.alignment.misaligned) {
-    misalignedByConsumer.set(m.consumer, (misalignedByConsumer.get(m.consumer) ?? 0) + 1);
+  // 契约文件路径 → 所属节点 ID（用于 proposals 视图高亮 write_contract）
+  const contractOwner = new Map<string, NodeId>();
+  for (const n of state.nodes) {
+    if (n.kind === "spike") continue;
+    for (const iface of n.interfaces) {
+      if (iface.contract) contractOwner.set(iface.contract, n.id);
+    }
   }
 
-  const openNotesByNode = new Map<NodeId, number>();
+  const misalignedEdges = new Set(state.alignment.misaligned.map((m) => m.edge));
+  const misalignedByRep = new Map<NodeId, number>();
+  for (const m of state.alignment.misaligned) {
+    const r = repOf(m.consumer);
+    misalignedByRep.set(r, (misalignedByRep.get(r) ?? 0) + 1);
+  }
+
+  const openNotesByRep = new Map<NodeId, number>();
   for (const note of state.notes) {
     if (note.status !== "open" && note.status !== "addressed") continue;
     if (note.target.node) {
-      openNotesByNode.set(note.target.node, (openNotesByNode.get(note.target.node) ?? 0) + 1);
+      const r = repOf(note.target.node);
+      openNotesByRep.set(r, (openNotesByRep.get(r) ?? 0) + 1);
     }
   }
 
   const activeProposals = state.proposals.filter((p) => p.status === "pending" || p.status === "applied");
   const proposalNodes = new Set<NodeId>();
   const proposalEdges = new Set<string>();
-  const proposalCountByNode = new Map<NodeId, number>();
+  const proposalCountByRep = new Map<NodeId, number>();
   for (const p of activeProposals) {
-    const touchedHere = new Set<NodeId>();
+    const touchedReps = new Set<NodeId>();
     for (const op of p.ops) {
-      if (op.op === "create_node") touchedHere.add(op.node.id);
-      else if (op.op === "update_node" || op.op === "delete_node") touchedHere.add(op.id);
+      if (op.op === "create_node") touchedReps.add(repOf(op.node.id));
+      else if (op.op === "update_node" || op.op === "delete_node") touchedReps.add(repOf(op.id));
       else if (op.op === "create_edge") {
         proposalEdges.add(op.edge.id);
-        touchedHere.add(op.edge.from);
-        touchedHere.add(op.edge.to);
+        touchedReps.add(repOf(op.edge.from));
+        touchedReps.add(repOf(op.edge.to));
       } else if (op.op === "update_edge" || op.op === "delete_edge") {
         proposalEdges.add(op.id);
+        const parts = op.id.split("--");
+        if (parts.length === 3) {
+          touchedReps.add(repOf(parts[0]!));
+          touchedReps.add(repOf(parts[2]!));
+        }
+      } else if (op.op === "write_contract") {
+        const owner = contractOwner.get(op.path);
+        if (owner) touchedReps.add(repOf(owner));
       }
     }
-    for (const nid of touchedHere) {
-      proposalNodes.add(nid);
-      proposalCountByNode.set(nid, (proposalCountByNode.get(nid) ?? 0) + 1);
+    for (const r of touchedReps) {
+      proposalNodes.add(r);
+      proposalCountByRep.set(r, (proposalCountByRep.get(r) ?? 0) + 1);
     }
   }
 
@@ -168,9 +208,13 @@ export function transformCanvasView(
     mode === "impact" && selectedNodeId
       ? { target: selectedNodeId, ...computeClientImpact(state.nodes, state.edges, selectedNodeId) }
       : undefined;
-  const blockedSet = new Set(state.reconcile?.blockedFromVerified ?? []);
+  const impactDirectStaleReps = new Set((impactSummary?.directStale ?? []).map(repOf));
+  const impactDirectMisalignedReps = new Set((impactSummary?.directMisaligned ?? []).map(repOf));
+  const impactMayBeAffectedReps = new Set((impactSummary?.mayBeAffected ?? []).map(repOf));
+  const blockedReps = new Set((state.reconcile?.blockedFromVerified ?? []).map(repOf));
 
-  const nodes: ViewNodeModel[] = [];
+  const rawNodes: ViewNodeModel[] = [];
+  const dimmedNodes = new Set<NodeId>();
   for (const n of state.nodes) {
     if (layoutResult.hiddenNodeIds.has(n.id)) continue;
     const box = layoutResult.positions[n.id];
@@ -179,21 +223,22 @@ export function transformCanvasView(
     let highlight: NodeHighlight = "none";
     if (!matchesAxis(n, axisFilter)) {
       highlight = "dimmed";
+      dimmedNodes.add(n.id);
     } else if (mode === "impact" && impactSummary) {
-      if (n.id === selectedNodeId) highlight = "selected";
-      else if (impactSummary.directStale.includes(n.id)) highlight = "direct-stale";
-      else if (impactSummary.directMisaligned.includes(n.id)) highlight = "direct-misaligned";
-      else if (impactSummary.mayBeAffected.includes(n.id)) highlight = "may-be-affected";
+      if (n.id === repOf(selectedNodeId!)) highlight = "selected";
+      else if (impactDirectStaleReps.has(n.id)) highlight = "direct-stale";
+      else if (impactDirectMisalignedReps.has(n.id)) highlight = "direct-misaligned";
+      else if (impactMayBeAffectedReps.has(n.id)) highlight = "may-be-affected";
       else highlight = "dimmed";
     } else if (mode === "proposals") {
       highlight = proposalNodes.has(n.id) ? "proposal" : activeProposals.length ? "dimmed" : "none";
     } else if (mode === "diff") {
-      highlight = blockedSet.has(n.id) ? "diff-blocked" : n.id === selectedNodeId ? "selected" : "none";
+      highlight = blockedReps.has(n.id) ? "diff-blocked" : n.id === selectedNodeId ? "selected" : "none";
     } else if (n.id === selectedNodeId) {
       highlight = "selected";
     }
 
-    nodes.push({
+    rawNodes.push({
       id: n.id,
       node: n,
       x: box.x,
@@ -204,11 +249,13 @@ export function transformCanvasView(
       isParent: layoutResult.parentIds.has(n.id),
       isCollapsed: collapsedIds.has(n.id),
       highlight,
-      misalignedCount: misalignedByConsumer.get(n.id) ?? 0,
-      openNoteCount: openNotesByNode.get(n.id) ?? 0,
-      pendingProposalCount: proposalCountByNode.get(n.id) ?? 0,
+      misalignedCount: misalignedByRep.get(n.id) ?? 0,
+      openNoteCount: openNotesByRep.get(n.id) ?? 0,
+      pendingProposalCount: proposalCountByRep.get(n.id) ?? 0,
     });
   }
+
+  const nodes = sortParentBeforeChild(rawNodes);
 
   const unrealizedEdges = new Set(
     (state.reconcile?.diffs ?? []).filter((d) => d.kind === "unrealized-dependency" && d.edge).map((d) => d.edge!),
@@ -225,18 +272,18 @@ export function transformCanvasView(
     const isUnobservable = agg.edges.some((e) => unobservableEdges.has(e.id));
 
     let highlighted = false;
-    let dimmed = false;
+    let dimmed = axisFilter !== "" && dimmedNodes.has(agg.from) && dimmedNodes.has(agg.to);
     if (mode === "impact" && impactSummary) {
       const relevant = new Set([
-        impactSummary.target,
-        ...impactSummary.directStale,
-        ...impactSummary.directMisaligned,
-        ...impactSummary.mayBeAffected,
+        repOf(impactSummary.target),
+        ...impactDirectStaleReps,
+        ...impactDirectMisalignedReps,
+        ...impactMayBeAffectedReps,
       ]);
       highlighted = relevant.has(agg.from) && relevant.has(agg.to);
       dimmed = !highlighted;
     } else if (mode === "proposals") {
-      highlighted = touchedByProposal;
+      highlighted = touchedByProposal || (proposalNodes.has(agg.from) && proposalNodes.has(agg.to));
       dimmed = activeProposals.length > 0 && !highlighted;
     } else if (selectedNodeId) {
       highlighted = agg.from === selectedNodeId || agg.to === selectedNodeId;
@@ -268,19 +315,21 @@ export function transformCanvasView(
     };
   });
 
-  // 对账模式叠加现实图多出的虚拟差异边（未声明依赖 / 穿透 / 规则违规）
+  // 对账模式叠加现实图多出的虚拟差异边（汇总到可见祖先）
   if (mode === "diff" && state.reconcile) {
     const visibleNodeIds = new Set(nodes.map((n) => n.id));
     const addVirtual = (d: Diff, idx: number, kind: ViewEdgeModel["kind"], tag: string) => {
       if (!d.consumer || !d.provider) return;
-      if (!visibleNodeIds.has(d.consumer) || !visibleNodeIds.has(d.provider)) return;
+      const from = repOf(d.consumer);
+      const to = repOf(d.provider);
+      if (from === to || !visibleNodeIds.has(from) || !visibleNodeIds.has(to)) return;
       edges.push({
-        id: `diff-${kind}-${d.consumer}-${d.provider}-${idx}`,
-        from: d.consumer,
-        to: d.provider,
+        id: `diff-${kind}-${from}-${to}-${idx}`,
+        from,
+        to,
         label: tag,
         kind,
-        aggregated: false,
+        aggregated: from !== d.consumer || to !== d.provider,
         misaligned: false,
         highlighted: true,
         dashed: true,
@@ -288,9 +337,15 @@ export function transformCanvasView(
       });
     };
     state.reconcile.diffs.forEach((d, idx) => {
-      if (d.kind === "undeclared-dependency") addVirtual(d, idx, "diff-undeclared", "未声明依赖");
-      else if (d.kind === "penetration") addVirtual(d, idx, "diff-penetration", "穿透");
-      else if (d.kind === "rule-violation") addVirtual(d, idx, "diff-violation", `违规:${d.ruleId ?? ""}`);
+      if (d.kind === "undeclared-dependency") {
+        addVirtual(d, idx, d.severity === "violation" ? "diff-violation" : "diff-undeclared", "未声明依赖");
+      } else if (d.kind === "penetration") {
+        addVirtual(d, idx, "diff-penetration", "穿透");
+      } else if (d.kind === "rule-violation") {
+        addVirtual(d, idx, "diff-violation", `违规:${d.ruleId ?? ""}`);
+      } else if (d.kind === "deprecated-provider") {
+        addVirtual(d, idx, "diff-violation", "依赖已废弃提供方");
+      }
     });
   }
 
