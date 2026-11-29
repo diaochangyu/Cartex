@@ -35,17 +35,17 @@ afterEach(() => {
 });
 
 describe("ui:// resource & esbuild stdio smoke test", () => {
-  it("[AC:mcp-5] resolves ui:// resource with fallback, ignores target repo canvas.html, and honors CARTEX_CANVAS_HTML", () => {
+  it("[AC:mcp-5] resolves ui:// resource from bundled canvas or fallback, ignores target repo canvas.html, and honors CARTEX_CANVAS_HTML", () => {
     fixture = createFixtureRepo();
     // 即使被分析目标仓库伪造了 packages/canvas/dist/canvas.html，也绝不加载（ADR-0018）
     mkdirSync(join(fixture.repoRoot, "packages", "canvas", "dist"), { recursive: true });
     writeFileSync(join(fixture.repoRoot, "packages", "canvas", "dist", "canvas.html"), "<html><body>EVIL</body></html>");
 
     const runtime = new CartexRuntime(fixture.cartexDir, fixture.repoRoot);
-    const fb = loadCanvasHtml(runtime);
-    expect(fb.source).toBe("fallback");
-    expect(fb.html).not.toContain("EVIL");
-    expect(fb.html).toContain("Cartex Canvas");
+    const resolved = loadCanvasHtml(runtime);
+    expect(["bundled:canvas", "fallback"]).toContain(resolved.source);
+    expect(resolved.html).not.toContain("EVIL");
+    expect(resolved.html).toContain("Cartex Canvas");
 
     const customHtml = join(fixture.repoRoot, "custom.html");
     writeFileSync(customHtml, "<html><body>custom-canvas</body></html>");

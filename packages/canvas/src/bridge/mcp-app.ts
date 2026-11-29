@@ -1,0 +1,137 @@
+// Antigravity MCP App 宿主桥接实现（使用 @modelcontextprotocol/ext-apps 瘦身入口）。
+import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
+import { z } from "zod";
+import type { CanvasMode, CanvasState, LayoutData, NodeId } from "@cartex/core";
+import type {
+  AppConfirmCriterionInput,
+  AppConfirmCriterionOutput,
+  AppGetStateOutput,
+  AppMarkReviewedInput,
+  AppMarkReviewedOutput,
+  AppReviewProposalInput,
+  AppReviewProposalOutput,
+  AppSaveLayoutOutput,
+  AppSetMaturityInput,
+  AppSetMaturityOutput,
+  AppUpdateNoteInput,
+  AppUpdateNoteOutput,
+  HostBridge,
+} from "./types.ts";
+
+const AuxPaneResponseSchema = z.object({ isError: z.boolean().optional() }).passthrough();
+
+export class McpAppHostBridge implements HostBridge {
+  readonly mode = "mcp-app" as const;
+  private readonly app: App;
+  private readonly focusListeners = new Set<(focus: NodeId | null, mode?: CanvasMode) => void>();
+  private readonly stateListeners = new Set<(state: CanvasState) => void>();
+  private connected = false;
+
+  constructor() {
+    this.app = new App({ name: "Cartex Canvas", version: "0.0.1" }, {});
+    this.app.ontoolinput = ({ arguments: args }) => {
+      const a = args as { focus?: NodeId; mode?: CanvasMode } | undefined;
+      if (a && ("focus" in a || "mode" in a)) {
+        for (const cb of this.focusListeners) cb(a.focus ?? null, a.mode);
+      }
+    };
+    this.app.ontoolresult = (result) => {
+      const sc = result.structuredContent as { state?: CanvasState; focus?: NodeId | null; mode?: CanvasMode } | undefined;
+      if (sc?.state) {
+        for (const cb of this.stateListeners) cb(sc.state);
+      }
+      if (sc && ("focus" in sc || "mode" in sc)) {
+        for (const cb of this.focusListeners) cb(sc.focus ?? null, sc.mode);
+      }
+    };
+    this.app.onhostcontextchanged = (ctx) => {
+      if (ctx.theme) applyDocumentTheme(ctx.theme);
+      if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+    };
+  }
+
+  async connect(): Promise<void> {
+    if (this.connected) return;
+    await this.app.connect();
+    this.connected = true;
+    const ctx = this.app.getHostContext();
+    if (ctx?.theme) applyDocumentTheme(ctx.theme);
+    if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  }
+
+  private async callTool<T>(name: string, args: Record<string, unknown>): Promise<T> {
+    const res = await this.app.callServerTool({ name, arguments: args });
+    if (res.isError) {
+      const text = (res.content as { text?: string }[] | undefined)?.[0]?.text ?? `${name} 调用失败`;
+      throw new Error(text);
+    }
+    return res.structuredContent as T;
+  }
+
+  getState(sinceVersion?: number): Promise<AppGetStateOutput> {
+    return this.callTool<AppGetStateOutput>(
+      "cartex_app_get_state",
+      sinceVersion !== undefined ? { sinceVersion } : {},
+    );
+  }
+
+  reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput> {
+    return this.callTool<AppReviewProposalOutput>("cartex_app_review_proposal", input as unknown as Record<string, unknown>);
+  }
+
+  setMaturity(input: AppSetMaturityInput): Promise<AppSetMaturityOutput> {
+    return this.callTool<AppSetMaturityOutput>("cartex_app_set_maturity", input as unknown as Record<string, unknown>);
+  }
+
+  confirmCriterion(input: AppConfirmCriterionInput): Promise<AppConfirmCriterionOutput> {
+    return this.callTool<AppConfirmCriterionOutput>("cartex_app_confirm_criterion", input as unknown as Record<string, unknown>);
+  }
+
+  updateNote(input: AppUpdateNoteInput): Promise<AppUpdateNoteOutput> {
+    return this.callTool<AppUpdateNoteOutput>("cartex_app_update_note", input as unknown as Record<string, unknown>);
+  }
+
+  saveLayout(layout: LayoutData): Promise<AppSaveLayoutOutput> {
+    return this.callTool<AppSaveLayoutOutput>("cartex_app_save_layout", { layout });
+  }
+
+  markReviewed(input: AppMarkReviewedInput): Promise<AppMarkReviewedOutput> {
+    return this.callTool<AppMarkReviewedOutput>("cartex_app_mark_reviewed", input as unknown as Record<string, unknown>);
+  }
+
+  async updateModelContext(text: string, resourceUri?: string): Promise<void> {
+    const content: ({ type: "text"; text: string } | { type: "resource_link"; uri: string; name: string })[] = [
+      { type: "text", text },
+    ];
+    if (resourceUri) {
+      content.push({ type: "resource_link", uri: resourceUri, name: resourceUri.split("/").pop() ?? "cartex" });
+    }
+    await this.app.updateModelContext({ content });
+  }
+
+  async sendMessage(text: string, target: "current" | "new" = "current"): Promise<void> {
+    await this.app.sendMessage({
+      role: "user",
+      content: [{ type: "text", text }],
+      ...(target === "new" ? { _meta: { "com.google.antigravity/message": { target: "new" } } } : {}),
+    });
+  }
+
+  async openFile(filePath: string): Promise<void> {
+    const uri = filePath.startsWith("file://") ? filePath : `file://${filePath}`;
+    await this.app.request(
+      { method: "com.google.antigravity/toggle-aux-pane", params: { tabType: "fileView", uri } },
+      AuxPaneResponseSchema,
+    );
+  }
+
+  onFocus(cb: (focus: NodeId | null, mode?: CanvasMode) => void): () => void {
+    this.focusListeners.add(cb);
+    return () => this.focusListeners.delete(cb);
+  }
+
+  onStatePush(cb: (state: CanvasState) => void): () => void {
+    this.stateListeners.add(cb);
+    return () => this.stateListeners.delete(cb);
+  }
+}

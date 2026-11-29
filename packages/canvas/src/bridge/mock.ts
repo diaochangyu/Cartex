@@ -1,0 +1,185 @@
+// 内存 MockHostBridge：用于单元测试与独立浏览器预览（不依赖宿主环境）。
+import type { CanvasMode, CanvasState, LayoutData, Maturity, NodeId, Note } from "@cartex/core";
+import type {
+  AppConfirmCriterionInput,
+  AppConfirmCriterionOutput,
+  AppGetStateOutput,
+  AppMarkReviewedInput,
+  AppMarkReviewedOutput,
+  AppReviewProposalInput,
+  AppReviewProposalOutput,
+  AppSaveLayoutOutput,
+  AppSetMaturityInput,
+  AppSetMaturityOutput,
+  AppUpdateNoteInput,
+  AppUpdateNoteOutput,
+  HostBridge,
+} from "./types.ts";
+
+export interface RecordedHostAction {
+  kind: "updateModelContext" | "sendMessage" | "openFile";
+  payload: Record<string, unknown>;
+}
+
+export class MockHostBridge implements HostBridge {
+  readonly mode = "mock" as const;
+  private state: CanvasState;
+  readonly actions: RecordedHostAction[] = [];
+  readonly toolCalls: { name: string; input: unknown }[] = [];
+  private readonly focusListeners = new Set<(focus: NodeId | null, mode?: CanvasMode) => void>();
+  private readonly stateListeners = new Set<(state: CanvasState) => void>();
+
+  constructor(initialState: CanvasState) {
+    this.state = structuredClone(initialState);
+  }
+
+  get currentState(): CanvasState {
+    return this.state;
+  }
+
+  pushExternalState(next: CanvasState): void {
+    this.state = structuredClone(next);
+    for (const cb of this.stateListeners) cb(this.state);
+  }
+
+  emitFocus(focus: NodeId | null, mode?: CanvasMode): void {
+    for (const cb of this.focusListeners) cb(focus, mode);
+  }
+
+  async connect(): Promise<void> {
+    // 内存桥接无需握手
+  }
+
+  async getState(sinceVersion?: number): Promise<AppGetStateOutput> {
+    this.toolCalls.push({ name: "cartex_app_get_state", input: { sinceVersion } });
+    if (sinceVersion !== undefined && sinceVersion === this.state.version) {
+      return { changed: false, version: this.state.version };
+    }
+    return { changed: true, version: this.state.version, state: structuredClone(this.state) };
+  }
+
+  async reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput> {
+    this.toolCalls.push({ name: "cartex_app_review_proposal", input });
+    const prop = this.state.proposals.find((p) => p.id === input.proposalId);
+    if (!prop) throw new Error(`提议 ${input.proposalId} 不存在`);
+    const nextStatus =
+      input.decision === "approve"
+        ? "approved"
+        : input.decision === "approve_partial"
+          ? "partial"
+          : input.decision === "reject"
+            ? "rejected"
+            : "reverted";
+    prop.status = nextStatus;
+    prop.review = {
+      decision: input.decision,
+      decidedAt: new Date().toISOString(),
+      ...(input.comment !== undefined ? { comment: input.comment } : {}),
+      ...(input.opIndices !== undefined ? { approvedOpIndices: input.opIndices } : {}),
+    };
+    this.state.version += 1;
+    return { proposal: structuredClone(prop), stalePropagated: [], message: `已处理提议 ${prop.id}` };
+  }
+
+  async setMaturity(input: AppSetMaturityInput): Promise<AppSetMaturityOutput> {
+    this.toolCalls.push({ name: "cartex_app_set_maturity", input });
+    const node = this.state.nodes.find((n) => n.id === input.nodeId);
+    if (!node || node.kind !== "module") throw new Error(`模块 ${input.nodeId} 不存在`);
+    const previousMaturity: Maturity = node.maturity;
+    const nextMaturity: Maturity =
+      input.action === "lock" || input.action === "confirm_no_impact"
+        ? "locked"
+        : input.action === "unlock"
+          ? "draft"
+          : "deprecated";
+    node.maturity = nextMaturity;
+    this.state.version += 1;
+    return {
+      nodeId: input.nodeId,
+      previousMaturity,
+      nextMaturity,
+      alignedEdges: [],
+      stalePropagated: [],
+      warnings: [],
+    };
+  }
+
+  async confirmCriterion(input: AppConfirmCriterionInput): Promise<AppConfirmCriterionOutput> {
+    this.toolCalls.push({ name: "cartex_app_confirm_criterion", input });
+    const node = this.state.nodes.find((n) => n.id === input.nodeId);
+    if (!node || node.kind !== "module") throw new Error(`模块 ${input.nodeId} 不存在`);
+    const c = node.criteria.find((x) => x.id === input.criterionId);
+    if (!c) throw new Error(`条款 ${input.criterionId} 不存在`);
+    c.confirmed = input.confirmed;
+    this.state.version += 1;
+    return { ...input };
+  }
+
+  async updateNote(input: AppUpdateNoteInput): Promise<AppUpdateNoteOutput> {
+    this.toolCalls.push({ name: "cartex_app_update_note", input });
+    if (input.action === "create") {
+      const note: Note = {
+        id: input.id ?? `note-${this.state.notes.length + 1}`,
+        target: input.target ?? { node: this.state.nodes[0]?.id ?? "unknown" },
+        status: "open",
+        author: "human",
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        created: new Date().toISOString(),
+        body: input.body ?? "",
+      };
+      this.state.notes.push(note);
+      this.state.version += 1;
+      return { note: structuredClone(note) };
+    }
+    const existing = this.state.notes.find((n) => n.id === input.id);
+    if (!existing) throw new Error(`批注 ${input.id ?? ""} 不存在`);
+    if (input.action === "close") existing.status = "closed";
+    else if (input.action === "wontfix") existing.status = "wontfix";
+    else if (input.action === "reopen") existing.status = "open";
+    if (input.body) existing.body = `${existing.body.trimEnd()}\n\n---\n**human**:\n${input.body}\n`;
+    this.state.version += 1;
+    return { note: structuredClone(existing) };
+  }
+
+  async saveLayout(layout: LayoutData): Promise<AppSaveLayoutOutput> {
+    this.toolCalls.push({ name: "cartex_app_save_layout", input: layout });
+    this.state.layout = structuredClone(layout);
+    this.state.version += 1;
+    return { version: this.state.version, layout: structuredClone(layout) };
+  }
+
+  async markReviewed(input: AppMarkReviewedInput): Promise<AppMarkReviewedOutput> {
+    this.toolCalls.push({ name: "cartex_app_mark_reviewed", input });
+    if (input.entityKind === "node") {
+      const n = this.state.nodes.find((x) => x.id === input.id);
+      if (n) n.reviewed = input.reviewed;
+    } else {
+      const e = this.state.edges.find((x) => x.id === input.id);
+      if (e) e.reviewed = input.reviewed;
+    }
+    this.state.version += 1;
+    return { ...input };
+  }
+
+  async updateModelContext(text: string, resourceUri?: string): Promise<void> {
+    this.actions.push({ kind: "updateModelContext", payload: { text, ...(resourceUri ? { resourceUri } : {}) } });
+  }
+
+  async sendMessage(text: string, target: "current" | "new" = "current"): Promise<void> {
+    this.actions.push({ kind: "sendMessage", payload: { text, target } });
+  }
+
+  async openFile(filePath: string): Promise<void> {
+    this.actions.push({ kind: "openFile", payload: { filePath } });
+  }
+
+  onFocus(cb: (focus: NodeId | null, mode?: CanvasMode) => void): () => void {
+    this.focusListeners.add(cb);
+    return () => this.focusListeners.delete(cb);
+  }
+
+  onStatePush(cb: (state: CanvasState) => void): () => void {
+    this.stateListeners.add(cb);
+    return () => this.stateListeners.delete(cb);
+  }
+}

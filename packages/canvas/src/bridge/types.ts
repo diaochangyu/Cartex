@@ -1,0 +1,35 @@
+// HostBridge 抽象：同时支持 Antigravity MCP App（侧边栏/全页）与本地预览/离线测试。
+import type { CanvasMode, CanvasState, LayoutData, McpAppToolProtocol, NodeId } from "@cartex/core";
+import type { APP_TOOL_NAMES } from "@cartex/mcp";
+
+export type AppToolName = (typeof APP_TOOL_NAMES)[number];
+
+export type AppGetStateOutput = McpAppToolProtocol["cartex_app_get_state"]["output"];
+export type AppReviewProposalInput = McpAppToolProtocol["cartex_app_review_proposal"]["input"];
+export type AppReviewProposalOutput = McpAppToolProtocol["cartex_app_review_proposal"]["output"];
+export type AppSetMaturityInput = McpAppToolProtocol["cartex_app_set_maturity"]["input"];
+export type AppSetMaturityOutput = McpAppToolProtocol["cartex_app_set_maturity"]["output"];
+export type AppConfirmCriterionInput = McpAppToolProtocol["cartex_app_confirm_criterion"]["input"];
+export type AppConfirmCriterionOutput = McpAppToolProtocol["cartex_app_confirm_criterion"]["output"];
+export type AppUpdateNoteInput = McpAppToolProtocol["cartex_app_update_note"]["input"];
+export type AppUpdateNoteOutput = McpAppToolProtocol["cartex_app_update_note"]["output"];
+export type AppSaveLayoutOutput = McpAppToolProtocol["cartex_app_save_layout"]["output"];
+export type AppMarkReviewedInput = McpAppToolProtocol["cartex_app_mark_reviewed"]["input"];
+export type AppMarkReviewedOutput = McpAppToolProtocol["cartex_app_mark_reviewed"]["output"];
+
+export interface HostBridge {
+  readonly mode: "mcp-app" | "mock";
+  connect(): Promise<void>;
+  getState(sinceVersion?: number): Promise<AppGetStateOutput>;
+  reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput>;
+  setMaturity(input: AppSetMaturityInput): Promise<AppSetMaturityOutput>;
+  confirmCriterion(input: AppConfirmCriterionInput): Promise<AppConfirmCriterionOutput>;
+  updateNote(input: AppUpdateNoteInput): Promise<AppUpdateNoteOutput>;
+  saveLayout(layout: LayoutData): Promise<AppSaveLayoutOutput>;
+  markReviewed(input: AppMarkReviewedInput): Promise<AppMarkReviewedOutput>;
+  updateModelContext(text: string, resourceUri?: string): Promise<void>;
+  sendMessage(text: string, target?: "current" | "new"): Promise<void>;
+  openFile(filePath: string): Promise<void>;
+  onFocus(cb: (focus: NodeId | null, mode?: CanvasMode) => void): () => void;
+  onStatePush(cb: (state: CanvasState) => void): () => void;
+}

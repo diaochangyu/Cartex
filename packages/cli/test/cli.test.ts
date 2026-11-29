@@ -101,8 +101,8 @@ describe("cartex impact", () => {
     expect(result.direct.map((s: { node: string }) => s.node).sort()).toEqual(["canvas", "cli", "eval", "infer", "mcp", "probes"]);
     const text = (await cli(["impact", "core"])).out;
     expect(text).toContain("已锁定者将变为 stale，draft 将被标为未对齐");
-    for (const id of ["probes", "infer", "eval"]) expect(text).toMatch(new RegExp(`^- ${id}（将变为 stale`, "m"));
-    for (const id of ["mcp", "canvas", "cli"]) expect(text).toMatch(new RegExp(`^- ${id}（draft，将被标为未对齐`, "m"));
+    for (const id of ["probes", "infer", "eval", "mcp"]) expect(text).toMatch(new RegExp(`^- ${id}（将变为 stale`, "m"));
+    for (const id of ["canvas", "cli"]) expect(text).toMatch(new RegExp(`^- ${id}（draft，将被标为未对齐`, "m"));
   });
 
   it("accepts node#interface", async () => {

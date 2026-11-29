@@ -67,7 +67,7 @@ describe("slice", () => {
     const s = slice(repo, "canvas");
     expect(s.principles.length).toBeGreaterThan(0);
     expect(s.rules.map((r) => r.id)).toContain("canvas-stays-light");
-    expect(s.node.paths).toEqual(["packages/canvas/src/**"]);
+    expect(s.node.paths).toContain("packages/canvas/src/**");
     const ifaces = (id: string) => s.providers.find((p) => p.node.id === id)?.interfaces.map((i) => i.id);
     expect(ifaces("mcp")).toEqual(["app-tools"]);
     expect(ifaces("core")).toEqual(["schema"]);
