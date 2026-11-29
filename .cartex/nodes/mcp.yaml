@@ -5,9 +5,15 @@ maturity: draft
 origin: human
 reviewed: true
 axes: { layer: interface }
-paths: ["packages/mcp/src/**"]
+paths: ["packages/mcp/src/**", "packages/mcp/test/**", "packages/mcp/vitest.config.ts"]
 public: ["packages/mcp/src/index.ts"]
 interfaces:
-  - { id: model-tools, level: L0, summary: "cartex_overview / slice / impact / propose / note / verify / canvas" }
-  - { id: app-tools, level: L0, summary: "仅画布可调用：审阅提议、锁定解冻废弃、确认条款、关闭批注、保存布局、拉取状态" }
-criteria: []
+  - { id: model-tools, level: L2, contract: contracts/mcp/model-tools.ts, summary: "cartex_overview / slice / impact / propose / note / verify / canvas（AI 可调用，受区域与权限边界约束）" }
+  - { id: app-tools, level: L2, contract: contracts/mcp/app-tools.ts, summary: "仅画布可调用（visibility: [app]）：cartex_app_get_state / review_proposal / set_maturity / confirm_criterion / update_note / save_layout / mark_reviewed" }
+verify_cmd: pnpm --filter @cartex/mcp exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
+criteria:
+  - { id: mcp-1, confirmed: false, text: "7 个 AI 工具（overview / slice / impact / propose / note / verify / canvas）均可正常调用；AI 试图直接锁定、变绿、关闭批注、改 ID 或违反规则时一律被拒绝" }
+  - { id: mcp-2, confirmed: false, text: "仅画布可调用工具全部携带 _meta.ui.visibility=[app]，支持审阅提议（全部/部分批准、驳回、一键撤回）、锁定/解冻/废弃/确认无影响、确认条款、批注生命周期、保存 layout.json 与增量版本号轮询" }
+  - { id: mcp-3, confirmed: false, text: "提议按区域生效与哈希基线校验：仅涉 draft 先生效后审并支持一键撤回；涉及 locked/契约/规则/data/external 存 .runtime/proposals/ 先审后生效，基线文件变更时拒绝批准" }
+  - { id: mcp-4, confirmed: false, text: "探针验真与过期传播落盘：契约变更自动将一跳 locked/verified 使用方置为 stale（draft 不变）；cartex_verify 满足全部条件时置为 verified 并重新对齐，失败时 verified 退回 locked" }
+  - { id: mcp-5, confirmed: false, text: "ui://cartex/canvas.html 正确挂载（支持环境变量、canvas 产物与最小占位回退），且 esbuild 单文件打包产物 dist/server.mjs 通过真实 stdio 子进程冒烟测试" }

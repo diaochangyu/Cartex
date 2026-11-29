@@ -1,0 +1,367 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { APP_TOOL_NAMES, MODEL_TOOL_NAMES, createCartexMcpServer } from "../src/index.ts";
+import { createFixtureRepo, type FixtureRepo } from "./helpers.ts";
+
+let fixture: FixtureRepo | null = null;
+let client: Client | null = null;
+
+async function setup() {
+  fixture = createFixtureRepo();
+  const { server, runtime } = createCartexMcpServer({ cartexDir: fixture.cartexDir, repoRoot: fixture.repoRoot });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  client = new Client({ name: "test-client", version: "0.0.1" });
+  await client.connect(clientTransport);
+  return { client, fixture, runtime };
+}
+
+afterEach(async () => {
+  if (client) {
+    await client.close();
+    client = null;
+  }
+  if (fixture) {
+    fixture.cleanup();
+    fixture = null;
+  }
+});
+
+describe("MCP model tools & permission boundaries", () => {
+  it("[AC:mcp-1] exposes all 7 model tools and returns overview, slice, impact, note, canvas", async () => {
+    const { client } = await setup();
+    const { tools } = await client.listTools();
+    const names = tools.map((t) => t.name);
+    for (const n of MODEL_TOOL_NAMES) expect(names).toContain(n);
+
+    const overview = await client.callTool({ name: "cartex_overview", arguments: {} });
+    expect(overview.isError).toBeFalsy();
+    expect((overview.structuredContent as { nodes: unknown[] }).nodes.length).toBe(5);
+
+    const sliceRes = await client.callTool({ name: "cartex_slice", arguments: { nodeId: "svc" } });
+    expect(sliceRes.isError).toBeFalsy();
+    expect((sliceRes.content as { text: string }[])[0]!.text).toContain("原则");
+
+    const impactRes = await client.callTool({ name: "cartex_impact", arguments: { target: "base#api" } });
+    expect(impactRes.isError).toBeFalsy();
+    const impactData = impactRes.structuredContent as { direct: { node: string }[]; mayBeAffected: { node: string }[] };
+    expect(impactData.direct.map((d) => d.node)).toEqual(["app", "svc"]);
+    expect(impactData.mayBeAffected.map((d) => d.node)).toEqual(["far"]);
+
+    const noteRes = await client.callTool({
+      name: "cartex_note",
+      arguments: { action: "create", id: "n1", target: { node: "app" }, title: "问题", body: "需要拆分" },
+    });
+    expect(noteRes.isError).toBeFalsy();
+
+    const addrRes = await client.callTool({
+      name: "cartex_note",
+      arguments: { action: "address", id: "n1", body: "已处理" },
+    });
+    expect(addrRes.isError).toBeFalsy();
+    expect((addrRes.structuredContent as { note: { status: string } }).note.status).toBe("addressed");
+
+    const canvasRes = await client.callTool({ name: "cartex_canvas", arguments: { focus: "svc", mode: "impact" } });
+    expect(canvasRes.isError).toBeFalsy();
+    expect((canvasRes.structuredContent as { focus: string }).focus).toBe("svc");
+  });
+
+  it("[AC:mcp-1] rejects AI attempts to lock, verify, change ID/origin, violate rules, or close notes", async () => {
+    const { client } = await setup();
+
+    // 试图直接锁定 draft 模块
+    const lockAttempt = await client.callTool({
+      name: "cartex_propose",
+      arguments: { reason: "锁定 app", ops: [{ op: "update_node", id: "app", patch: { maturity: "locked" } }] },
+    });
+    expect(lockAttempt.isError).toBe(true);
+
+    // 试图改 ID
+    const idAttempt = await client.callTool({
+      name: "cartex_propose",
+      arguments: { reason: "改 ID", ops: [{ op: "update_node", id: "app", patch: { id: "app-renamed" } }] },
+    });
+    expect(idAttempt.isError).toBe(true);
+
+    // 试图违反全局规则（foundation 不能依赖 app）
+    const ruleAttempt = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "反向依赖",
+        ops: [{ op: "create_edge", edge: { from: "base", kind: "depends", to: "app", via: "call", uses: [] } }],
+      },
+    });
+    expect(ruleAttempt.isError).toBe(true);
+
+    // 试图关闭批注（schema 仅允许 create / reply / address）
+    await client.callTool({
+      name: "cartex_note",
+      arguments: { action: "create", id: "n2", target: { node: "app" }, body: "hi" },
+    });
+    const closeAttempt = await client.callTool({
+      name: "cartex_note",
+      arguments: { action: "close", id: "n2" },
+    });
+    expect(closeAttempt.isError).toBe(true);
+  });
+});
+
+describe("MCP app-only tools & governance", () => {
+  it("[AC:mcp-2] marks all app tools with visibility:[app] and supports polling, maturity, criteria, notes, layout", async () => {
+    const { client, fixture } = await setup();
+    const { tools } = await client.listTools();
+    for (const name of APP_TOOL_NAMES) {
+      const tool = tools.find((t) => t.name === name);
+      expect(tool).toBeDefined();
+      expect((tool?._meta as { ui?: { visibility?: string[] } } | undefined)?.ui?.visibility).toEqual(["app"]);
+    }
+
+    // 增量轮询：首次获取版本，再次传入同版本返回 changed: false
+    const s1 = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
+    const v1 = (s1.structuredContent as { version: number; changed: boolean }).version;
+    expect((s1.structuredContent as { changed: boolean }).changed).toBe(true);
+
+    const s2 = await client.callTool({ name: "cartex_app_get_state", arguments: { sinceVersion: v1 } });
+    expect((s2.structuredContent as { changed: boolean }).changed).toBe(false);
+
+    // 外部文件变更触发版本号递增
+    writeFileSync(join(fixture.cartexDir, "layout.json"), JSON.stringify({ external: true }));
+    const s3 = await client.callTool({ name: "cartex_app_get_state", arguments: { sinceVersion: v1 } });
+    expect((s3.structuredContent as { changed: boolean; version: number }).changed).toBe(true);
+
+    // 保存 layout.json
+    const layoutRes = await client.callTool({
+      name: "cartex_app_save_layout",
+      arguments: { layout: { nodes: { base: { x: 10, y: 20 } } } },
+    });
+    expect(layoutRes.isError).toBeFalsy();
+
+    // 锁定前未确认验收条款应被拒绝，确认后可锁定，随后可解冻
+    const lockFail = await client.callTool({ name: "cartex_app_set_maturity", arguments: { nodeId: "app", action: "lock" } });
+    expect(lockFail.isError).toBe(true);
+
+    const confirmRes = await client.callTool({
+      name: "cartex_app_confirm_criterion",
+      arguments: { nodeId: "app", criterionId: "app-1", confirmed: true },
+    });
+    expect(confirmRes.isError).toBeFalsy();
+
+    const lockOk = await client.callTool({ name: "cartex_app_set_maturity", arguments: { nodeId: "app", action: "lock" } });
+    expect(lockOk.isError).toBeFalsy();
+    expect((lockOk.structuredContent as { nextMaturity: string }).nextMaturity).toBe("locked");
+
+    const unlockOk = await client.callTool({ name: "cartex_app_set_maturity", arguments: { nodeId: "app", action: "unlock" } });
+    expect(unlockOk.isError).toBeFalsy();
+    expect((unlockOk.structuredContent as { nextMaturity: string }).nextMaturity).toBe("draft");
+
+    // 人侧批注关闭与重开
+    await client.callTool({
+      name: "cartex_app_update_note",
+      arguments: { action: "create", id: "hn1", target: { node: "base" }, body: "人工批注" },
+    });
+    const closed = await client.callTool({ name: "cartex_app_update_note", arguments: { action: "close", id: "hn1" } });
+    expect((closed.structuredContent as { note: { status: string } }).note.status).toBe("closed");
+    const reopened = await client.callTool({ name: "cartex_app_update_note", arguments: { action: "reopen", id: "hn1" } });
+    expect((reopened.structuredContent as { note: { status: string } }).note.status).toBe("open");
+
+    // 标记已阅
+    const markRes = await client.callTool({
+      name: "cartex_app_mark_reviewed",
+      arguments: { entityKind: "node", id: "app", reviewed: false },
+    });
+    expect(markRes.isError).toBeFalsy();
+  });
+});
+
+describe("Proposal zones & baseHash validation", () => {
+  it("[AC:mcp-3] applies draft proposals immediately with one-click revert and detects revert conflicts", async () => {
+    const { client, runtime } = await setup();
+
+    // 新建 draft 模块（带初始 L0 接口）归入 draft 区：先生效后审
+    const propRes = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "新增辅助 draft 模块",
+        ops: [
+          {
+            op: "create_node",
+            node: {
+              id: "helper",
+              kind: "module",
+              name: "Helper",
+              summary: "辅助模块",
+              maturity: "draft",
+              axes: { layer: "app" },
+              interfaces: [{ id: "util", level: "L0", summary: "工具方法" }],
+            },
+          },
+        ],
+      },
+    });
+    expect(propRes.isError).toBeFalsy();
+    const pData = propRes.structuredContent as { proposal: { id: string; zone: string; status: string } };
+    expect(pData.proposal.zone).toBe("draft");
+    expect(pData.proposal.status).toBe("applied");
+
+    // 已经立刻写入意图图，且 origin=ai, reviewed=false
+    const created = runtime.store.read().graph.nodes.get("helper");
+    expect(created).toBeDefined();
+    expect(created?.origin).toBe("ai");
+    expect(created?.reviewed).toBe(false);
+
+    // 提议应用后若文件被二次修改，默认 revert 应报冲突，传 force: true 才覆盖回滚
+    const createdNode = runtime.store.read().graph.nodes.get("helper")!;
+    runtime.store.updateNode("helper", { ...createdNode, summary: "手工二次修改" });
+    const conflictRev = await client.callTool({
+      name: "cartex_app_review_proposal",
+      arguments: { proposalId: pData.proposal.id, decision: "revert" },
+    });
+    expect(conflictRev.isError).toBe(true);
+    expect((conflictRev.content as { text: string }[])[0]!.text).toContain("撤回冲突");
+
+    // force: true 一键撤回：恢复到提议前（删除新建的 helper.yaml）
+    const revRes = await client.callTool({
+      name: "cartex_app_review_proposal",
+      arguments: { proposalId: pData.proposal.id, decision: "revert", force: true },
+    });
+    expect(revRes.isError).toBeFalsy();
+    expect(runtime.store.read().graph.nodes.has("helper")).toBe(false);
+  });
+
+  it("[AC:mcp-3] queues locked/contract/data/rule proposals, supports partial approve, and rejects stale baseHashes", async () => {
+    const { client, runtime } = await setup();
+
+    // 修改 locked 节点 + 新增 draft 节点（混合提议整体进入 locked 区）
+    const propRes = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "更新 base 描述并新增草稿模块",
+        ops: [
+          { op: "update_node", id: "base", patch: { summary: "基础模块 v2" } },
+          {
+            op: "create_node",
+            node: { id: "extra", kind: "module", name: "Extra", summary: "扩展", maturity: "draft", axes: { layer: "app" } },
+          },
+        ],
+      },
+    });
+    expect(propRes.isError).toBeFalsy();
+    const p1 = (propRes.structuredContent as { proposal: { id: string; zone: string; status: string } }).proposal;
+    expect(p1.zone).toBe("locked");
+    expect(p1.status).toBe("pending");
+    // 尚未生效
+    expect(runtime.store.read().graph.nodes.get("base")?.summary).toBe("基础模块");
+    expect(runtime.store.read().graph.nodes.has("extra")).toBe(false);
+
+    // 部分批准：只批准第 2 条操作（新增 extra）
+    const partialRes = await client.callTool({
+      name: "cartex_app_review_proposal",
+      arguments: { proposalId: p1.id, decision: "approve_partial", opIndices: [1] },
+    });
+    expect(partialRes.isError).toBeFalsy();
+    expect(runtime.store.read().graph.nodes.has("extra")).toBe(true);
+    expect(runtime.store.read().graph.nodes.get("extra")?.reviewed).toBe(true);
+    expect(runtime.store.read().graph.nodes.get("base")?.summary).toBe("基础模块");
+
+    // 修改已有 data 节点也进入 locked 区
+    const dataProp = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "修改数据节点说明",
+        ops: [{ op: "update_node", id: "store", patch: { summary: "状态存储 v2" } }],
+      },
+    });
+    const p2 = (dataProp.structuredContent as { proposal: { id: string; zone: string; status: string } }).proposal;
+    expect(p2.zone).toBe("locked");
+    expect(p2.status).toBe("pending");
+
+    // 在批准前外部修改了 store.yaml → 哈希基线过期，批准必须被拒绝
+    const storeNode = runtime.store.read().graph.nodes.get("store")!;
+    runtime.store.updateNode("store", { ...storeNode, summary: "手工已改" });
+    const staleApprove = await client.callTool({
+      name: "cartex_app_review_proposal",
+      arguments: { proposalId: p2.id, decision: "approve" },
+    });
+    expect(staleApprove.isError).toBe(true);
+    expect((staleApprove.content as { text: string }[])[0]!.text).toContain("基线已过期");
+  });
+});
+
+describe("Probe verification & stale propagation", () => {
+  it("[AC:mcp-4] propagates one-hop stale on contract change, verifies to green with realignment, and reverts verified to locked on failure", async () => {
+    const { client, fixture, runtime } = await setup();
+
+    // 1. 先验证 base 和 svc：两者均为 locked 且测试通过 → 自动置为 verified
+    const v1 = await client.callTool({ name: "cartex_verify", arguments: {} });
+    expect(v1.isError).toBeFalsy();
+    expect((runtime.store.read().graph.nodes.get("base") as { maturity: string }).maturity).toBe("verified");
+    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("verified");
+    // draft 节点（app）永不自动变绿
+    expect((runtime.store.read().graph.nodes.get("app") as { maturity: string }).maturity).toBe("draft");
+
+    // 2. 提议并批准修改 base 的契约文件 → 一跳直接使用方 svc 自动置为 stale；二跳 far 保持 verified；draft(app) 保持 draft
+    const contractProp = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "升级 base#api 契约到 v2",
+        ops: [{ op: "write_contract", path: "contracts/base/api.ts", content: "export interface BaseApi { v: 2 }\n" }],
+      },
+    });
+    const propId = (contractProp.structuredContent as { proposal: { id: string } }).proposal.id;
+    const approveRes = await client.callTool({
+      name: "cartex_app_review_proposal",
+      arguments: { proposalId: propId, decision: "approve" },
+    });
+    expect(approveRes.isError).toBeFalsy();
+    expect((approveRes.structuredContent as { stalePropagated: string[] }).stalePropagated).toEqual(["svc"]);
+    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("stale");
+    expect((runtime.store.read().graph.nodes.get("far") as { maturity: string }).maturity).toBe("verified");
+    expect((runtime.store.read().graph.nodes.get("app") as { maturity: string }).maturity).toBe("draft");
+
+    // 3. 对 stale 节点 svc 运行 cartex_verify（测试通过且无阻断差异）→ 恢复为 verified 并重新对齐 svc--depends--base
+    const v2 = await client.callTool({ name: "cartex_verify", arguments: { nodeId: "svc" } });
+    expect(v2.isError).toBeFalsy();
+    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("verified");
+    const v2Data = v2.structuredContent as { outcomes: { node: string; alignedEdges: string[] }[] };
+    expect(v2Data.outcomes[0]!.alignedEdges).toContain("svc--depends--base");
+
+    // 4. 测试失败时，已 verified 的 svc 自动退回 locked（ADR-0003）
+    fixture.setTestOutcome("svc", false);
+    const v3 = await client.callTool({ name: "cartex_verify", arguments: { nodeId: "svc" } });
+    expect(v3.isError).toBeFalsy();
+    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("locked");
+
+    // 5. 废弃 base → 直接使用方（若为 locked/verified）传播为 stale，人可执行 confirm_no_impact 恢复为 locked
+    const depRes = await client.callTool({
+      name: "cartex_app_set_maturity",
+      arguments: { nodeId: "base", action: "deprecate" },
+    });
+    expect(depRes.isError).toBeFalsy();
+    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("stale");
+
+    const confirmNoImpact = await client.callTool({
+      name: "cartex_app_set_maturity",
+      arguments: { nodeId: "svc", action: "confirm_no_impact" },
+    });
+    expect(confirmNoImpact.isError).toBeFalsy();
+    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("locked");
+
+    // 6. 空验收条款（criteria: []）的模块可锁定，但 cartex_verify 拒绝将其自动变绿
+    runtime.store.align(["app--depends--base"], "all");
+    const appNode = runtime.store.read().graph.nodes.get("app")!;
+    if (appNode.kind === "module") {
+      runtime.store.updateNode("app", { ...appNode, criteria: [] });
+    }
+    const lockEmpty = await client.callTool({ name: "cartex_app_set_maturity", arguments: { nodeId: "app", action: "lock" } });
+    expect(lockEmpty.isError).toBeFalsy();
+    const vEmpty = await client.callTool({ name: "cartex_verify", arguments: { nodeId: "app" } });
+    expect(vEmpty.isError).toBeFalsy();
+    expect((runtime.store.read().graph.nodes.get("app") as { maturity: string }).maturity).toBe("locked");
+    expect((vEmpty.structuredContent as { outcomes: { blockedReasons: string[] }[] }).outcomes[0]!.blockedReasons.join(" ")).toContain(
+      "至少需要 1 条已确认条款",
+    );
+  });
+});

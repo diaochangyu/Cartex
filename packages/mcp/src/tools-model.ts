@@ -1,0 +1,433 @@
+// 注册 AI 可调用的 7 个工具（model-tools）。
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  CartexError,
+  LocalIdSchema,
+  NodeIdSchema,
+  NoteTargetSchema,
+  ROLE_LABEL,
+  alignmentReport,
+  impact,
+  isNoteOpen,
+  renderSliceMarkdown,
+  slice,
+  type ImpactEntry,
+  type ImpactResult,
+  type IntentGraph,
+  type Note,
+  type NoteTarget,
+} from "@cartex/core";
+import { submitProposal } from "./proposals.ts";
+import { CANVAS_RESOURCE_URI } from "./resource.ts";
+import { computeMilestoneProgress, type CartexRuntime } from "./state.ts";
+import { ProposalOpSchema } from "./types.ts";
+import { runVerify, syncStalePropagation } from "./verify.ts";
+
+function errResult(e: unknown) {
+  const msg = e instanceof Error ? e.message : String(e);
+  return { isError: true as const, content: [{ type: "text" as const, text: msg }] };
+}
+
+function validateNoteTarget(graph: IntentGraph, target: NoteTarget): void {
+  if (target.edge !== undefined) {
+    if (!graph.edges.has(target.edge)) throw new CartexError("not-found", `依赖 ${target.edge} 不存在`);
+    return;
+  }
+  const node = target.node !== undefined ? graph.nodes.get(target.node) : undefined;
+  if (!node) throw new CartexError("not-found", `节点 ${target.node ?? ""} 不存在`);
+  if (target.interface !== undefined) {
+    const ifaces = node.kind === "spike" ? [] : node.interfaces.map((i) => i.id);
+    if (!ifaces.includes(target.interface)) {
+      throw new CartexError("not-found", `节点 ${node.id} 没有接口 ${target.interface}`);
+    }
+  }
+  if (target.criterion !== undefined) {
+    if (node.kind !== "module" || !node.criteria.some((c) => c.id === target.criterion)) {
+      throw new CartexError("not-found", `模块 ${node.id} 没有验收条款 ${target.criterion}`);
+    }
+  }
+}
+
+const EFFECT_LABEL = { stale: "将变为 stale", misaligned: "draft，将被标为未对齐", none: "不处理" } as const;
+
+function formatImpactText(r: ImpactResult): string {
+  const target = r.target.interface ? `${r.target.node}#${r.target.interface}` : r.target.node;
+  const line = (e: ImpactEntry, direct: boolean) => {
+    const roles = e.roles.map((x) => ROLE_LABEL[x]).join("、");
+    const uses = direct && e.uses.length ? `，用到 ${e.uses.join("、")}` : "";
+    const hop = direct ? `${EFFECT_LABEL[e.effect]}，` : `第 ${e.distance} 跳，`;
+    return `- ${e.node}（${hop}${roles}，经 ${e.via.join("、")}${uses}）`;
+  };
+  return [
+    `修改 ${target} 的影响范围`,
+    "",
+    "直接使用方：",
+    ...(r.direct.length ? r.direct.map((e) => line(e, true)) : ["- （无）"]),
+    "",
+    "可能受影响（更远的使用方，只提示不改状态）：",
+    ...(r.mayBeAffected.length ? r.mayBeAffected.map((e) => line(e, false)) : ["- （无）"]),
+  ].join("\n");
+}
+
+export function registerModelTools(server: McpServer, runtime: CartexRuntime): void {
+  // 1. cartex_overview
+  server.registerTool(
+    "cartex_overview",
+    {
+      title: "Cartex 架构概览",
+      description: "获取项目意图图全局概览：原则与规则、节点成熟度与契约等级、未对齐依赖、里程碑进度、待审提议与未关闭批注。",
+      inputSchema: {
+        milestone: z.string().optional().describe("按里程碑 ID 筛选节点"),
+        maturity: z.enum(["draft", "locked", "verified", "stale", "deprecated"]).optional().describe("按模块成熟度筛选"),
+        axis: z.string().optional().describe("按维度筛选，如 layer:foundation"),
+      },
+    },
+    async ({ milestone, maturity, axis }) => {
+      try {
+        const { graph } = runtime.store.read();
+        const alignment = alignmentReport(graph);
+        const milestones = computeMilestoneProgress(graph);
+        const proposals = runtime.listProposals();
+        const pendingProposals = proposals.filter((p) => p.status === "pending");
+        const appliedProposals = proposals.filter((p) => p.status === "applied");
+        const openNotes = [...graph.notes.values()].filter(isNoteOpen);
+
+        let nodes = [...graph.nodes.values()].sort((a, b) => a.id.localeCompare(b.id));
+        if (milestone) {
+          const m = graph.milestones.get(milestone);
+          if (!m) return errResult(new CartexError("not-found", `里程碑 ${milestone} 不存在`));
+          const set = new Set(Object.keys(m.targets));
+          nodes = nodes.filter((n) => set.has(n.id));
+        }
+        if (maturity) {
+          nodes = nodes.filter((n) => n.kind === "module" && n.maturity === maturity);
+        }
+        if (axis) {
+          const [k, v] = axis.split(":");
+          nodes = nodes.filter((n) => {
+            if (k === "kind") return v ? n.kind === v : true;
+            if (n.kind !== "module") return false;
+            return v ? n.axes[k ?? ""] === v : (k ?? "") in n.axes;
+          });
+        }
+
+        const lines: string[] = [
+          `# ${graph.system.name}`,
+          graph.system.summary,
+          "",
+          "## 原则（未自动检测）",
+          ...(graph.system.principles.length ? graph.system.principles.map((p) => `- ${p}`) : ["- （无）"]),
+          "",
+          "## 规则",
+          ...(graph.system.rules.length
+            ? graph.system.rules.map((r) => `- ${r.id}${r.summary ? `：${r.summary}` : ""}`)
+            : ["- （无）"]),
+          "",
+          `## 节点（${nodes.length} / ${graph.nodes.size}）`,
+          ...nodes.map((n) => {
+            const m = n.kind === "module" ? n.maturity : n.kind;
+            const ifaces =
+              n.kind === "spike"
+                ? ""
+                : n.interfaces.length
+                  ? ` [${n.interfaces.map((i) => `${i.id}:${i.level}`).join(", ")}]`
+                  : "";
+            return `- **${n.id}** (${m})：${n.name}${ifaces}`;
+          }),
+          "",
+          `## 治理状态`,
+          `- 未对齐依赖：${alignment.misaligned.length}，应置为 stale：${alignment.shouldBeStale.join("、") || "无"}`,
+          `- 待审提议（locked 区）：${pendingProposals.length}；已先生效待阅（draft 区）：${appliedProposals.length}`,
+          `- 未关闭批注：${openNotes.length}`,
+        ];
+
+        if (milestones.length) {
+          lines.push("", "## 里程碑");
+          for (const m of milestones) {
+            lines.push(`- ${m.id}（${m.name}）：${m.reached}/${m.total} 已达标`);
+          }
+        }
+
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: {
+            system: graph.system,
+            nodes: nodes.map((n) => ({
+              id: n.id,
+              kind: n.kind,
+              name: n.name,
+              ...(n.kind === "module" ? { maturity: n.maturity, axes: n.axes } : {}),
+              reviewed: n.reviewed,
+            })),
+            alignment: {
+              misalignedCount: alignment.misaligned.length,
+              shouldBeStale: alignment.shouldBeStale,
+              misalignedDraft: alignment.misalignedDraft,
+            },
+            milestones,
+            pendingProposals: pendingProposals.length,
+            appliedProposals: appliedProposals.length,
+            openNotes: openNotes.length,
+          },
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 2. cartex_slice
+  server.registerTool(
+    "cartex_slice",
+    {
+      title: "Cartex 上下文切片",
+      description: "为指定节点生成上下文切片：原则与规则置顶，包含节点领地、相邻接口与契约等级、启发来源、未关闭批注与验收条款。",
+      inputSchema: { nodeId: NodeIdSchema },
+    },
+    async ({ nodeId }) => {
+      try {
+        const { graph } = runtime.store.read();
+        const s = slice(graph, nodeId);
+        let md = renderSliceMarkdown(s);
+
+        const relatedProposals = runtime
+          .listProposals()
+          .filter((p) => p.status === "pending" || p.status === "applied")
+          .filter((p) =>
+            p.ops.some(
+              (op) =>
+                ("id" in op && op.id === nodeId) ||
+                (op.op === "create_node" && (op.node as { id?: string }).id === nodeId) ||
+                (op.op === "create_edge" && ((op.edge as { from?: string }).from === nodeId || (op.edge as { to?: string }).to === nodeId)) ||
+                ((op.op === "update_edge" || op.op === "delete_edge") && op.id.includes(nodeId)),
+            ),
+          );
+        if (relatedProposals.length) {
+          md +=
+            "\n\n## 关联待审提议\n" +
+            relatedProposals.map((p) => `- ${p.id}（${p.zone}/${p.status}）：${p.reason}`).join("\n");
+        }
+
+        return {
+          content: [{ type: "text", text: md }],
+          structuredContent: { slice: s, relatedProposals: relatedProposals.map((p) => ({ id: p.id, zone: p.zone, status: p.status, reason: p.reason })) },
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 3. cartex_impact
+  server.registerTool(
+    "cartex_impact",
+    {
+      title: "Cartex 影响范围",
+      description: "计算修改某个节点或接口（<nodeId> 或 <nodeId>#<interfaceId>）的影响范围，区分一跳直接使用方与更远可能受影响节点。",
+      inputSchema: { target: z.string().min(1).describe("<nodeId> 或 <nodeId>#<interfaceId>") },
+    },
+    async ({ target }) => {
+      try {
+        const { graph } = runtime.store.read();
+        const r = impact(graph, target);
+        return {
+          content: [{ type: "text", text: formatImpactText(r) }],
+          structuredContent: r as unknown as Record<string, unknown>,
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 4. cartex_propose
+  server.registerTool(
+    "cartex_propose",
+    {
+      title: "Cartex 提议修改意图图",
+      description:
+        "AI 提议对意图图的一组修改操作（ADR-0007）。仅涉 draft 区域先生效后审（可一键撤回）；涉及 locked 节点、契约或规则先审后生效。禁止改 ID/origin 或直接设置 locked/verified/deprecated。",
+      inputSchema: {
+        reason: z.string().min(1),
+        ops: z.array(ProposalOpSchema).min(1),
+        baseHashes: z.record(z.string(), z.string()).optional(),
+      },
+    },
+    async ({ reason, ops, baseHashes }) => {
+      try {
+        const res = submitProposal(
+          runtime,
+          { reason, ops: ops as unknown as import("@cartex/core").ProposalOp[], ...(baseHashes !== undefined ? { baseHashes } : {}) },
+          () => syncStalePropagation(runtime),
+        );
+        return {
+          content: [{ type: "text", text: res.message }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 5. cartex_note
+  server.registerTool(
+    "cartex_note",
+    {
+      title: "Cartex 批注（AI）",
+      description: "创建批注（open）、追加回复或标记为已处理（addressed）。关闭（closed/wontfix）只能由人在画布上执行。",
+      inputSchema: {
+        action: z.enum(["create", "reply", "address"]),
+        id: LocalIdSchema.optional(),
+        target: NoteTargetSchema.optional(),
+        title: z.string().min(1).optional(),
+        body: z.string().min(1).optional(),
+      },
+    },
+    async ({ action, id, target, title, body }) => {
+      try {
+        const { graph } = runtime.store.read();
+        const now = new Date().toISOString();
+
+        if (action === "create") {
+          if (!target) throw new CartexError("bad-target", "创建批注必须提供 target");
+          if (!body) throw new CartexError("bad-target", "创建批注必须提供 body");
+          validateNoteTarget(graph, target);
+          const noteId = id ?? `note-${now.replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomBytes(2).toString("hex")}`;
+          if (graph.notes.has(noteId)) throw new CartexError("id-exists", `批注 ${noteId} 已存在`);
+          const note: Note = {
+            id: noteId,
+            target,
+            status: "open",
+            author: "ai",
+            ...(title !== undefined ? { title } : {}),
+            created: now,
+            body: body.endsWith("\n") ? body : `${body}\n`,
+          };
+          runtime.store.saveNote(note);
+          runtime.bumpVersion();
+          return {
+            content: [{ type: "text", text: `已创建批注 ${note.id}（status: open）。` }],
+            structuredContent: { note },
+          };
+        }
+
+        if (!id) throw new CartexError("bad-target", `${action} 必须提供批注 id`);
+        const existing = graph.notes.get(id);
+        if (!existing) throw new CartexError("not-found", `批注 ${id} 不存在`);
+
+        if (action === "reply") {
+          if (!body) throw new CartexError("bad-target", "回复批注必须提供 body");
+          const appended = `${existing.body.trimEnd()}\n\n---\n**ai** (${now}):\n${body}\n`;
+          const updated: Note = { ...existing, body: appended };
+          runtime.store.saveNote(updated);
+          runtime.bumpVersion();
+          return {
+            content: [{ type: "text", text: `已向批注 ${updated.id} 追加回复。` }],
+            structuredContent: { note: updated },
+          };
+        }
+
+        // action === "address"
+        const nextBody = body ? `${existing.body.trimEnd()}\n\n---\n**ai** (${now}, addressed):\n${body}\n` : existing.body;
+        const updated: Note = { ...existing, status: "addressed", body: nextBody };
+        runtime.store.saveNote(updated);
+        runtime.bumpVersion();
+        return {
+          content: [{ type: "text", text: `已将批注 ${updated.id} 标记为 addressed（等待人确认关闭）。` }],
+          structuredContent: { note: updated },
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 6. cartex_verify
+  server.registerTool(
+    "cartex_verify",
+    {
+      title: "Cartex 探针验真",
+      description:
+        "运行现实探针（scan + reconcile + verify），并按 ADR-0003 / ADR-0013 自动流转成熟度：满足全部条件时将已锁定节点置为 verified 并重新对齐，失败时将 verified 退回 locked。",
+      inputSchema: {
+        nodeId: NodeIdSchema.optional().describe("指定单个模块 ID；省略则验证全部声明了 verify_cmd 的模块"),
+      },
+    },
+    async ({ nodeId }) => {
+      try {
+        const res = runVerify(runtime, nodeId);
+        const lines: string[] = [];
+        if (res.stalePropagated.length) {
+          lines.push(`已传播过期（stale）：${res.stalePropagated.join("、")}`);
+        }
+        lines.push(
+          `对账汇总：违规 ${res.reconcile.counts.violation}，提示 ${res.reconcile.counts.hint}，信息 ${res.reconcile.counts.info}，认领冲突 ${res.claimConflicts.length}`,
+        );
+        for (const o of res.outcomes) {
+          const arrow = o.changed ? `${o.previousMaturity} → ${o.nextMaturity}` : o.nextMaturity;
+          const cov = o.coverage
+            ? `${o.coverage.criteria.filter((c) => c.status === "covered").length}/${o.coverage.criteria.length} 条款覆盖`
+            : "未产出覆盖矩阵";
+          lines.push(`- ${o.node} [${arrow}]：${cov}`);
+          for (const r of o.blockedReasons) lines.push(`  - 阻断：${r}`);
+          if (o.alignedEdges.length) lines.push(`  - 已重新对齐：${o.alignedEdges.join("、")}`);
+        }
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 7. cartex_canvas
+  server.registerTool(
+    "cartex_canvas",
+    {
+      title: "Cartex 画布",
+      description: "打开或聚焦 Cartex 架构画布（侧边栏 / 全页视图）。可选传入 focus（节点 ID）和 mode（视图模式）。",
+      inputSchema: {
+        focus: NodeIdSchema.optional(),
+        mode: z.enum(["overview", "impact", "diff", "proposals"]).optional(),
+      },
+      _meta: {
+        ui: { resourceUri: CANVAS_RESOURCE_URI },
+        "com.google.antigravity/ui": {
+          entrypoints: [
+            { type: "aux_pane", title: "Cartex" },
+            { type: "global", title: "Cartex" },
+          ],
+        },
+      },
+    },
+    async ({ focus, mode }) => {
+      try {
+        const state = runtime.buildCanvasState();
+        const pendingCount = state.proposals.filter((p) => p.status === "pending").length;
+        const summary = [
+          `Cartex 画布已就绪（version ${state.version}）：节点 ${state.nodes.length}，依赖 ${state.edges.length}，待审提议 ${pendingCount}`,
+          focus ? `聚焦节点：${focus}` : "",
+          mode ? `视图模式：${mode}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return {
+          content: [{ type: "text", text: summary }],
+          structuredContent: {
+            focus: focus ?? null,
+            mode: mode ?? "overview",
+            version: state.version,
+            state,
+          },
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+}

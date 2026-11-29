@@ -3,5 +3,25 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "src/index.ts"
+  "main": "src/index.ts",
+  "bin": {
+    "cartex-mcp": "dist/server.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "build": "esbuild src/cli.ts --bundle --format=esm --platform=node --target=node22 --external:oxc-parser --outfile=dist/server.mjs --banner:js=\"import { createRequire as __cartexCreateRequire } from 'node:module'; const require = __cartexCreateRequire(import.meta.url);\""
+  },
+  "dependencies": {
+    "@cartex/core": "workspace:*",
+    "@cartex/probes": "workspace:*",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "oxc-parser": "^0.160.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "vitest": "^5.1.2"
+  }
 }
