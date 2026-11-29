@@ -1,9 +1,17 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { APP_TOOL_NAMES, MODEL_TOOL_NAMES, createCartexMcpServer } from "../src/index.ts";
+import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  APP_TOOL_NAMES,
+  MODEL_TOOL_NAMES,
+  createCartexMcpServer,
+  selectCartexDirFromRoots,
+} from "../src/index.ts";
 import { createFixtureRepo, type FixtureRepo } from "./helpers.ts";
 
 let fixture: FixtureRepo | null = null;
@@ -66,7 +74,11 @@ describe("MCP model tools & permission boundaries", () => {
 
     const canvasRes = await client.callTool({ name: "cartex_canvas", arguments: { focus: "svc", mode: "impact" } });
     expect(canvasRes.isError).toBeFalsy();
-    expect((canvasRes.structuredContent as { focus: string }).focus).toBe("svc");
+    const canvasSc = canvasRes.structuredContent as Record<string, unknown>;
+    expect(canvasSc.focus).toBe("svc");
+    expect(canvasSc.mode).toBe("impact");
+    expect(canvasSc.nodeCount).toBe(5);
+    expect("state" in canvasSc).toBe(false);
   });
 
   it("[AC:mcp-1] rejects AI attempts to lock, verify, change ID/origin, violate rules, or close notes", async () => {
@@ -530,5 +542,136 @@ describe("P4.5 security & boundary hardening regressions", () => {
     const stateRes = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
     expect(stateRes.isError).toBeFalsy();
     expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("stale");
+  });
+
+  it("[AC:mcp-2] [AC:mcp-3] strips rollbackSnapshots in list/state payloads while preserving draft revert", async () => {
+    const { client, runtime } = await setup();
+
+    const propRes = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "修改 draft 模块摘要",
+        ops: [{ op: "update_node", id: "app", patch: { summary: "更新后的 app 摘要" } }],
+      },
+    });
+    expect(propRes.isError).toBeFalsy();
+    const proposalId = (propRes.structuredContent as { proposal: { id: string } }).proposal.id;
+
+    // 磁盘上的提议保留完整 rollbackSnapshots
+    expect(runtime.readProposal(proposalId)?.rollbackSnapshots).toBeTruthy();
+
+    // cartex_app_get_state 返回的 proposals 列表态已裁剪 rollbackSnapshots
+    const stateRes = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
+    expect(stateRes.isError).toBeFalsy();
+    const proposals = (stateRes.structuredContent as { state: { proposals: Record<string, unknown>[] } }).state.proposals;
+    const listed = proposals.find((p) => p.id === proposalId);
+    expect(listed).toBeTruthy();
+    expect("rollbackSnapshots" in listed!).toBe(false);
+
+    // 一键撤回仍正常工作
+    const revertRes = await client.callTool({
+      name: "cartex_app_review_proposal",
+      arguments: { proposalId, decision: "revert" },
+    });
+    expect(revertRes.isError).toBeFalsy();
+    expect(runtime.store.read().graph.nodes.get("app")?.summary).not.toBe("更新后的 app 摘要");
+  });
+});
+
+describe("MCP roots/list workspace auto-discovery", () => {
+  it("[AC:mcp-5] selectCartexDirFromRoots prioritizes roots with .cartex/system.yaml and decodes file:// URIs", () => {
+    const base = mkdtempSync(join(tmpdir(), "cartex-roots-unit-"));
+    try {
+      const emptyRoot = join(base, "no-cartex");
+      const spacedRepo = join(base, "my workspace repo");
+      mkdirSync(emptyRoot, { recursive: true });
+      mkdirSync(join(spacedRepo, ".cartex"), { recursive: true });
+      writeFileSync(join(spacedRepo, ".cartex", "system.yaml"), "schema: cartex/v0\nname: Spaced\nsummary: s\n");
+
+      const picked = selectCartexDirFromRoots([
+        { uri: "https://example.com/ignored" },
+        { uri: pathToFileURL(emptyRoot).href },
+        { uri: pathToFileURL(spacedRepo).href },
+      ]);
+      expect(picked).toEqual({
+        cartexDir: join(spacedRepo, ".cartex"),
+        repoRoot: spacedRepo,
+      });
+
+      // 当所有 root 均无 .cartex/ 时回退到首个合法 file:// root
+      const fallback = selectCartexDirFromRoots([{ uri: pathToFileURL(emptyRoot).href }]);
+      expect(fallback).toEqual({
+        cartexDir: join(emptyRoot, ".cartex"),
+        repoRoot: emptyRoot,
+      });
+
+      // 无合法 file:// URI 时返回 null
+      expect(selectCartexDirFromRoots([{ uri: "https://example.com/nope" }])).toBeNull();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("[AC:mcp-5] auto-discovers workspace via roots/list on initialize and retargets on roots/list_changed", async () => {
+    const emptyCwd = mkdtempSync(join(tmpdir(), "cartex-empty-cwd-"));
+    const repoA = createFixtureRepo();
+    const repoB = createFixtureRepo();
+    try {
+      // 给 repoB 设置不同的系统名称以区分切换
+      const sysBPath = join(repoB.cartexDir, "system.yaml");
+      writeFileSync(sysBPath, readFileSync(sysBPath, "utf8").replace("name: Demo", "name: RepoBeta"));
+
+      let activeRoots = [{ uri: pathToFileURL(emptyCwd).href }, { uri: pathToFileURL(repoA.repoRoot).href }];
+      const { server, runtime } = createCartexMcpServer({
+        cartexDir: emptyCwd,
+        allowDynamicRoots: true,
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+
+      client = new Client(
+        { name: "roots-client", version: "0.0.1" },
+        { capabilities: { roots: { listChanged: true } } },
+      );
+      client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: activeRoots }));
+      await client.connect(clientTransport);
+
+      // 首次调用即自动命中 repoA（而非 emptyCwd）
+      const overviewA = await client.callTool({ name: "cartex_overview", arguments: {} });
+      expect(overviewA.isError).toBeFalsy();
+      expect((overviewA.structuredContent as { system: { name: string } }).system.name).toBe("Demo");
+      expect(runtime.repoRoot).toBe(repoA.repoRoot);
+
+      const stateA = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
+      const versionA = (stateA.structuredContent as { version: number }).version;
+
+      // 切换工作区到 repoB 并发出 roots/list_changed 通知
+      activeRoots = [{ uri: pathToFileURL(repoB.repoRoot).href }];
+      await client.sendRootsListChanged();
+
+      const overviewB = await client.callTool({ name: "cartex_overview", arguments: {} });
+      expect(overviewB.isError).toBeFalsy();
+      expect((overviewB.structuredContent as { system: { name: string } }).system.name).toBe("RepoBeta");
+      expect(runtime.repoRoot).toBe(repoB.repoRoot);
+
+      // 画布增量轮询感知版本号递增并拿到新仓库状态
+      const stateB = await client.callTool({ name: "cartex_app_get_state", arguments: { sinceVersion: versionA } });
+      expect(stateB.isError).toBeFalsy();
+      expect((stateB.structuredContent as { changed: boolean; state: { repoRoot: string; system: { name: string } } })).toMatchObject({
+        changed: true,
+        state: {
+          repoRoot: repoB.repoRoot,
+          system: { name: "RepoBeta" },
+        },
+      });
+    } finally {
+      if (client) {
+        await client.close();
+        client = null;
+      }
+      repoA.cleanup();
+      repoB.cleanup();
+      rmSync(emptyCwd, { recursive: true, force: true });
+    }
   });
 });

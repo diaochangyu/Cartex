@@ -40,6 +40,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     },
     async ({ sinceVersion }) => {
       try {
+        await runtime.waitForReady();
         const version = runtime.getVersion();
         if (sinceVersion !== undefined && sinceVersion === version) {
           return {
@@ -75,6 +76,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     },
     async ({ proposalId, decision, opIndices, comment, force }) => {
       try {
+        await runtime.waitForReady();
         const res = reviewProposal(
           runtime,
           {
@@ -110,6 +112,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     },
     async ({ nodeId, action }) => {
       try {
+        await runtime.waitForReady();
         const { graph } = runtime.store.read();
         const node = graph.nodes.get(nodeId);
         if (!node || node.kind !== "module") {
@@ -199,6 +202,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     },
     async ({ nodeId, criterionId, confirmed }) => {
       try {
+        await runtime.waitForReady();
         const { graph } = runtime.store.read();
         const node = graph.nodes.get(nodeId);
         if (!node || node.kind !== "module") throw new CartexError("not-found", `模块 ${nodeId} 不存在`);
@@ -237,6 +241,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     },
     async ({ action, id, target, title, body }) => {
       try {
+        await runtime.waitForReady();
         const { graph } = runtime.store.read();
         const now = new Date().toISOString();
 
@@ -302,6 +307,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     },
     async ({ layout }) => {
       try {
+        await runtime.waitForReady();
         runtime.saveLayout(layout);
         const version = runtime.getVersion();
         return {
@@ -329,6 +335,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     },
     async ({ entityKind, id, reviewed }) => {
       try {
+        await runtime.waitForReady();
         const { graph } = runtime.store.read();
         if (entityKind === "node") {
           const n = graph.nodes.get(id);

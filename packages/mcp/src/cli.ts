@@ -2,6 +2,7 @@
 // Cartex stdio MCP Server 入口（亦为 esbuild 单文件分发打包入口，见 ADR-0011）。
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createCartexMcpServer } from "./server.ts";
+import { findExistingCartexDir } from "./state.ts";
 
 function readFlag(name: string): string | undefined {
   const prefix = `--${name}=`;
@@ -13,11 +14,15 @@ function readFlag(name: string): string | undefined {
   return undefined;
 }
 
-const dir = readFlag("dir") ?? process.env.CARTEX_DIR ?? process.cwd();
+const explicitDir = readFlag("dir") ?? process.env.CARTEX_DIR;
+const cwdCartexDir = explicitDir === undefined ? findExistingCartexDir(process.cwd()) : null;
+const dir = explicitDir ?? cwdCartexDir ?? process.cwd();
+const allowDynamicRoots = explicitDir === undefined && cwdCartexDir === null;
 const canvasHtmlPath = readFlag("canvas-html") ?? process.env.CARTEX_CANVAS_HTML;
 
 const { server } = createCartexMcpServer({
   cartexDir: dir,
+  allowDynamicRoots,
   ...(canvasHtmlPath !== undefined ? { canvasHtmlPath } : {}),
 });
 

@@ -118,4 +118,6 @@ export interface CartexServerOptions {
   repoRoot?: string;
   /** 可选自定义画布 HTML 路径（高于默认随包路径）。 */
   canvasHtmlPath?: string;
+  /** 是否在客户端完成 initialize 后通过 MCP `roots/list` 与 `roots/list_changed` 动态发现和切换工作区。 */
+  allowDynamicRoots?: boolean;
 }

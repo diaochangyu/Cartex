@@ -110,6 +110,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     },
     async ({ milestone, maturity, axis }) => {
       try {
+        await runtime.waitForReady();
         const { graph } = runtime.store.read();
         const alignment = alignmentReport(graph);
         const milestones = computeMilestoneProgress(graph);
@@ -229,6 +230,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     },
     async ({ nodeId }) => {
       try {
+        await runtime.waitForReady();
         const { graph } = runtime.store.read();
         const s = slice(graph, nodeId);
         let md = renderSliceMarkdown(s);
@@ -272,6 +274,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     },
     async ({ target }) => {
       try {
+        await runtime.waitForReady();
         const { graph } = runtime.store.read();
         const r = impact(graph, target);
         return {
@@ -299,6 +302,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     },
     async ({ reason, ops, baseHashes }) => {
       try {
+        await runtime.waitForReady();
         const res = submitProposal(
           runtime,
           { reason, ops: ops as unknown as ProposalOp[], ...(baseHashes !== undefined ? { baseHashes } : {}) },
@@ -330,6 +334,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     },
     async ({ action, id, target, title, body }) => {
       try {
+        await runtime.waitForReady();
         const { graph } = runtime.store.read();
         const now = new Date().toISOString();
 
@@ -402,6 +407,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     },
     async ({ nodeId }) => {
       try {
+        await runtime.waitForReady();
         const res = runVerify(runtime, nodeId);
         const lines: string[] = [];
         if (res.stalePropagated.length) {
@@ -451,11 +457,13 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     },
     async ({ focus, mode }) => {
       try {
+        await runtime.waitForReady();
         const focusReq = runtime.setFocus(focus ?? null, mode ?? "overview");
-        const state = runtime.buildCanvasState();
-        const pendingCount = state.proposals.filter((p) => p.status === "pending").length;
+        const { graph } = runtime.store.read();
+        const pendingCount = runtime.listProposals().filter((p) => p.status === "pending").length;
+        const version = runtime.getVersion();
         const summary = [
-          `Cartex 画布已就绪（version ${state.version}）：节点 ${state.nodes.length}，依赖 ${state.edges.length}，待审提议 ${pendingCount}`,
+          `Cartex 画布已就绪（version ${version}）：节点 ${graph.nodes.size}，依赖 ${graph.edges.size}，待审提议 ${pendingCount}`,
           focusReq.focus ? `聚焦节点：${focusReq.focus}` : "",
           `视图模式：${focusReq.mode}`,
         ]
@@ -466,8 +474,10 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
           structuredContent: {
             focus: focusReq.focus,
             mode: focusReq.mode,
-            version: state.version,
-            state,
+            version,
+            nodeCount: graph.nodes.size,
+            edgeCount: graph.edges.size,
+            pendingProposals: pendingCount,
           },
         };
       } catch (e) {

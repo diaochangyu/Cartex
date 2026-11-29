@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
   APP_TOOL_NAMES,
   CANVAS_MIME_TYPE,
@@ -97,6 +99,65 @@ describe("ui:// resource & esbuild stdio smoke test", () => {
       expect((stateRes.structuredContent as { changed: boolean }).changed).toBe(true);
     } finally {
       await client.close();
+    }
+  }, 15000);
+
+  it("[AC:mcp-5] discovers and switches workspace via roots/list & roots/list_changed over stdio when started without --dir in tmpdir", async () => {
+    expect(existsSync(DIST_SERVER)).toBe(true);
+    const neutralCwd = mkdtempSync(join(tmpdir(), "cartex-stdio-cwd-"));
+    const repoA = createFixtureRepo();
+    const repoB = createFixtureRepo();
+    try {
+      const sysBPath = join(repoB.cartexDir, "system.yaml");
+      writeFileSync(sysBPath, readFileSync(sysBPath, "utf8").replace("name: Demo", "name: StdioRepoB"));
+
+      let activeRoots = [
+        { uri: pathToFileURL(neutralCwd).href, name: "empty" },
+        { uri: pathToFileURL(repoA.repoRoot).href, name: "repoA" },
+      ];
+
+      const cleanEnv: Record<string, string> = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v !== undefined && k !== "CARTEX_DIR") cleanEnv[k] = v;
+      }
+
+      // 模拟全局插件：不传 --dir、无 CARTEX_DIR、cwd 指向无 .cartex/ 的临时目录
+      const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [DIST_SERVER],
+        cwd: neutralCwd,
+        env: cleanEnv,
+      });
+      const client = new Client(
+        { name: "stdio-roots-client", version: "0.0.1" },
+        { capabilities: { roots: { listChanged: true } } },
+      );
+      client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: activeRoots }));
+      await client.connect(transport);
+
+      try {
+        const overviewA = await client.callTool({ name: "cartex_overview", arguments: {} });
+        expect(overviewA.isError).toBeFalsy();
+        expect((overviewA.structuredContent as { system: { name: string } }).system.name).toBe("Demo");
+
+        // 切换到 repoB 并发送 roots/list_changed
+        activeRoots = [{ uri: pathToFileURL(repoB.repoRoot).href, name: "repoB" }];
+        await client.sendRootsListChanged();
+
+        const overviewB = await client.callTool({ name: "cartex_overview", arguments: {} });
+        expect(overviewB.isError).toBeFalsy();
+        expect((overviewB.structuredContent as { system: { name: string } }).system.name).toBe("StdioRepoB");
+
+        const stateB = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
+        expect(stateB.isError).toBeFalsy();
+        expect((stateB.structuredContent as { state: { repoRoot: string } }).state.repoRoot).toBe(repoB.repoRoot);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      repoA.cleanup();
+      repoB.cleanup();
+      rmSync(neutralCwd, { recursive: true, force: true });
     }
   }, 15000);
 });

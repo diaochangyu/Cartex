@@ -13,7 +13,13 @@ export {
   FALLBACK_CANVAS_HTML,
   loadCanvasHtml,
 } from "./resource.ts";
-export { CartexRuntime, computeMilestoneProgress, resolveCartexDir } from "./state.ts";
+export {
+  CartexRuntime,
+  computeMilestoneProgress,
+  findExistingCartexDir,
+  resolveCartexDir,
+  selectCartexDirFromRoots,
+} from "./state.ts";
 export {
   ABSENT_HASH,
   captureHashes,

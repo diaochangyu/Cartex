@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   CartexError,
   IntentStore,
@@ -31,16 +32,67 @@ const MATURITY_RANK: Record<Maturity, number> = {
   deprecated: -1,
 };
 
-/** 从给定路径定位 `.cartex/`：接受 `.cartex` 目录本身、仓库根目录，或向上查找。 */
-export function resolveCartexDir(inputDir?: string): string {
+/** 向上查找已存在的 `.cartex/`（含 `system.yaml`）；找不到时返回 `null`。 */
+export function findExistingCartexDir(inputDir?: string): string | null {
   const start = resolve(inputDir ?? process.cwd());
   if (existsSync(join(start, "system.yaml"))) return start;
   if (existsSync(join(start, ".cartex", "system.yaml"))) return join(start, ".cartex");
   for (let dir = start; ; dir = dirname(dir)) {
     const candidate = join(dir, ".cartex");
     if (existsSync(join(candidate, "system.yaml"))) return candidate;
-    if (dirname(dir) === dir) return join(start, ".cartex");
+    if (dirname(dir) === dir) return null;
   }
+}
+
+/** 从给定路径定位 `.cartex/`：接受 `.cartex` 目录本身、仓库根目录，或向上查找。 */
+export function resolveCartexDir(inputDir?: string): string {
+  const start = resolve(inputDir ?? process.cwd());
+  return findExistingCartexDir(start) ?? join(start, ".cartex");
+}
+
+function parseFileRootUri(uri: string): string | null {
+  if (!uri.startsWith("file://")) return null;
+  try {
+    return resolve(fileURLToPath(uri));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 从 MCP `roots/list` 返回的根 URI 列表中选择目标工作区：
+ * 1. 优先命中根目录直接包含 `system.yaml` 或 `.cartex/system.yaml` 的 root；
+ * 2. 其次命中向上能查找到 `.cartex/system.yaml` 的 root；
+ * 3. 若均未建图，则回退到首个合法 `file://` root（便于后续创建或提示）。
+ */
+export function selectCartexDirFromRoots(
+  roots: readonly { uri: string; name?: string | undefined }[],
+): { cartexDir: string; repoRoot: string } | null {
+  const localPaths: string[] = [];
+  for (const r of roots) {
+    const p = parseFileRootUri(r.uri);
+    if (p) localPaths.push(p);
+  }
+  if (localPaths.length === 0) return null;
+
+  for (const p of localPaths) {
+    if (existsSync(join(p, "system.yaml"))) {
+      return { cartexDir: p, repoRoot: dirname(p) };
+    }
+    if (existsSync(join(p, ".cartex", "system.yaml"))) {
+      return { cartexDir: join(p, ".cartex"), repoRoot: p };
+    }
+  }
+
+  for (const p of localPaths) {
+    const found = findExistingCartexDir(p);
+    if (found) {
+      return { cartexDir: found, repoRoot: dirname(found) };
+    }
+  }
+
+  const fallbackRoot = localPaths[0]!;
+  return { cartexDir: join(fallbackRoot, ".cartex"), repoRoot: fallbackRoot };
 }
 
 export function computeMilestoneProgress(graph: IntentGraph): MilestoneProgress[] {
@@ -99,23 +151,66 @@ function collectDiskDigest(dir: string, relBase = "", parts: string[] = []): str
 }
 
 export class CartexRuntime {
-  readonly cartexDir: string;
-  readonly repoRoot: string;
-  readonly store: IntentStore;
+  private _cartexDir: string;
+  private _repoRoot: string;
+  private _store: IntentStore;
   readonly canvasHtmlPath?: string;
 
   // 以时间戳起步，避免进程重启后 version 归 1 导致长连接画布错过轮询更新
   private _version = Date.now();
   private _lastDigest = "";
   private _focusSeq = 0;
-  private _focusRequest?: FocusRequest;
+  private _focusRequest: FocusRequest | undefined;
+  private _pendingSync: Promise<void> | null = null;
 
   constructor(cartexDir: string, repoRoot?: string, canvasHtmlPath?: string) {
-    this.cartexDir = resolve(cartexDir);
-    this.repoRoot = resolve(repoRoot ?? dirname(this.cartexDir));
-    this.store = new IntentStore(this.cartexDir);
+    this._cartexDir = resolve(cartexDir);
+    this._repoRoot = resolve(repoRoot ?? dirname(this._cartexDir));
+    this._store = new IntentStore(this._cartexDir);
     if (canvasHtmlPath !== undefined) this.canvasHtmlPath = canvasHtmlPath;
     this._lastDigest = this.computeDiskDigest();
+  }
+
+  get cartexDir(): string {
+    return this._cartexDir;
+  }
+
+  get repoRoot(): string {
+    return this._repoRoot;
+  }
+
+  get store(): IntentStore {
+    return this._store;
+  }
+
+  /** 动态切换运行时绑定的 `.cartex/` 与仓库根目录（供 MCP `roots/list` 与 `roots/list_changed` 使用）。 */
+  retarget(cartexDir: string, repoRoot?: string): boolean {
+    const nextCartexDir = resolve(cartexDir);
+    const nextRepoRoot = resolve(repoRoot ?? dirname(nextCartexDir));
+    if (nextCartexDir === this._cartexDir && nextRepoRoot === this._repoRoot) {
+      return false;
+    }
+    this._cartexDir = nextCartexDir;
+    this._repoRoot = nextRepoRoot;
+    this._store = new IntentStore(this._cartexDir);
+    this._focusRequest = undefined;
+    this.bumpVersion();
+    return true;
+  }
+
+  /** 记录正在进行的工作区发现/切换任务，防止首条工具调用早于 `roots/list` 响应执行。 */
+  trackSync(promise: Promise<void>): void {
+    const tracked = promise.finally(() => {
+      if (this._pendingSync === tracked) this._pendingSync = null;
+    });
+    this._pendingSync = tracked;
+  }
+
+  /** 等待进行中的工作区同步（若有）完成。 */
+  async waitForReady(): Promise<void> {
+    if (this._pendingSync) {
+      await this._pendingSync;
+    }
   }
 
   get proposalsDir(): string {
@@ -213,7 +308,10 @@ export class CartexRuntime {
     const out: Proposal[] = [];
     for (const f of readdirSync(this.proposalsDir).filter((x) => x.endsWith(".json")).sort()) {
       try {
-        out.push(JSON.parse(readFileSync(join(this.proposalsDir, f), "utf8")) as Proposal);
+        const parsed = JSON.parse(readFileSync(join(this.proposalsDir, f), "utf8")) as Proposal;
+        // 列表态裁剪 rollbackSnapshots，避免大仓库画布轮询或列表查询载荷膨胀；撤回时仍通过 readProposal 读取完整快照
+        const { rollbackSnapshots: _omit, ...slim } = parsed;
+        out.push(slim);
       } catch {
         // 忽略损坏的提议文件
       }

@@ -1,7 +1,8 @@
 // 创建并配置 Cartex MCP Server 实例（注册 ui:// 资源、7 个 AI 工具与 7 个仅画布工具）。
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { RootsListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { CANVAS_MIME_TYPE, CANVAS_RESOURCE_URI, loadCanvasHtml } from "./resource.ts";
-import { CartexRuntime, resolveCartexDir } from "./state.ts";
+import { CartexRuntime, resolveCartexDir, selectCartexDirFromRoots } from "./state.ts";
 import { registerAppTools } from "./tools-app.ts";
 import { registerModelTools } from "./tools-model.ts";
 import type { CartexServerOptions } from "./types.ts";
@@ -57,6 +58,38 @@ export function createCartexMcpServer(options: CartexServerOptions): CartexMcpIn
 
   registerModelTools(server, runtime);
   registerAppTools(server, runtime);
+
+  if (options.allowDynamicRoots) {
+    let syncSeq = 0;
+    const syncFromClientRoots = (): Promise<void> => {
+      const seq = ++syncSeq;
+      const task = (async () => {
+        if (!server.server.getClientCapabilities()?.roots) return;
+        try {
+          const { roots } = await server.server.listRoots(undefined, { timeout: 5000 });
+          if (seq !== syncSeq) return;
+          const selected = selectCartexDirFromRoots(roots);
+          if (selected) {
+            runtime.retarget(selected.cartexDir, selected.repoRoot);
+          }
+        } catch {
+          // 客户端未实现 roots/list 或请求超时时静默保留当前目标，不中断服务
+        }
+      })();
+      runtime.trackSync(task);
+      return task;
+    };
+
+    const prevOnInitialized = server.server.oninitialized;
+    server.server.oninitialized = () => {
+      prevOnInitialized?.();
+      void syncFromClientRoots();
+    };
+
+    server.server.setNotificationHandler(RootsListChangedNotificationSchema, async () => {
+      await syncFromClientRoots();
+    });
+  }
 
   return { server, runtime };
 }

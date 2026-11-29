@@ -173,7 +173,15 @@ export interface McpModelToolProtocol {
   };
   cartex_canvas: {
     input: { focus?: NodeId; mode?: CanvasMode };
-    output: { focus: NodeId | null; mode: CanvasMode; version: number; state: CanvasState };
+    output: {
+      focus: NodeId | null;
+      mode: CanvasMode;
+      version: number;
+      nodeCount?: number;
+      edgeCount?: number;
+      pendingProposals?: number;
+      state?: CanvasState;
+    };
   };
 }
 
