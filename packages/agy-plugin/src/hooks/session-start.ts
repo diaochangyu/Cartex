@@ -1,0 +1,56 @@
+// SessionStart Hook：定位目标仓库 .cartex/，注入紧凑架构上下文或无图引导提示。
+import type { SessionStartInput, SessionStartOutput } from "../types.ts";
+import { countMisalignedEdges, findCartexDir, loadCartexSnapshot } from "./cartex-state.ts";
+
+export function resolveWorkspaceRoot(input: { workspacePaths?: string[]; cwd?: string }): string | undefined {
+  const firstWorkspace = input.workspacePaths?.find((p) => typeof p === "string" && p.trim().length > 0);
+  if (firstWorkspace) return firstWorkspace;
+  if (typeof input.cwd === "string" && input.cwd.trim().length > 0) return input.cwd;
+  return undefined;
+}
+
+export function handleSessionStart(input: SessionStartInput): SessionStartOutput {
+  const workspaceRoot = resolveWorkspaceRoot(input);
+  const loc = findCartexDir(workspaceRoot);
+
+  if (!loc) {
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage:
+              "Cartex：当前工作区未检测到 .cartex/ 架构地图。如需为项目建立架构意图图草稿，可运行 `cartex infer <repo>` 反向生成。",
+          },
+        },
+      ],
+    };
+  }
+
+  const snapshot = loadCartexSnapshot(loc.cartexDir);
+  const modules = [...snapshot.nodes.values()].filter((n) => n.kind === "module");
+  const lockedCount = modules.filter((m) => m.maturity === "locked").length;
+  const verifiedCount = modules.filter((m) => m.maturity === "verified").length;
+  const staleCount = modules.filter((m) => m.maturity === "stale").length;
+  const draftCount = modules.filter((m) => m.maturity === "draft").length;
+
+  const pendingProposals = snapshot.proposals.filter((p) => p.status === "pending").length;
+  const appliedProposals = snapshot.proposals.filter((p) => p.status === "applied").length;
+  const misalignedCount = countMisalignedEdges(snapshot);
+
+  const lines: string[] = [
+    `Cartex 架构地图已激活：${snapshot.systemName}`,
+    `- 规模：${snapshot.nodes.size} 个节点（模块 ${modules.length}：verified ${verifiedCount} / locked ${lockedCount} / stale ${staleCount} / draft ${draftCount}），${snapshot.edges.length} 条依赖`,
+    `- 治理：原则 ${snapshot.principlesCount} 条，规则 ${snapshot.rulesCount} 条；待审提议 ${pendingProposals} 条（draft 待审阅 ${appliedProposals} 条），未对齐依赖 ${misalignedCount} 条`,
+    `- 工作流提醒：修改模块前先调用 cartex_slice 获取上下文切片；变更架构边界必须通过 cartex_propose（禁止直接编辑 .cartex/）；完成后运行 cartex_verify 验真。`,
+  ];
+
+  return {
+    injectSteps: [
+      {
+        systemMessage: {
+          systemMessage: lines.join("\n"),
+        },
+      },
+    ],
+  };
+}

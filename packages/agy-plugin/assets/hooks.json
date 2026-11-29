@@ -1,0 +1,30 @@
+{
+  "cartex-governance": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./bin/hook.mjs session-start",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./bin/hook.mjs pre-tool-use",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./bin/hook.mjs stop",
+        "timeout": 10
+      }
+    ]
+  }
+}
