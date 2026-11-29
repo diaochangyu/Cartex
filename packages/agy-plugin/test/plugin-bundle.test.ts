@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { PLUGIN_ALLOWED_FIELDS, validatePluginBundle } from "../src/index.ts";
 
@@ -30,15 +30,24 @@ function runBundledHook(eventArg: string, payload: Record<string, unknown>): Rec
   return JSON.parse(stdout) as Record<string, unknown>;
 }
 
-/** 在独立安装目录启动 bin/server.mjs，执行真实 stdio JSON-RPC initialize + tools/list 冒烟测试。 */
-async function smokeTestInstalledMcpServer(installedDir: string, cartexDir: string): Promise<string[]> {
+/** 在独立安装目录启动 bin/server.mjs（不传 --dir），执行真实 stdio JSON-RPC initialize + roots/list + tools/list + cartex_overview 冒烟测试。 */
+async function smokeTestInstalledMcpServer(
+  installedDir: string,
+  workspaceRoot: string,
+): Promise<{ toolNames: string[]; systemName: string }> {
   return await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(process.execPath, ["./bin/server.mjs", "--dir", cartexDir], {
+    const cleanEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined && k !== "CARTEX_DIR") cleanEnv[k] = v;
+    }
+    const child = spawn(process.execPath, ["./bin/server.mjs"], {
       cwd: installedDir,
+      env: cleanEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stderr = "";
     let buffer = "";
+    let toolNames: string[] = [];
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       rejectPromise(new Error(`MCP Server 启动超时；stderr:\n${stderr}`));
@@ -62,18 +71,44 @@ async function smokeTestInstalledMcpServer(installedDir: string, cartexDir: stri
       for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        const msg = JSON.parse(trimmed) as { id?: number; result?: { tools?: { name: string }[] } };
-        if (msg.id === 1) {
+        const msg = JSON.parse(trimmed) as {
+          id?: number | string;
+          method?: string;
+          result?: {
+            tools?: { name: string }[];
+            structuredContent?: { system?: { name?: string } };
+          };
+        };
+        if (msg.method === "roots/list" && msg.id !== undefined) {
+          child.stdin.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { roots: [{ uri: pathToFileURL(workspaceRoot).href, name: "cartex" }] },
+            })}\n`,
+          );
+        } else if (msg.id === 1) {
           child.stdin.write(
             `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`,
           );
           child.stdin.write(
             `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`,
           );
+          child.stdin.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: "cartex_overview", arguments: {} },
+            })}\n`,
+          );
         } else if (msg.id === 2) {
+          toolNames = (msg.result?.tools ?? []).map((t) => t.name);
+        } else if (msg.id === 3) {
           clearTimeout(timer);
           child.kill("SIGTERM");
-          resolvePromise((msg.result?.tools ?? []).map((t) => t.name));
+          const systemName = msg.result?.structuredContent?.system?.name ?? "";
+          resolvePromise({ toolNames, systemName });
         }
       }
     });
@@ -85,7 +120,7 @@ async function smokeTestInstalledMcpServer(installedDir: string, cartexDir: stri
         method: "initialize",
         params: {
           protocolVersion: "2024-11-05",
-          capabilities: {},
+          capabilities: { roots: { listChanged: true } },
           clientInfo: { name: "cartex-test", version: "0.0.1" },
         },
       })}\n`,
@@ -146,11 +181,12 @@ describe("Antigravity 原生插件产物与安装脚本 [AC:agy-plugin-3]", () =
     expect(res.errors).toEqual([]);
     expect(res.valid).toBe(true);
 
-    // 验证独立安装目录启动 bin/server.mjs 不再因缺 oxc-parser 崩溃
-    const toolNames = await smokeTestInstalledMcpServer(targetDir, join(REPO_ROOT, ".cartex"));
+    // 验证独立安装目录启动 bin/server.mjs 不传 --dir 也能通过 roots/list 命中仓库 .cartex/
+    const { toolNames, systemName } = await smokeTestInstalledMcpServer(targetDir, REPO_ROOT);
     expect(toolNames).toContain("cartex_overview");
     expect(toolNames).toContain("cartex_propose");
     expect(toolNames).toContain("cartex_verify");
+    expect(systemName).toBe("Cartex");
   }, 15000);
 
   it("[AC:agy-plugin-3] validatePluginBundle 拒绝未知字段、无效 logo、非法 mcp_config 与带 frontmatter 的 rules", () => {
