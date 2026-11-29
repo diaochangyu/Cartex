@@ -96,3 +96,37 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
   background: var(--cx-bg); color: var(--cx-text); font-size: 12px; font-family: inherit;
 }
 .cx-note-body { white-space: pre-wrap; margin: 4px 0; font-family: inherit; font-size: 12px; }
+
+/* ReactFlow Controls / MiniMap / Attribution 深浅色主题适配 */
+.react-flow__controls {
+  background: var(--cx-surface);
+  border: 1px solid var(--cx-border);
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: none;
+}
+.react-flow__controls-button {
+  background: var(--cx-surface);
+  color: var(--cx-text);
+  fill: var(--cx-text);
+  border-bottom: 1px solid var(--cx-border);
+}
+.react-flow__controls-button:hover {
+  background: var(--cx-bg);
+}
+.react-flow__controls-button svg {
+  fill: currentColor;
+}
+.react-flow__minimap {
+  background: var(--cx-surface);
+  border: 1px solid var(--cx-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.react-flow__attribution {
+  background: var(--cx-surface);
+  color: var(--cx-muted);
+}
+.react-flow__attribution a {
+  color: var(--cx-muted);
+}

@@ -163,7 +163,13 @@ export function CanvasView({
       >
         <Background gap={18} size={1} />
         <Controls />
-        <MiniMap pannable zoomable />
+        <MiniMap
+          pannable
+          zoomable
+          bgColor="var(--cx-surface)"
+          maskColor="rgba(15, 23, 42, 0.55)"
+          nodeColor="#475569"
+        />
         <FocusController focusNodeId={focusNodeId} focusSeq={focusSeq} />
       </ReactFlow>
     </div>
