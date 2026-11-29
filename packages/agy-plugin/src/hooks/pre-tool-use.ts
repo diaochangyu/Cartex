@@ -2,7 +2,7 @@
 // 1. 拦截模型直接调用 *cartex_app_* 仅画布可调用工具；
 // 2. 拦截写工具与命令行修改 .cartex/**（含 .cartex/.runtime/**），防止路径/软链/补丁/子命令绕过，同时放行只读命令；
 // 3. 拦截写工具与命令行写入存在待审 locked 提议模块（或待审全局规则变更）所覆盖的源码文件。
-import { dirname, isAbsolute, normalize, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { PreToolUseInput, PreToolUseOutput } from "../types.ts";
 import {
   canonicalizePath,
@@ -51,6 +51,8 @@ const MUTATING_VERBS = new Set([
   "install",
   "tee",
   "patch",
+  "rsync",
+  "tar",
 ]);
 const INLINE_INTERPRETERS = new Set(["node", "python", "python3", "ruby", "bun", "tsx", "perl"]);
 const SUBSHELL_BINARIES = new Set(["sh", "bash", "zsh", "dash"]);
@@ -122,7 +124,15 @@ function extractCommandLine(toolArgs: Record<string, unknown>): string {
   return "";
 }
 
-function resolveBaseDir(input: PreToolUseInput): string | undefined {
+const CWD_KEYS = ["cwd", "Cwd", "workdir", "Workdir", "workingDirectory", "working_directory"];
+
+function resolveBaseDir(input: PreToolUseInput, toolArgs?: Record<string, unknown>): string | undefined {
+  if (toolArgs) {
+    for (const key of CWD_KEYS) {
+      const val = toolArgs[key];
+      if (typeof val === "string" && val.trim().length > 0) return val.trim();
+    }
+  }
   if (typeof input.cwd === "string" && input.cwd.trim().length > 0) return input.cwd.trim();
   return resolveWorkspaceRoot(input);
 }
@@ -299,16 +309,133 @@ function tokenReferencesCartex(token: string): boolean {
   return CARTEX_TOKEN_RE.test(token);
 }
 
+/**
+ * 提取 shell 命令中的命令替换子句（`$(...)` 与反引号 `` `...` ``）。
+ * 单引号内不展开命令替换；双引号内和无引号处均会展开。
+ */
+function extractCommandSubstitutions(commandLine: string): string[] {
+  const subs: string[] = [];
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+
+  for (let i = 0; i < commandLine.length; i++) {
+    const ch = commandLine[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle) continue;
+
+    // $(...) 平衡括号提取
+    if (ch === "$" && commandLine[i + 1] === "(") {
+      let depth = 1;
+      let subInSingle = false;
+      let subInDouble = false;
+      let subEscaped = false;
+      const start = i + 2;
+      let j = start;
+      for (; j < commandLine.length && depth > 0; j++) {
+        const c = commandLine[j]!;
+        if (subEscaped) {
+          subEscaped = false;
+          continue;
+        }
+        if (c === "\\" && !subInSingle) {
+          subEscaped = true;
+          continue;
+        }
+        if (c === "'" && !subInDouble) {
+          subInSingle = !subInSingle;
+          continue;
+        }
+        if (c === '"' && !subInSingle) {
+          subInDouble = !subInDouble;
+          continue;
+        }
+        if (!subInSingle && !subInDouble) {
+          if (c === "(") depth++;
+          else if (c === ")") depth--;
+        }
+      }
+      if (depth === 0) {
+        const inner = commandLine.slice(start, j - 1).trim();
+        if (inner) subs.push(inner);
+        i = j - 1;
+      }
+      continue;
+    }
+
+    // 反引号 `...` 提取
+    if (ch === "`") {
+      let inner = "";
+      let j = i + 1;
+      for (; j < commandLine.length; j++) {
+        const c = commandLine[j]!;
+        if (c === "\\" && j + 1 < commandLine.length) {
+          const next = commandLine[j + 1]!;
+          if (next === "`" || next === "$" || next === "\\") {
+            inner += next;
+            j++;
+            continue;
+          }
+        }
+        if (c === "`") break;
+        inner += c;
+      }
+      if (j < commandLine.length && inner.trim()) {
+        subs.push(inner.trim());
+        i = j;
+      }
+    }
+  }
+
+  return subs;
+}
+
+function qualifyTarget(target: string, currentCwd: string): string {
+  if (!currentCwd || isAbsolute(target)) return target;
+  return isAbsolute(currentCwd) ? resolve(currentCwd, target) : normalize(join(currentCwd, target));
+}
+
+function stepCwd(currentCwd: string, dest: string, initialCwd: string): string {
+  if (!dest || dest === "~") return initialCwd;
+  if (isAbsolute(dest)) return resolve(dest);
+  if (!currentCwd) return normalize(dest);
+  return isAbsolute(currentCwd) ? resolve(currentCwd, dest) : normalize(join(currentCwd, dest));
+}
+
 export interface CommandAnalysis {
   mutatesCartex: boolean;
   writtenTargets: string[];
 }
 
 /** 分析 shell 命令：判断是否篡改 `.cartex/`，并提取可能写入的文件路径供待审提议门禁检查。 */
-export function analyzeShellCommand(commandLine: string): CommandAnalysis {
+export function analyzeShellCommand(commandLine: string, initialCwd = "", depth = 0): CommandAnalysis {
   const folded = commandLine.replace(/\\\r?\n/g, " ");
   const writtenTargets: string[] = [];
   let mutatesCartex = false;
+
+  // 0. 递归分析命令替换 $(...) 与反引号 `...`（防 echo $(rm -rf .cartex) 绕过）
+  if (depth < 4) {
+    for (const sub of extractCommandSubstitutions(folded)) {
+      const subRes = analyzeShellCommand(sub, initialCwd, depth + 1);
+      if (subRes.mutatesCartex) mutatesCartex = true;
+      writtenTargets.push(...subRes.writtenTargets);
+    }
+  }
 
   // 1. 跨行脚本/Heredoc/内联解释器整体检查（防止多行 heredoc 或 `-e`/`-c` 绕过）
   if (CARTEX_TOKEN_RE.test(commandLine)) {
@@ -324,14 +451,19 @@ export function analyzeShellCommand(commandLine: string): CommandAnalysis {
     }
   }
 
-  // 2. 逐子句词法分析（追踪 cd .cartex、重定向、命令首词动词，不把 grep/rg 搜索参数误判为动词）
+  // 2. 逐子句词法分析（追踪真实 currentCwd、重定向、命令首词动词，不把 grep/rg 搜索参数误判为动词）
   const segments = splitShellSegments(commandLine);
-  let inCartexCwd = false;
+  let currentCwd = initialCwd;
+  let inCartexCwd = tokenReferencesCartex(currentCwd);
+
+  const pushTarget = (t: string) => {
+    writtenTargets.push(qualifyTarget(t, currentCwd));
+  };
 
   for (const seg of segments) {
     const { tokens, redirectTargets } = tokenizeSegment(seg);
     for (const target of redirectTargets) {
-      writtenTargets.push(target);
+      pushTarget(target);
       if (inCartexCwd || tokenReferencesCartex(target)) {
         mutatesCartex = true;
       }
@@ -342,11 +474,8 @@ export function analyzeShellCommand(commandLine: string): CommandAnalysis {
 
     if (head === "cd") {
       const dest = args.find((a) => !a.startsWith("-")) ?? "";
-      if (tokenReferencesCartex(dest)) {
-        inCartexCwd = true;
-      } else if (dest === "" || (isAbsolute(dest) && !tokenReferencesCartex(dest))) {
-        inCartexCwd = false;
-      }
+      currentCwd = stepCwd(currentCwd, dest, initialCwd);
+      inCartexCwd = tokenReferencesCartex(currentCwd) || tokenReferencesCartex(dest);
       continue;
     }
 
@@ -357,10 +486,10 @@ export function analyzeShellCommand(commandLine: string): CommandAnalysis {
       if (inCartexCwd || anyArgCartex) {
         mutatesCartex = true;
       }
-      if (head === "tee" || head === "touch" || head === "truncate") {
-        writtenTargets.push(...nonFlagArgs);
-      } else if (head === "rm" || head === "mv") {
-        writtenTargets.push(...nonFlagArgs);
+      if (head === "tee" || head === "touch" || head === "truncate" || head === "rm" || head === "mv") {
+        for (const t of nonFlagArgs) pushTarget(t);
+      } else if (head === "rsync" && nonFlagArgs.length >= 2) {
+        pushTarget(nonFlagArgs[nonFlagArgs.length - 1]!);
       }
       continue;
     }
@@ -376,7 +505,7 @@ export function analyzeShellCommand(commandLine: string): CommandAnalysis {
         dest = nonFlagArgs[nonFlagArgs.length - 1];
       }
       if (dest) {
-        writtenTargets.push(dest);
+        pushTarget(dest);
         if (tokenReferencesCartex(dest) || (inCartexCwd && !isAbsolute(dest))) {
           mutatesCartex = true;
         }
@@ -388,7 +517,7 @@ export function analyzeShellCommand(commandLine: string): CommandAnalysis {
       const hasInPlace = args.some((a) => /^-[a-zA-Z]*i/.test(a) || a === "--in-place" || a.startsWith("--in-place="));
       if (hasInPlace) {
         if (inCartexCwd || anyArgCartex) mutatesCartex = true;
-        writtenTargets.push(...nonFlagArgs);
+        for (const t of nonFlagArgs) pushTarget(t);
       }
       continue;
     }
@@ -403,7 +532,7 @@ export function analyzeShellCommand(commandLine: string): CommandAnalysis {
           outTarget = a.slice("--output=".length);
         }
         if (outTarget) {
-          writtenTargets.push(outTarget);
+          pushTarget(outTarget);
           if (inCartexCwd || tokenReferencesCartex(outTarget)) mutatesCartex = true;
         }
       }
@@ -442,7 +571,7 @@ export function analyzeShellCommand(commandLine: string): CommandAnalysis {
     if (SUBSHELL_BINARIES.has(head) && (inCartexCwd || anyArgCartex)) {
       const cIdx = args.indexOf("-c");
       if (cIdx >= 0 && args[cIdx + 1]) {
-        const inner = analyzeShellCommand(args[cIdx + 1]!);
+        const inner = analyzeShellCommand(args[cIdx + 1]!, currentCwd, depth + 1);
         if (inner.mutatesCartex) mutatesCartex = true;
         writtenTargets.push(...inner.writtenTargets);
       }
@@ -535,7 +664,7 @@ export function handlePreToolUse(input: PreToolUseInput): PreToolUseOutput {
     };
   }
 
-  const baseDir = resolveBaseDir(input);
+  const baseDir = resolveBaseDir(input, toolArgs);
   const workspaceRoot = resolveWorkspaceRoot(input);
   const primaryLoc = findCartexDir(baseDir) ?? findCartexDir(workspaceRoot);
 
@@ -543,7 +672,7 @@ export function handlePreToolUse(input: PreToolUseInput): PreToolUseOutput {
   if (COMMAND_TOOL_SUFFIX_RE.test(normalizedName)) {
     const cmd = extractCommandLine(toolArgs);
     if (cmd) {
-      const analysis = analyzeShellCommand(cmd);
+      const analysis = analyzeShellCommand(cmd, baseDir ?? "");
       if (analysis.mutatesCartex) {
         return {
           decision: "deny",

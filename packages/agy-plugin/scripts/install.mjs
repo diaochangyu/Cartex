@@ -42,7 +42,7 @@ function parseArgs(argv) {
 
 function resolveInstallTarget({ scope, target }) {
   if (target) return resolve(target);
-  if (scope === "project") return resolve(process.cwd(), ".agents", "plugins", "cartex");
+  if (scope === "project") return resolve(process.env.INIT_CWD || process.cwd(), ".agents", "plugins", "cartex");
   if (scope === "global") return join(homedir(), ".gemini", "config", "plugins", "cartex");
   throw new Error(`无效的 --scope 值：${scope}（仅支持 project 或 global）`);
 }

@@ -428,4 +428,66 @@ describe("PreToolUse 纵深门禁 [AC:agy-plugin-2]", () => {
       }).decision,
     ).toBe("deny");
   });
+
+  it("[AC:agy-plugin-1] [AC:agy-plugin-2] P6.3 加固：非 Cartex system.yaml 不误拦截、多根 SessionStart/PostInvocation、$(...) 与相对 cd 门禁", () => {
+    // 1. 普通仓库根目录含非 Cartex system.yaml（如 Backstage）不得误判为 cartexDir 而误杀编辑
+    const nonCartexRepo = makeTempDir("cartex-backstage-");
+    writeFileSync(join(nonCartexRepo, "system.yaml"), "apiVersion: backstage.io/v1alpha1\nkind: System\n", "utf8");
+    mkdirSync(join(nonCartexRepo, "src"), { recursive: true });
+    writeFileSync(join(nonCartexRepo, "src", "app.ts"), "export const x = 1;\n", "utf8");
+    expect(
+      handlePreToolUse({
+        workspacePaths: [nonCartexRepo],
+        toolCall: { name: "edit_file", args: { Path: join(nonCartexRepo, "src/app.ts") } },
+      }).decision,
+    ).toBe("allow");
+
+    // 2. 多根工作区 [emptyRepo, cartexRepo] 下 SessionStart 与 PostInvocation 均命中 cartexRepo
+    const emptyRepo = makeTempDir("cartex-multi-empty-");
+    const lockedRepo = createFixtureRepo({ withPendingLockedProposal: true, coreMaturity: "locked" });
+    const ssOut = handleSessionStart({ workspacePaths: [emptyRepo, lockedRepo] });
+    expect(ssOut.injectSteps?.[0]?.systemMessage?.systemMessage).toContain("Cartex 架构地图已激活");
+    const piOut = handlePostInvocation({ workspacePaths: [emptyRepo, lockedRepo] });
+    expect(piOut.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown).toContain("prop-locked-1");
+
+    // 3. 命令替换 $(...) 与反引号均被拦截，但单引号内字面量放行
+    for (const cmd of [
+      "echo $(rm -rf .cartex)",
+      'echo "$(rm -rf .cartex/nodes/core.yaml)"',
+      "echo `rm -rf .cartex`",
+    ]) {
+      expect(
+        handlePreToolUse({
+          workspacePaths: [lockedRepo],
+          toolCall: { name: "run_command", args: { CommandLine: cmd } },
+        }).decision,
+      ).toBe("deny");
+    }
+    expect(
+      handlePreToolUse({
+        workspacePaths: [lockedRepo],
+        toolCall: { name: "run_command", args: { CommandLine: "echo '$(rm -rf .cartex)'" } },
+      }).decision,
+    ).toBe("allow");
+
+    // 4. 相对 cd 与 toolArgs.cwd 均正确追踪，不能绕过待审 locked 提议门禁
+    expect(
+      handlePreToolUse({
+        workspacePaths: [lockedRepo],
+        toolCall: {
+          name: "run_command",
+          args: { CommandLine: "cd packages/core/src && echo x > index.ts" },
+        },
+      }).decision,
+    ).toBe("deny");
+    expect(
+      handlePreToolUse({
+        workspacePaths: [lockedRepo],
+        toolCall: {
+          name: "run_command",
+          args: { CommandLine: "echo x > index.ts", cwd: join(lockedRepo, "packages/core/src") },
+        },
+      }).decision,
+    ).toBe("deny");
+  });
 });

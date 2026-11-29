@@ -41,18 +41,29 @@ export function canonicalizePath(targetPath: string): string {
   }
 }
 
+function isValidCartexDir(dir: string): boolean {
+  const sysPath = join(dir, "system.yaml");
+  if (!existsSync(sysPath) || !statSync(sysPath).isFile()) return false;
+  if (basename(dir) === ".cartex") return true;
+  try {
+    const head = readFileSync(sysPath, "utf8").slice(0, 512);
+    return /^\s*schema\s*:\s*["']?cartex\/v0["']?\s*(?:#.*)?$/m.test(head);
+  } catch {
+    return false;
+  }
+}
+
 /** 从给定的工作区路径向上查找 `.cartex/system.yaml`（绝不隐式读取 process.cwd()）。 */
 export function findCartexDir(workspaceRoot?: string): CartexLocation | null {
   if (!workspaceRoot || workspaceRoot.trim().length === 0) return null;
   const start = canonicalizePath(workspaceRoot);
   const startDir = existsSync(start) && statSync(start).isFile() ? dirname(start) : start;
-  if (existsSync(join(startDir, "system.yaml")) && statSync(join(startDir, "system.yaml")).isFile()) {
+  if (isValidCartexDir(startDir)) {
     return { cartexDir: startDir, repoRoot: dirname(startDir) };
   }
   for (let dir = startDir; ; dir = dirname(dir)) {
     const candidate = join(dir, ".cartex");
-    const sysPath = join(candidate, "system.yaml");
-    if (existsSync(sysPath) && statSync(sysPath).isFile()) {
+    if (isValidCartexDir(candidate)) {
       return { cartexDir: candidate, repoRoot: dir };
     }
     const parent = dirname(dir);

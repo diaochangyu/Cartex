@@ -3,10 +3,20 @@ import type { SessionStartInput, SessionStartOutput } from "../types.ts";
 import { countMisalignedEdges, findCartexDir, loadCartexSnapshot } from "./cartex-state.ts";
 
 export function resolveWorkspaceRoot(input: { workspacePaths?: string[]; cwd?: string }): string | undefined {
-  const firstWorkspace = input.workspacePaths?.find((p) => typeof p === "string" && p.trim().length > 0);
-  if (firstWorkspace) return firstWorkspace;
-  if (typeof input.cwd === "string" && input.cwd.trim().length > 0) return input.cwd;
-  return undefined;
+  const candidates: string[] = [];
+  if (Array.isArray(input.workspacePaths)) {
+    for (const p of input.workspacePaths) {
+      if (typeof p === "string" && p.trim().length > 0) candidates.push(p.trim());
+    }
+  }
+  if (typeof input.cwd === "string" && input.cwd.trim().length > 0) {
+    candidates.push(input.cwd.trim());
+  }
+  // 与 MCP roots/list 保持一致：多根工作区下优先命中包含合法 .cartex/ 的工作区
+  for (const c of candidates) {
+    if (findCartexDir(c)) return c;
+  }
+  return candidates[0];
 }
 
 export function handleSessionStart(input: SessionStartInput): SessionStartOutput {
