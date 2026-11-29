@@ -112,6 +112,22 @@ export function selectCartexDirFromRoots(
   return { cartexDir: join(fallbackRoot, ".cartex"), repoRoot: fallbackRoot };
 }
 
+/** 读取由 Antigravity Hooks 写入的活跃工作区指针文件，校验其指向合法的 Cartex 目录。 */
+export function readActiveWorkspaceFile(filePath: string): { cartexDir: string; repoRoot: string } | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as { cartexDir?: unknown; repoRoot?: unknown };
+    if (typeof parsed.cartexDir !== "string" || !parsed.cartexDir.trim()) return null;
+    const cartexDir = resolve(parsed.cartexDir);
+    if (!isCartexDir(cartexDir)) return null;
+    const repoRoot =
+      typeof parsed.repoRoot === "string" && parsed.repoRoot.trim() ? resolve(parsed.repoRoot) : dirname(cartexDir);
+    return { cartexDir, repoRoot };
+  } catch {
+    return null;
+  }
+}
+
 export function computeMilestoneProgress(graph: IntentGraph): MilestoneProgress[] {
   const out: MilestoneProgress[] = [];
   for (const m of [...graph.milestones.values()].sort((a, b) => a.id.localeCompare(b.id))) {
@@ -172,6 +188,9 @@ export class CartexRuntime {
   private _repoRoot: string;
   private _store: IntentStore;
   readonly canvasHtmlPath?: string;
+  private readonly _activeWorkspaceFile?: string;
+  private _activeWorkspaceMtime = -1;
+  private _rootsActive = false;
 
   // 以时间戳起步，避免进程重启后 version 归 1 导致长连接画布错过轮询更新
   private _version = Date.now();
@@ -180,12 +199,33 @@ export class CartexRuntime {
   private _focusRequest: FocusRequest | undefined;
   private _pendingSync: Promise<void> | null = null;
 
-  constructor(cartexDir: string, repoRoot?: string, canvasHtmlPath?: string) {
+  constructor(cartexDir: string, repoRoot?: string, canvasHtmlPath?: string, activeWorkspaceFile?: string) {
     this._cartexDir = resolve(cartexDir);
     this._repoRoot = resolve(repoRoot ?? dirname(this._cartexDir));
     this._store = new IntentStore(this._cartexDir);
     if (canvasHtmlPath !== undefined) this.canvasHtmlPath = canvasHtmlPath;
+    if (activeWorkspaceFile !== undefined) this._activeWorkspaceFile = resolve(activeWorkspaceFile);
     this._lastDigest = this.computeDiskDigest();
+  }
+
+  markRootsActive(): void {
+    this._rootsActive = true;
+  }
+
+  /** 若配置了活跃工作区指针文件且当前未由 MCP `roots/list` 接管，检测文件变更并切换工作区。 */
+  syncActiveWorkspace(): boolean {
+    if (!this._activeWorkspaceFile || this._rootsActive) return false;
+    if (!existsSync(this._activeWorkspaceFile)) return false;
+    try {
+      const mtime = statSync(this._activeWorkspaceFile).mtimeMs;
+      if (mtime === this._activeWorkspaceMtime) return false;
+      this._activeWorkspaceMtime = mtime;
+      const target = readActiveWorkspaceFile(this._activeWorkspaceFile);
+      if (!target) return false;
+      return this.retarget(target.cartexDir, target.repoRoot);
+    } catch {
+      return false;
+    }
   }
 
   get cartexDir(): string {
@@ -228,6 +268,7 @@ export class CartexRuntime {
     while (this._pendingSync) {
       await this._pendingSync;
     }
+    this.syncActiveWorkspace();
   }
 
   get proposalsDir(): string {
@@ -258,8 +299,9 @@ export class CartexRuntime {
     return this._version;
   }
 
-  /** 读取当前版本号；若磁盘上发生外部修改（如 CLI 或手工编辑），自动递增版本号。 */
+  /** 读取当前版本号；若活跃工作区切换或磁盘上发生外部修改（如 CLI 或手工编辑），自动递增版本号。 */
   getVersion(): number {
+    this.syncActiveWorkspace();
     const digest = this.computeDiskDigest();
     if (digest !== this._lastDigest) {
       this._lastDigest = digest;

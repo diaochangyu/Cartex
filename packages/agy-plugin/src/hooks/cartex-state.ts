@@ -1,6 +1,7 @@
 // 轻量 .cartex/ 状态读取器（仅用 node:* + yaml + picomatch，不依赖 @cartex/core，严格遵守架构边界）。
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import picomatch from "picomatch";
 import { parse as parseYaml } from "yaml";
@@ -68,6 +69,38 @@ export function findCartexDir(workspaceRoot?: string): CartexLocation | null {
     }
     const parent = dirname(dir);
     if (parent === dir) return null;
+  }
+}
+
+/** 解析 Hook 与 MCP Server 共享的活跃工作区指针文件路径（优先 PLUGIN_DATA，其次 ~/.cache/cartex）。 */
+export function resolveActiveWorkspaceFile(): string | null {
+  const raw = process.env.CARTEX_DATA_DIR ?? process.env.PLUGIN_DATA;
+  const dataDir =
+    raw && raw.trim() && !raw.includes("${PLUGIN_DATA}")
+      ? raw.trim()
+      : process.env.VITEST
+        ? null
+        : join(homedir(), ".cache", "cartex");
+  return dataDir ? join(dataDir, "active-workspace.json") : null;
+}
+
+/** 将当前会话命中的合法 Cartex 工作区写入共享指针文件，供全局 MCP Server 在不支持 roots/list 的宿主中自动发现并切换。 */
+export function recordActiveWorkspace(loc: CartexLocation): void {
+  const filePath = resolveActiveWorkspaceFile();
+  if (!filePath) return;
+  try {
+    if (existsSync(filePath)) {
+      const prev = JSON.parse(readFileSync(filePath, "utf8")) as { cartexDir?: string; repoRoot?: string };
+      if (prev.cartexDir === loc.cartexDir && prev.repoRoot === loc.repoRoot) return;
+    }
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(
+      filePath,
+      `${JSON.stringify({ cartexDir: loc.cartexDir, repoRoot: loc.repoRoot, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+      "utf8",
+    );
+  } catch {
+    // 写入指针文件失败不影响 Hook 主逻辑
   }
 }
 

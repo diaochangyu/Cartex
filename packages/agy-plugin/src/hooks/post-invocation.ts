@@ -1,13 +1,14 @@
 // PostInvocation Hook：通过 metadata.user_markdown 向用户内联展示轻量收尾提醒，
 // systemMessage 留空不向模型注入上下文，实现零额外模型轮次提示（见 agy-customizations/docs/hooks.md）。
 import type { PostInvocationInput, PostInvocationOutput } from "../types.ts";
-import { findCartexDir, loadCartexSnapshot } from "./cartex-state.ts";
+import { findCartexDir, loadCartexSnapshot, recordActiveWorkspace } from "./cartex-state.ts";
 import { resolveWorkspaceRoot } from "./session-start.ts";
 
 export function handlePostInvocation(input: PostInvocationInput): PostInvocationOutput {
   const workspaceRoot = resolveWorkspaceRoot(input);
   const loc = findCartexDir(workspaceRoot);
   if (!loc) return {};
+  recordActiveWorkspace(loc);
 
   const snapshot = loadCartexSnapshot(loc.cartexDir);
   const unverifiedLocked: string[] = [];

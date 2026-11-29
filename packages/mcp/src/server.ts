@@ -34,7 +34,7 @@ export const APP_TOOL_NAMES = [
 
 export function createCartexMcpServer(options: CartexServerOptions): CartexMcpInstance {
   const cartexDir = resolveCartexDir(options.cartexDir);
-  const runtime = new CartexRuntime(cartexDir, options.repoRoot, options.canvasHtmlPath);
+  const runtime = new CartexRuntime(cartexDir, options.repoRoot, options.canvasHtmlPath, options.activeWorkspaceFile);
   const server = new McpServer({ name: "cartex", version: "0.0.1" });
 
   server.registerResource(
@@ -70,6 +70,7 @@ export function createCartexMcpServer(options: CartexServerOptions): CartexMcpIn
           if (seq !== syncSeq) return;
           const selected = selectCartexDirFromRoots(roots);
           if (selected) {
+            runtime.markRootsActive();
             runtime.retarget(selected.cartexDir, selected.repoRoot);
           }
         } catch {

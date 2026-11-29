@@ -1,6 +1,6 @@
 // SessionStart Hook：定位目标仓库 .cartex/，注入紧凑架构上下文或无图引导提示。
 import type { SessionStartInput, SessionStartOutput } from "../types.ts";
-import { countMisalignedEdges, findCartexDir, loadCartexSnapshot } from "./cartex-state.ts";
+import { countMisalignedEdges, findCartexDir, loadCartexSnapshot, recordActiveWorkspace } from "./cartex-state.ts";
 
 export function resolveWorkspaceRoot(input: { workspacePaths?: string[]; cwd?: string }): string | undefined {
   const candidates: string[] = [];
@@ -36,6 +36,7 @@ export function handleSessionStart(input: SessionStartInput): SessionStartOutput
     };
   }
 
+  recordActiveWorkspace(loc);
   const snapshot = loadCartexSnapshot(loc.cartexDir);
   const modules = [...snapshot.nodes.values()].filter((n) => n.kind === "module");
   const lockedCount = modules.filter((m) => m.maturity === "locked").length;

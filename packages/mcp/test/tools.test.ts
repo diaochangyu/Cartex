@@ -683,4 +683,57 @@ describe("MCP roots/list workspace auto-discovery", () => {
       rmSync(emptyCwd, { recursive: true, force: true });
     }
   });
+
+  it("[AC:mcp-5] discovers and switches workspace via activeWorkspaceFile when client lacks roots capability", async () => {
+    const emptyCwd = mkdtempSync(join(tmpdir(), "cartex-bridge-cwd-"));
+    const pointerFile = join(emptyCwd, "active-workspace.json");
+    const repoA = createFixtureRepo();
+    const repoB = createFixtureRepo();
+    try {
+      const sysBPath = join(repoB.cartexDir, "system.yaml");
+      writeFileSync(sysBPath, readFileSync(sysBPath, "utf8").replace("name: Demo", "name: BridgedBeta"));
+      writeFileSync(pointerFile, JSON.stringify({ cartexDir: repoA.cartexDir, repoRoot: repoA.repoRoot }));
+
+      const { server, runtime } = createCartexMcpServer({
+        cartexDir: emptyCwd,
+        allowDynamicRoots: true,
+        activeWorkspaceFile: pointerFile,
+      });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+
+      // 客户端不声明 roots 能力（模拟 Antigravity MCP 客户端）
+      client = new Client({ name: "no-roots-client", version: "0.0.1" });
+      await client.connect(clientTransport);
+
+      const overviewA = await client.callTool({ name: "cartex_overview", arguments: {} });
+      expect(overviewA.isError).toBeFalsy();
+      expect((overviewA.structuredContent as { system: { name: string } }).system.name).toBe("Demo");
+      expect(runtime.repoRoot).toBe(repoA.repoRoot);
+
+      // 模拟 Hook 切换活跃工作区到 repoB（确保 mtime 变化）
+      const stateA = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
+      const versionA = (stateA.structuredContent as { version: number }).version;
+      await new Promise((r) => setTimeout(r, 15));
+      writeFileSync(pointerFile, JSON.stringify({ cartexDir: repoB.cartexDir, repoRoot: repoB.repoRoot }));
+
+      const stateB = await client.callTool({ name: "cartex_app_get_state", arguments: { sinceVersion: versionA } });
+      expect(stateB.isError).toBeFalsy();
+      expect((stateB.structuredContent as { changed: boolean; state: { repoRoot: string; system: { name: string } } })).toMatchObject({
+        changed: true,
+        state: {
+          repoRoot: repoB.repoRoot,
+          system: { name: "BridgedBeta" },
+        },
+      });
+    } finally {
+      if (client) {
+        await client.close();
+        client = null;
+      }
+      repoA.cleanup();
+      repoB.cleanup();
+      rmSync(emptyCwd, { recursive: true, force: true });
+    }
+  });
 });

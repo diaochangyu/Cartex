@@ -120,4 +120,6 @@ export interface CartexServerOptions {
   canvasHtmlPath?: string;
   /** 是否在客户端完成 initialize 后通过 MCP `roots/list` 与 `roots/list_changed` 动态发现和切换工作区。 */
   allowDynamicRoots?: boolean;
+  /** 可选活跃工作区指针文件路径（由 Antigravity Hooks 写入，供不支持 `roots/list` 的宿主动态发现工作区）。 */
+  activeWorkspaceFile?: string;
 }

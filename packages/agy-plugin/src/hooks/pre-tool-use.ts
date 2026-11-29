@@ -11,6 +11,7 @@ import {
   loadCartexSnapshot,
   matchesAnyPathPattern,
   matchOwnedModules,
+  recordActiveWorkspace,
 } from "./cartex-state.ts";
 import { resolveWorkspaceRoot } from "./session-start.ts";
 
@@ -667,6 +668,7 @@ export function handlePreToolUse(input: PreToolUseInput): PreToolUseOutput {
   const baseDir = resolveBaseDir(input, toolArgs);
   const workspaceRoot = resolveWorkspaceRoot(input);
   const primaryLoc = findCartexDir(baseDir) ?? findCartexDir(workspaceRoot);
+  if (primaryLoc) recordActiveWorkspace(primaryLoc);
 
   // 门禁 2：拦截命令行直接修改 .cartex/**（含 .cartex/.runtime/**）以及写入待审 locked 模块源码
   if (COMMAND_TOOL_SUFFIX_RE.test(normalizedName)) {
