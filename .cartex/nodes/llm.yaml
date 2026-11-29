@@ -1,6 +1,6 @@
 kind: external
 name: LLM
-summary: 反向生成时用于命名模块、写职责、链接文档；评测时作为独立评判模型。
+summary: 反向生成时用于命名模块、写职责、链接文档；评测时作为独立评判与盲测预测模型。由宿主 Agent / 独立子代理（经任务包协议）或注入的 LlmCompleter 提供，不内置 HTTP 模型 SDK。
 packages: []
 origin: human
 reviewed: true

@@ -8,7 +8,7 @@ axes: { layer: foundation }
 paths: ["packages/core/src/**", "packages/core/test/**", "packages/core/vitest.config.ts"]
 public: ["packages/core/src/index.ts"]
 interfaces:
-  - { id: schema, level: L0, summary: "cartex/v0 的全部类型定义与校验，以及现实图、覆盖矩阵等跨包共享的数据结构" }
+  - { id: schema, level: L0, summary: "cartex/v0 的全部类型定义与校验（含 docs 文档链接），以及现实图、文件图、覆盖矩阵、反向生成与评测任务包等跨包共享的数据结构" }
   - { id: store, level: L0, summary: "读写 .cartex/ 目录，保证一实体一文件与 ID 不可变" }
   - { id: graph, level: L0, summary: "切片、影响范围、过期传播、契约对齐检查、规则检测" }
   - { id: reconcile, level: L0, summary: "意图图与现实图对账，产出差异列表" }
