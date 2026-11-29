@@ -1,7 +1,9 @@
 via: call
 uses:
+  - scan
   - verify
 origin: human
 reviewed: true
 aligned:
+  scan: 84497b572522
   verify: fe00ac8000a9

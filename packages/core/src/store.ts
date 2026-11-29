@@ -1,5 +1,5 @@
 // 读取 `.cartex/` 为内存中的意图图，并按"一实体一文件"写回（ADR-0002）。
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parse, stringify } from "yaml";
 import type { z } from "zod";
@@ -304,6 +304,14 @@ export class IntentStore {
     this.write(`nodes/${node.id}.yaml`, stringify(content));
   }
 
+  /** 删除节点文件；节点不存在时报错。权限控制（如仅允许删除 draft 或撤回）由上层负责。 */
+  deleteNode(id: string): void {
+    NodeIdSchema.parse(id);
+    const full = join(this.root, "nodes", `${id}.yaml`);
+    if (!existsSync(full)) throw new CartexError("not-found", `节点 ${id} 不存在，无法删除`);
+    rmSync(full);
+  }
+
   createEdge(edge: CartexEdge): void {
     this.checkEdgeId(edge);
     if (existsSync(join(this.root, "edges", `${edge.id}.yaml`))) {
@@ -338,6 +346,14 @@ export class IntentStore {
   private writeEdge(edge: CartexEdge): void {
     const content = EDGE_FILE_SCHEMAS[edge.kind].parse(withoutKeys(edge, ["id", "kind", "from", "to"]));
     this.write(`edges/${edge.id}.yaml`, stringify(content));
+  }
+
+  /** 删除依赖文件；依赖不存在时报错。 */
+  deleteEdge(id: string): void {
+    if (!parseEdgeId(id)) throw new CartexError("invalid-id", `依赖 ID ${id} 格式无效`);
+    const full = join(this.root, "edges", `${id}.yaml`);
+    if (!existsSync(full)) throw new CartexError("not-found", `依赖 ${id} 不存在，无法删除`);
+    rmSync(full);
   }
 
   /**

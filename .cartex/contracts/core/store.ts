@@ -8,8 +8,10 @@ export interface CoreStoreContract {
     saveSystem(system: System): void;
     createNode(node: CartexNode): void;
     updateNode(id: string, node: CartexNode): void;
+    deleteNode(id: string): void;
     createEdge(edge: CartexEdge): void;
     updateEdge(id: string, edge: CartexEdge): void;
+    deleteEdge(id: string): void;
     align(edgeIds: readonly string[] | "all-edges", mode?: "all" | "missing"): string[];
     saveMilestone(milestone: Milestone): void;
     saveNote(note: Note): void;

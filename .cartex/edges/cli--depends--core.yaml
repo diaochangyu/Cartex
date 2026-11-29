@@ -6,6 +6,6 @@ uses:
 origin: ai
 reviewed: true
 aligned:
-  schema: a28f9bd85eef
-  store: 4fa5ebdd16a4
+  schema: 97c61edf090b
+  store: 2a8d7c35a1f2
   graph: 51fce20b80e7

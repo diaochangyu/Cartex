@@ -114,6 +114,16 @@ describe("store", () => {
     const appA = store.read().graph.nodes.get("app-a")!;
     expect(() => store.updateNode("app-a", { ...appA, origin: "ai" })).toThrow(/来源/);
   });
+
+  it("[AC:core-2] deletes existing nodes and edges and throws when missing", () => {
+    const store = new IntentStore(tempCopy());
+    store.deleteEdge("app-a--depends--base-lib");
+    expect(store.read().graph.edges.has("app-a--depends--base-lib")).toBe(false);
+    expect(() => store.deleteEdge("app-a--depends--base-lib")).toThrow(/不存在/);
+    store.deleteNode("app-b");
+    expect(store.read().graph.nodes.has("app-b")).toBe(false);
+    expect(() => store.deleteNode("app-b")).toThrow(/不存在/);
+  });
 });
 
 describe("detectRenames", () => {

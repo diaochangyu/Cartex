@@ -1,5 +1,6 @@
 // core#schema（L2 契约）：cartex/v0 的全部实体类型、文档锚点工具与跨包共享的数据结构。
 import type {
+  CanvasState,
   CartexEdge,
   CartexNode,
   CoverageMatrix,
@@ -18,16 +19,27 @@ import type {
   InferTask,
   IntentGraph,
   Issue,
+  LayoutData,
   LlmCompleter,
   MarkdownHeading,
   Milestone,
+  MilestoneGap,
+  MilestoneProgress,
   Note,
+  Proposal,
+  ProposalDecision,
+  ProposalOp,
+  ProposalReview,
+  ProposalStatus,
+  ProposalZone,
   RealityGraph,
   Rule,
   System,
+  VerifyNodeOutcome,
 } from "../../../packages/core/src/index.ts";
 
 export type {
+  CanvasState,
   CartexEdge,
   CartexNode,
   CoverageMatrix,
@@ -46,13 +58,23 @@ export type {
   InferTask,
   IntentGraph,
   Issue,
+  LayoutData,
   LlmCompleter,
   MarkdownHeading,
   Milestone,
+  MilestoneGap,
+  MilestoneProgress,
   Note,
+  Proposal,
+  ProposalDecision,
+  ProposalOp,
+  ProposalReview,
+  ProposalStatus,
+  ProposalZone,
   RealityGraph,
   Rule,
   System,
+  VerifyNodeOutcome,
 };
 
 export interface CoreSchemaContract {
