@@ -18,6 +18,7 @@ import {
   type ImpactEntry,
   type ImpactResult,
   type IntentGraph,
+  type McpModelToolProtocol,
   type Note,
   type NoteTarget,
   type ProposalOp,
@@ -183,36 +184,38 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
           }
         }
 
+        const structured = {
+          system: graph.system,
+          nodes: nodes.map((n) => ({
+            id: n.id,
+            kind: n.kind,
+            name: n.name,
+            ...(n.kind === "module" ? { maturity: n.maturity, axes: n.axes } : {}),
+            reviewed: n.reviewed,
+          })),
+          alignment: {
+            misalignedCount: alignment.misaligned.length,
+            shouldBeStale: alignment.shouldBeStale,
+            misalignedDraft: alignment.misalignedDraft,
+          },
+          milestones,
+          pendingProposals: pendingProposals.length,
+          appliedProposals: appliedProposals.length,
+          openNotes: openNotes.length,
+          ...(rec
+            ? {
+                reconcileSummary: {
+                  counts: rec.counts,
+                  ownedRatio: rec.coverage.ownedRatio,
+                  blockedFromVerified: rec.blockedFromVerified,
+                },
+              }
+            : {}),
+        } satisfies McpModelToolProtocol["cartex_overview"]["output"];
+
         return {
           content: [{ type: "text", text: lines.join("\n") }],
-          structuredContent: {
-            system: graph.system,
-            nodes: nodes.map((n) => ({
-              id: n.id,
-              kind: n.kind,
-              name: n.name,
-              ...(n.kind === "module" ? { maturity: n.maturity, axes: n.axes } : {}),
-              reviewed: n.reviewed,
-            })),
-            alignment: {
-              misalignedCount: alignment.misaligned.length,
-              shouldBeStale: alignment.shouldBeStale,
-              misalignedDraft: alignment.misalignedDraft,
-            },
-            milestones,
-            pendingProposals: pendingProposals.length,
-            appliedProposals: appliedProposals.length,
-            openNotes: openNotes.length,
-            ...(rec
-              ? {
-                  reconcileSummary: {
-                    counts: rec.counts,
-                    ownedRatio: rec.coverage.ownedRatio,
-                    blockedFromVerified: rec.blockedFromVerified,
-                  },
-                }
-              : {}),
-          },
+          structuredContent: structured,
         };
       } catch (e) {
         return errResult(e);
@@ -251,12 +254,14 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
             relatedProposals.map((p) => `- ${p.id}（${p.zone}/${p.status}）：${p.reason}`).join("\n");
         }
 
+        const structured = {
+          slice: s,
+          relatedProposals: relatedProposals.map((p) => ({ id: p.id, zone: p.zone, status: p.status, reason: p.reason })),
+        } satisfies McpModelToolProtocol["cartex_slice"]["output"];
+
         return {
           content: [{ type: "text", text: md }],
-          structuredContent: {
-            slice: s,
-            relatedProposals: relatedProposals.map((p) => ({ id: p.id, zone: p.zone, status: p.status, reason: p.reason })),
-          },
+          structuredContent: structured,
         };
       } catch (e) {
         return errResult(e);
@@ -469,16 +474,18 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
         ]
           .filter(Boolean)
           .join("\n");
+        const structured = {
+          focus: focusReq.focus,
+          mode: focusReq.mode,
+          version,
+          nodeCount: graph.nodes.size,
+          edgeCount: graph.edges.size,
+          pendingProposals: pendingCount,
+        } satisfies McpModelToolProtocol["cartex_canvas"]["output"];
+
         return {
           content: [{ type: "text", text: summary }],
-          structuredContent: {
-            focus: focusReq.focus,
-            mode: focusReq.mode,
-            version,
-            nodeCount: graph.nodes.size,
-            edgeCount: graph.edges.size,
-            pendingProposals: pendingCount,
-          },
+          structuredContent: structured,
         };
       } catch (e) {
         return errResult(e);

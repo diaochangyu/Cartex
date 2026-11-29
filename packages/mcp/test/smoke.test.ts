@@ -121,11 +121,11 @@ describe("ui:// resource & esbuild stdio smoke test", () => {
         if (v !== undefined && k !== "CARTEX_DIR") cleanEnv[k] = v;
       }
 
-      // 模拟全局插件：不传 --dir、无 CARTEX_DIR、cwd 指向无 .cartex/ 的临时目录
+      // 模拟全局插件：即使启动 cwd 恰好位于 repoA，不传 --dir 时仍允许通过 roots/list 切换至 repoB
       const transport = new StdioClientTransport({
         command: process.execPath,
         args: [DIST_SERVER],
-        cwd: neutralCwd,
+        cwd: repoA.repoRoot,
         env: cleanEnv,
       });
       const client = new Client(

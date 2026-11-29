@@ -1,7 +1,7 @@
 // MCP Server 运行时状态：定位 .cartex/、维护单调版本号、加载运行时快照与构建画布状态。
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CartexError,
@@ -32,14 +32,31 @@ const MATURITY_RANK: Record<Maturity, number> = {
   deprecated: -1,
 };
 
+/**
+ * 判断目录是否为合法的 Cartex 意图图目录：
+ * - 若目录名为 `.cartex` 且包含 `system.yaml`，直接认定；
+ * - 若目录名非 `.cartex`，必须校验 `system.yaml` 声明了 `schema: cartex/v0`，避免把含同名 `system.yaml` 的普通外部仓库误判为 `cartexDir`。
+ */
+function isCartexDir(dir: string): boolean {
+  const sysPath = join(dir, "system.yaml");
+  if (!existsSync(sysPath)) return false;
+  if (basename(dir) === ".cartex") return true;
+  try {
+    const head = readFileSync(sysPath, "utf8").slice(0, 512);
+    return /^\s*schema\s*:\s*["']?cartex\/v0["']?\s*(?:#.*)?$/m.test(head);
+  } catch {
+    return false;
+  }
+}
+
 /** 向上查找已存在的 `.cartex/`（含 `system.yaml`）；找不到时返回 `null`。 */
 export function findExistingCartexDir(inputDir?: string): string | null {
   const start = resolve(inputDir ?? process.cwd());
-  if (existsSync(join(start, "system.yaml"))) return start;
-  if (existsSync(join(start, ".cartex", "system.yaml"))) return join(start, ".cartex");
+  if (isCartexDir(start)) return start;
+  if (isCartexDir(join(start, ".cartex"))) return join(start, ".cartex");
   for (let dir = start; ; dir = dirname(dir)) {
     const candidate = join(dir, ".cartex");
-    if (existsSync(join(candidate, "system.yaml"))) return candidate;
+    if (isCartexDir(candidate)) return candidate;
     if (dirname(dir) === dir) return null;
   }
 }
@@ -61,7 +78,7 @@ function parseFileRootUri(uri: string): string | null {
 
 /**
  * 从 MCP `roots/list` 返回的根 URI 列表中选择目标工作区：
- * 1. 优先命中根目录直接包含 `system.yaml` 或 `.cartex/system.yaml` 的 root；
+ * 1. 优先命中根目录直接是合法 Cartex 目录或包含 `.cartex/system.yaml` 的 root；
  * 2. 其次命中向上能查找到 `.cartex/system.yaml` 的 root；
  * 3. 若均未建图，则回退到首个合法 `file://` root（便于后续创建或提示）。
  */
@@ -76,10 +93,10 @@ export function selectCartexDirFromRoots(
   if (localPaths.length === 0) return null;
 
   for (const p of localPaths) {
-    if (existsSync(join(p, "system.yaml"))) {
+    if (isCartexDir(p)) {
       return { cartexDir: p, repoRoot: dirname(p) };
     }
-    if (existsSync(join(p, ".cartex", "system.yaml"))) {
+    if (isCartexDir(join(p, ".cartex"))) {
       return { cartexDir: join(p, ".cartex"), repoRoot: p };
     }
   }
@@ -206,9 +223,9 @@ export class CartexRuntime {
     this._pendingSync = tracked;
   }
 
-  /** 等待进行中的工作区同步（若有）完成。 */
+  /** 等待进行中的工作区同步（若有）完成；使用 while 防止并发 roots/list_changed 导致旧同步早退唤醒。 */
   async waitForReady(): Promise<void> {
-    if (this._pendingSync) {
+    while (this._pendingSync) {
       await this._pendingSync;
     }
   }
@@ -269,6 +286,9 @@ export class CartexRuntime {
   }
 
   saveLayout(layout: LayoutData): void {
+    if (!existsSync(join(this.cartexDir, "system.yaml"))) {
+      throw new CartexError("not-found", `当前工作区尚未初始化意图图（缺少 ${join(this.cartexDir, "system.yaml")}），无法保存 layout.json`);
+    }
     mkdirSync(this.cartexDir, { recursive: true });
     writeFileSync(this.layoutPath, `${JSON.stringify(layout, null, 2)}\n`, "utf8");
     this.bumpVersion();

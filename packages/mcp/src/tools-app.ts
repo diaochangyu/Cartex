@@ -11,6 +11,7 @@ import {
   hasErrors,
   isUsingEdge,
   validate,
+  type McpAppToolProtocol,
   type Note,
 } from "@cartex/core";
 import { reviewProposal } from "./proposals.ts";
@@ -43,15 +44,17 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
         await runtime.waitForReady();
         const version = runtime.getVersion();
         if (sinceVersion !== undefined && sinceVersion === version) {
+          const unchanged = { changed: false, version } satisfies McpAppToolProtocol["cartex_app_get_state"]["output"];
           return {
             content: [{ type: "text", text: "unchanged" }],
-            structuredContent: { changed: false, version },
+            structuredContent: unchanged,
           };
         }
         const state = runtime.buildCanvasState();
+        const changed = { changed: true, version: state.version, state } satisfies McpAppToolProtocol["cartex_app_get_state"]["output"];
         return {
           content: [{ type: "text", text: `changed (version ${state.version})` }],
-          structuredContent: { changed: true, version: state.version, state },
+          structuredContent: changed,
         };
       } catch (e) {
         return errResult(e);

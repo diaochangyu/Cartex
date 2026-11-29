@@ -17,7 +17,9 @@ function readFlag(name: string): string | undefined {
 const explicitDir = readFlag("dir") ?? process.env.CARTEX_DIR;
 const cwdCartexDir = explicitDir === undefined ? findExistingCartexDir(process.cwd()) : null;
 const dir = explicitDir ?? cwdCartexDir ?? process.cwd();
-const allowDynamicRoots = explicitDir === undefined && cwdCartexDir === null;
+// 未显式指定 --dir / CARTEX_DIR 时始终允许通过 MCP roots/list 与 roots/list_changed 动态发现和切换工作区；
+// cwdCartexDir 仅作客户端不支持 roots 或返回空根时的初始兜底。
+const allowDynamicRoots = explicitDir === undefined;
 const canvasHtmlPath = readFlag("canvas-html") ?? process.env.CARTEX_CANVAS_HTML;
 
 const { server } = createCartexMcpServer({

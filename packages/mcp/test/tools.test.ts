@@ -555,7 +555,10 @@ describe("P4.5 security & boundary hardening regressions", () => {
       },
     });
     expect(propRes.isError).toBeFalsy();
-    const proposalId = (propRes.structuredContent as { proposal: { id: string } }).proposal.id;
+    const proposed = (propRes.structuredContent as { proposal: Record<string, unknown> }).proposal;
+    const proposalId = proposed.id as string;
+    // cartex_propose 返回体亦裁剪 rollbackSnapshots
+    expect("rollbackSnapshots" in proposed).toBe(false);
 
     // 磁盘上的提议保留完整 rollbackSnapshots
     expect(runtime.readProposal(proposalId)?.rollbackSnapshots).toBeTruthy();
@@ -568,12 +571,13 @@ describe("P4.5 security & boundary hardening regressions", () => {
     expect(listed).toBeTruthy();
     expect("rollbackSnapshots" in listed!).toBe(false);
 
-    // 一键撤回仍正常工作
+    // 一键撤回仍正常工作，且返回体亦裁剪 rollbackSnapshots
     const revertRes = await client.callTool({
       name: "cartex_app_review_proposal",
       arguments: { proposalId, decision: "revert" },
     });
     expect(revertRes.isError).toBeFalsy();
+    expect("rollbackSnapshots" in (revertRes.structuredContent as { proposal: Record<string, unknown> }).proposal).toBe(false);
     expect(runtime.store.read().graph.nodes.get("app")?.summary).not.toBe("更新后的 app 摘要");
   });
 });
@@ -583,13 +587,18 @@ describe("MCP roots/list workspace auto-discovery", () => {
     const base = mkdtempSync(join(tmpdir(), "cartex-roots-unit-"));
     try {
       const emptyRoot = join(base, "no-cartex");
+      const nonCartexSystemRepo = join(base, "backstage-repo");
       const spacedRepo = join(base, "my workspace repo");
       mkdirSync(emptyRoot, { recursive: true });
+      mkdirSync(nonCartexSystemRepo, { recursive: true });
+      writeFileSync(join(nonCartexSystemRepo, "system.yaml"), "apiVersion: backstage.io/v1alpha1\nkind: System\n");
       mkdirSync(join(spacedRepo, ".cartex"), { recursive: true });
       writeFileSync(join(spacedRepo, ".cartex", "system.yaml"), "schema: cartex/v0\nname: Spaced\nsummary: s\n");
 
+      // 含非 Cartex system.yaml 的普通仓库不会被误判为 cartexDir
       const picked = selectCartexDirFromRoots([
         { uri: "https://example.com/ignored" },
+        { uri: pathToFileURL(nonCartexSystemRepo).href },
         { uri: pathToFileURL(emptyRoot).href },
         { uri: pathToFileURL(spacedRepo).href },
       ]);
@@ -598,11 +607,11 @@ describe("MCP roots/list workspace auto-discovery", () => {
         repoRoot: spacedRepo,
       });
 
-      // 当所有 root 均无 .cartex/ 时回退到首个合法 file:// root
-      const fallback = selectCartexDirFromRoots([{ uri: pathToFileURL(emptyRoot).href }]);
+      // 当所有 root 均无 .cartex/（仅含普通 system.yaml）时回退到首个合法 file:// root/.cartex
+      const fallback = selectCartexDirFromRoots([{ uri: pathToFileURL(nonCartexSystemRepo).href }]);
       expect(fallback).toEqual({
-        cartexDir: join(emptyRoot, ".cartex"),
-        repoRoot: emptyRoot,
+        cartexDir: join(nonCartexSystemRepo, ".cartex"),
+        repoRoot: nonCartexSystemRepo,
       });
 
       // 无合法 file:// URI 时返回 null

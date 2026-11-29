@@ -609,7 +609,7 @@ export function submitProposal(
     runtime.writeProposal(proposal);
     runtime.bumpVersion();
     return {
-      proposal,
+      proposal: stripRollbackSnapshots(proposal),
       stalePropagated,
       message: `提议 ${id} 仅涉及 draft 区域，已生效并标记为待审（reviewed: false），可在画布中审阅或一键撤回。`,
     };
@@ -632,6 +632,12 @@ export function submitProposal(
     stalePropagated: [],
     message: `提议 ${id} 涉及 locked 区域、契约或全局规则，已存入待审队列（.cartex/.runtime/proposals/${id}.json），等待人在画布中批准后生效。`,
   };
+}
+
+function stripRollbackSnapshots(proposal: Proposal): Proposal {
+  if (proposal.rollbackSnapshots === undefined) return proposal;
+  const { rollbackSnapshots: _omit, ...slim } = proposal;
+  return slim;
 }
 
 function markProposalEntitiesReviewed(runtime: CartexRuntime, ops: readonly ProposalOp[]): void {
@@ -692,7 +698,7 @@ export function reviewProposal(
     };
     runtime.writeProposal(updated);
     runtime.bumpVersion();
-    return { proposal: updated, stalePropagated: [], message: `已一键撤回提议 ${proposal.id} 并恢复相关文件。` };
+    return { proposal: stripRollbackSnapshots(updated), stalePropagated: [], message: `已一键撤回提议 ${proposal.id} 并恢复相关文件。` };
   }
 
   if (input.decision === "reject") {
@@ -716,7 +722,7 @@ export function reviewProposal(
     };
     runtime.writeProposal(updated);
     runtime.bumpVersion();
-    return { proposal: updated, stalePropagated: [], message: `已驳回提议 ${proposal.id}。` };
+    return { proposal: stripRollbackSnapshots(updated), stalePropagated: [], message: `已驳回提议 ${proposal.id}。` };
   }
 
   // approve 或 approve_partial
@@ -738,7 +744,7 @@ export function reviewProposal(
     };
     runtime.writeProposal(updated);
     runtime.bumpVersion();
-    return { proposal: updated, stalePropagated: [], message: `已审阅确认 draft 提议 ${proposal.id}，相关实体已标记为 reviewed: true。` };
+    return { proposal: stripRollbackSnapshots(updated), stalePropagated: [], message: `已审阅确认 draft 提议 ${proposal.id}，相关实体已标记为 reviewed: true。` };
   }
 
   if (proposal.status !== "pending") {
