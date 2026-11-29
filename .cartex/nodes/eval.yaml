@@ -1,7 +1,7 @@
 kind: module
 name: Eval
 summary: 反向生成的自动评测：结构正确性（L1）、官方文档对齐独立盲评（L2）、Git 历史变更回放（L3）三层指标。
-maturity: draft
+maturity: locked
 origin: human
 reviewed: true
 axes: { layer: analysis }
@@ -11,6 +11,6 @@ interfaces:
   - { id: run, level: L2, contract: contracts/eval/run.ts, summary: "运行 L1 结构检查、L2 官方文档盲评、L3 历史提交回放三层评测，支持导出盲测任务包与本地真值判分" }
 verify_cmd: pnpm --filter @cartex/eval exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
 criteria:
-  - { id: eval-1, confirmed: false, text: "L1 纯确定性检验意图图校验、认领覆盖率、零认领冲突、非空 paths、可观测依赖精确一致以及 docs 文件与标题锚点有效率" }
-  - { id: eval-2, confirmed: false, text: "L2 导出架构文档盲评任务包并汇总独立评判结果；当 judgeId 与 generatorId 相同时在报告中发出非独立评判警告" }
-  - { id: eval-3, confirmed: false, text: "L3 从 Git 历史抽取有效提交，计算公开入口变更的影响范围命中率，并生成不含真实 diff 的盲测预测任务包与真值 F1 判分" }
+  - { id: eval-1, confirmed: true, text: "L1 纯确定性检验意图图校验、认领覆盖率、零认领冲突、非空 paths、可观测依赖精确一致以及 docs 文件与标题锚点有效率" }
+  - { id: eval-2, confirmed: true, text: "L2 导出架构文档盲评任务包并汇总独立评判结果；当 judgeId 与 generatorId 相同时在报告中发出非独立评判警告" }
+  - { id: eval-3, confirmed: true, text: "L3 从 Git 历史抽取有效提交，计算公开入口变更的影响范围命中率，并生成不含真实 diff 的盲测预测任务包与真值 F1 判分" }

@@ -1,7 +1,7 @@
 kind: module
 name: Probes
 summary: 现实探针：扫描代码依赖得到模块级现实图，读取 JUnit XML 计算验收覆盖矩阵。
-maturity: draft
+maturity: locked
 origin: human
 reviewed: true
 axes: { layer: analysis }
@@ -12,7 +12,7 @@ interfaces:
   - { id: verify, level: L2, contract: contracts/probes/verify.ts, summary: '运行 verify_cmd（JUnit XML 写到环境变量 CARTEX_JUNIT 指定的文件），按测试名中的 [AC:<条款ID>] 产出覆盖矩阵' }
 verify_cmd: pnpm --filter @cartex/probes exec vitest run --reporter=junit --outputFile="$CARTEX_JUNIT"
 criteria:
-  - { id: probes-1, confirmed: false, text: "scanFileGraph 在尚无意图图时确定性输出源码文件、Markdown 文档标题锚点、workspace 包以及解析后的文件级与第三方包引用" }
-  - { id: probes-2, confirmed: false, text: "scan 按节点 paths 认领源码文件，报告认领冲突与未归属文件，并识别静态 import、import type、动态 import 与 require" }
-  - { id: probes-3, confirmed: false, text: "scan 正确汇总模块级依赖与通过 packages 声明的外部节点依赖，并准确记录绕过 public 公开入口的穿透" }
-  - { id: probes-4, confirmed: false, text: "verify 运行 verify_cmd 读取 CARTEX_JUNIT 下的 JUnit XML，按 [AC:<条款ID>] 计算验收覆盖矩阵且不修改成熟度" }
+  - { id: probes-1, confirmed: true, text: "scanFileGraph 在尚无意图图时确定性输出源码文件、Markdown 文档标题锚点、workspace 包以及解析后的文件级与第三方包引用" }
+  - { id: probes-2, confirmed: true, text: "scan 按节点 paths 认领源码文件，报告认领冲突与未归属文件，并识别静态 import、import type、动态 import 与 require" }
+  - { id: probes-3, confirmed: true, text: "scan 正确汇总模块级依赖与通过 packages 声明的外部节点依赖，并准确记录绕过 public 公开入口的穿透" }
+  - { id: probes-4, confirmed: true, text: "verify 运行 verify_cmd 读取 CARTEX_JUNIT 下的 JUnit XML，按 [AC:<条款ID>] 计算验收覆盖矩阵且不修改成熟度" }

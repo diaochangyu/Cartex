@@ -1,7 +1,7 @@
 kind: module
 name: Core
 summary: 意图图的数据结构、读写校验、图计算（切片、影响范围、过期传播）与两图对账。
-maturity: draft
+maturity: locked
 origin: human
 reviewed: true
 axes: { layer: foundation }

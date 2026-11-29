@@ -52,11 +52,16 @@ describe("impact", () => {
     expect(impact(withMaturity(g, { "app-b": "deprecated" }), "base-lib").direct.find((d) => d.node === "app-b")?.effect).toBe("none");
   });
 
-  it("lists probes, infer, eval, mcp, canvas and cli as direct users of core in this repository", () => {
+  it("lists probes, infer, eval (stale) and mcp, canvas, cli (misaligned) as direct users of core in this repository", () => {
     const r = impact(loadRepo(), "core");
-    expect(r.direct.map((s) => s.node)).toEqual(["canvas", "cli", "eval", "infer", "mcp", "probes"]);
-    // 它们目前都是 draft：契约变化时标记为未对齐，成熟度不变（ADR-0013）
-    expect(new Set(r.direct.map((s) => s.effect))).toEqual(new Set(["misaligned"]));
+    expect(r.direct.map((s) => [s.node, s.effect])).toEqual([
+      ["canvas", "misaligned"],
+      ["cli", "misaligned"],
+      ["eval", "stale"],
+      ["infer", "stale"],
+      ["mcp", "misaligned"],
+      ["probes", "stale"],
+    ]);
     expect(r.mayBeAffected.map((m) => m.node)).toEqual(["agy-plugin"]);
   });
 });
