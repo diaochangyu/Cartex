@@ -148,6 +148,37 @@ describe("subpath imports (#*) and workspace exports dist->src fallback", () => 
     const ws = discoverWorkspacePackages(root, listFiles(root));
     expect(ws.size).toBe(0);
   });
+
+  it("resolves root package self-imports via exports dist->src fallback and classifies missing @/* path aliases as unresolved instead of unmapped", () => {
+    const root = mkdtempSync(join(tmpdir(), "cartex-root-self-"));
+    writeFiles(root, {
+      "package.json": JSON.stringify({
+        name: "my-framework",
+        exports: {
+          ".": "./dist/index.js",
+          "./types": { types: "./dist/types/types.d.ts", import: "./dist/types.js" },
+        },
+      }),
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          baseUrl: ".",
+          paths: { "@/*": ["./*"] },
+        },
+      }),
+      "src/index.ts": "export const core = 1;\n",
+      "src/types.ts": "export type Env = {};\n",
+      "adapters/bun/src/index.ts": 'import type { Env } from "my-framework/types"; import "@/styles/generated";\n',
+    });
+
+    const ctx = createResolveContext();
+    expect(resolveSpecifier(root, "adapters/bun/src/index.ts", "my-framework/types", new Map(), new Map(), ctx)).toEqual({
+      type: "file",
+      file: "src/types.ts",
+    });
+    expect(resolveSpecifier(root, "adapters/bun/src/index.ts", "@/styles/generated", new Map(), new Map(), ctx)).toEqual({
+      type: "unresolved",
+    });
+  });
 });
 
 describe("files.ts artifact filtering and scan.ts test-file policy", () => {

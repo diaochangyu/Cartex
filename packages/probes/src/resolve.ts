@@ -19,6 +19,8 @@ export interface ResolveContext {
   tsconfigCache: TsConfigCache;
   /** 目录（相对 repoRoot POSIX，"" 表示根）→ package.json#imports */
   importsCache: Map<string, Record<string, unknown> | null>;
+  /** 根 package.json 自引用包信息（不纳入 workspacePackages，仅用于解析如 hono/types 等自引用）。 */
+  rootPackage?: WorkspacePackage | null;
 }
 
 export function createResolveContext(): ResolveContext {
@@ -342,6 +344,30 @@ function resolveSubpathImport(
   return null;
 }
 
+function getRootPackage(root: string, ctx?: ResolveContext): WorkspacePackage | null {
+  if (ctx && ctx.rootPackage !== undefined) return ctx.rootPackage;
+  const pkgPath = join(root, "package.json");
+  let info: WorkspacePackage | null = null;
+  if (existsSync(pkgPath) && statSync(pkgPath).isFile()) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
+      if (typeof pkg.name === "string" && pkg.name.trim()) {
+        let entry: string | null = null;
+        for (const c of collectEntryCandidates(pkg)) {
+          entry = resolveWithDistFallback(root, ".", c);
+          if (entry) break;
+        }
+        info = { name: pkg.name, dir: ".", ...(entry ? { entry } : {}) };
+        if (pkg.exports !== undefined) workspaceExports.set(info, pkg.exports);
+      }
+    } catch {
+      info = null;
+    }
+  }
+  if (ctx) ctx.rootPackage = info;
+  return info;
+}
+
 /** 外部节点的 packages → 节点 ID。 */
 export function externalPackageMap(intent: IntentGraph): Map<string, NodeId> {
   const out = new Map<string, NodeId>();
@@ -381,16 +407,22 @@ export function resolveSpecifier(
 
   // 1. 优先尝试 tsconfig paths（消除 @/*、~/* 等被误判为 unmapped）
   const tsCfg = findNearestTsConfig(root, fromFile, workspace, ctx?.tsconfigCache);
+  let matchedPathAlias = false;
   if (tsCfg && tsCfg.paths.length > 0) {
-    for (const cand of matchTsConfigPaths(tsCfg, specifier)) {
-      const file = resolvePath(root, cand);
-      if (file) return { type: "file", file };
+    const pathCandidates = matchTsConfigPaths(tsCfg, specifier);
+    if (pathCandidates.length > 0) {
+      matchedPathAlias = true;
+      for (const cand of pathCandidates) {
+        const file = resolvePath(root, cand);
+        if (file) return { type: "file", file };
+      }
     }
   }
 
-  // 2. Workspace 包（支持 exports 子路径、通配符与 dist -> src 回退）
+  // 2. Workspace 包与根包自引用（支持 exports 子路径、通配符与 dist -> src 回退）
   const { name, subpath } = splitPackage(specifier);
-  const ws = workspace.get(name);
+  const rootPkg = getRootPackage(root, ctx);
+  const ws = workspace.get(name) ?? (rootPkg?.name === name ? rootPkg : undefined);
   if (ws) {
     const file = subpath
       ? (resolveExportsSubpath(root, ws, subpath) ??
@@ -398,6 +430,11 @@ export function resolveSpecifier(
           resolvePath(root, join(ws.dir, "src", subpath)))
       : (ws.entry ?? null);
     return file ? { type: "file", file } : { type: "unresolved" };
+  }
+
+  // 若已命中明确的内部路径别名（如 @/*、~/*）但目标文件尚未构建生成，归类为 unresolved 而非第三方 unmapped 包
+  if (matchedPathAlias && (specifier.startsWith("@/") || specifier.startsWith("~/"))) {
+    return { type: "unresolved" };
   }
 
   // 3. tsconfig baseUrl 回退（仅当实际命中仓库内源码文件时）
