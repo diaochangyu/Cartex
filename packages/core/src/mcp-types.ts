@@ -301,7 +301,7 @@ export interface McpModelToolProtocol {
   };
 }
 
-/** 仅画布可调用的 10 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
+/** 仅画布可调用的 11 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
 export interface McpAppToolProtocol {
   cartex_app_get_state: {
     input: { sinceVersion?: number };
@@ -349,5 +349,9 @@ export interface McpAppToolProtocol {
       dependencyCount: number;
       durationMs: number;
     };
+  };
+  cartex_app_verify: {
+    input: { nodeId?: NodeId };
+    output: VerifyRunResult;
   };
 }

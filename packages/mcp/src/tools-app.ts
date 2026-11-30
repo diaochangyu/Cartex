@@ -19,7 +19,7 @@ import { reviewProposal } from "./proposals.ts";
 import type { CartexRuntime } from "./state.ts";
 import { validateNoteTarget } from "./tools-model.ts";
 import { PROPOSAL_ID_PATTERN, type SetMaturityResult } from "./types.ts";
-import { propagateDeprecationStale, syncStalePropagation } from "./verify.ts";
+import { propagateDeprecationStale, runVerify, syncStalePropagation } from "./verify.ts";
 
 export const APP_ONLY_META = { ui: { visibility: ["app"] } } as const;
 
@@ -463,6 +463,36 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
               text: `已完成现实图扫描（源码 ${res.totalFiles} 个，未归属 ${res.unownedFiles} 个，耗时 ${res.durationMs}ms）。`,
             },
           ],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 11. 原地触发探针验真（单节点或全仓，零 AI Token 消耗）
+  server.registerTool(
+    "cartex_app_verify",
+    {
+      title: "运行探针验真",
+      description: "仅画布可调用：原地运行 scan + reconcile + verify_cmd，自动流转成熟度并重新对齐依赖边。",
+      inputSchema: {
+        nodeId: NodeIdSchema.optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ nodeId }) => {
+      try {
+        await runtime.waitForReady();
+        const res = runVerify(runtime, nodeId);
+        const verifiedCount = res.outcomes.filter((o) => o.nextMaturity === "verified").length;
+        const blockedCount = res.outcomes.filter((o) => o.blockedReasons.length > 0).length;
+        const summary = nodeId
+          ? `${nodeId} 验真完成（${res.outcomes[0]?.nextMaturity ?? "未运行"}${res.outcomes[0]?.blockedReasons.length ? `，阻断：${res.outcomes[0].blockedReasons[0]}` : ""}）`
+          : `全仓验真完成：${verifiedCount}/${res.outcomes.length} 个模块 verified${blockedCount > 0 ? `，${blockedCount} 个存在阻断` : ""}`;
+        return {
+          content: [{ type: "text", text: summary }],
           structuredContent: res as unknown as Record<string, unknown>,
         };
       } catch (e) {

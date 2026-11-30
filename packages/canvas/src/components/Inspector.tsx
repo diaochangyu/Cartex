@@ -18,6 +18,8 @@ export interface InspectorProps {
   draftSeed?: NoteDraftSeed | null;
   onRequestNote?: (target: NoteTarget) => void;
   onSelectNode?: (id: string) => void;
+  verifyingTarget?: string | null;
+  onVerifyNode?: (nodeId: string) => void;
   onRefresh: () => Promise<void>;
   onError: (msg: string | null) => void;
 }
@@ -44,6 +46,8 @@ export function Inspector({
   draftSeed,
   onRequestNote,
   onSelectNode,
+  verifyingTarget = null,
+  onVerifyNode,
   onRefresh,
   onError,
 }: InspectorProps) {
@@ -303,6 +307,17 @@ export function Inspector({
                 onClick={() => run(() => bridge.setMaturity({ nodeId: node.id, action: "confirm_no_impact" }))}
               >
                 确认无影响（恢复锁定）
+              </button>
+            ) : null}
+            {onVerifyNode && node.verify_cmd && node.maturity !== "deprecated" ? (
+              <button
+                type="button"
+                className="cx-btn cx-btn-primary"
+                disabled={verifyingTarget !== null}
+                title={`原地运行本模块探针验真（${node.verify_cmd}），通过后自动变绿 verified 并重新对齐`}
+                onClick={() => onVerifyNode(node.id)}
+              >
+                {verifyingTarget === node.id ? "验真中…" : "▶ 运行探针验真"}
               </button>
             ) : null}
             {node.maturity !== "deprecated" ? (

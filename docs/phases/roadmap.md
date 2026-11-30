@@ -1,40 +1,47 @@
-# Cartex 后续阶段路线图（P7.3 之后）
+# Cartex 后续阶段路线图（P8 之后）
 
-本文档记录 P7.3（画布体验精细化与信息可读性升级）完成后的阶段演进优先级与设计边界，供后续规划与评审对齐。
+本文档记录 P8（外部仓库冷启动与任意深度纯容器嵌套）完成后的阶段演进优先级与设计边界，供后续规划与评审对齐。
 
 ---
 
 ## 阶段排序
 
-1. **P7.4 — 自举架构图深化**
-   - 完善 Cartex 自身 `.cartex/` 的子模块拆分、契约覆盖度、里程碑与验证探针颗粒度；
-   - 将日常开发中的架构讨论与变更评审完整跑通在 Cartex 自举工作流内，沉淀真实高频摩擦点。
+1. **P9 — 架构时间轴（Time Machine MVP）+ 防工作区只读脏盘**
+   - 基于 Git 历史对 `.cartex/` 意图图进行只读回放与相邻提交的结构化图级对比（不重跑 `scan`/`verify_cmd`，历史 Schema 单帧容错，完整复用 Cartex 自身 24+ 次 `.cartex/` 演进历史验证）；
+   - 将个人画布视口/临时折叠态下沉至 `.cartex/.runtime/ui-state.json`（仅显式“保存共享布局”时写 `.cartex/layout.json`）；
+   - 消除 `buildCanvasState()` 只读轮询时的隐式写盘副作用（`shouldBeStale` 仅在内存中投影，仅在显式写操作时落盘）。
 
-2. **P8 — 外部仓库冷启动（`cartex infer`）**
-   - 面向尚未维护 `.cartex/` 的既有代码仓库，提供基于静态依赖扫描 + AI 辅助提议的冷启动建图流程；
-   - 解决「首次接入成本高」的核心瓶颈，使外部项目能在数分钟内获得可用的初始意图图与对账基线。
+2. **P10 — 多语言 `LanguageProbe` SPI（TS/JS + Python + Go + Rust + 跨语言契约）**
+   - 在 `@cartex/probes` 抽象 `LanguageProbe` SPI，保留现有 `oxc-parser` 作为 TS/JS 一等公民；
+   - **Tier 1**：基于 Tree-sitter WASM（零原生二进制分发包袱）+ 确定性生态 Resolver 补齐 **Python**（`pyproject.toml`/`__init__.py`/相对导入）、**Go**（`go.mod`/`go.work`/包级依赖）、**Rust**（`Cargo.toml`/`mod` 树/`crate::`）；
+   - **Tier 2 / Tier 3**：预留通用 Tree-sitter + 声明式路径映射扩展口，以及 `index.scip` / 外部探针接入协议（面向 Java/C++/Bazel 等重编译语言）；
+   - 补齐多语言混编仓的「跨语言契约指纹（OpenAPI / Protobuf / Prisma Schema）」实战验证与 `cartex_overview(parent)` 大仓渐进披露。
 
-3. **P9（规划项）— 架构时间轴（Time Machine）**
-   - 排在 P7.4 与 P8 之后：前提是仓库已经积累了一段时间的 `.cartex/` Git 演化历史，回放与对比才具备真实密度与决策价值。
+3. **P11 — 多终端支持、单包分发与 GitHub 开源首秀（`v0.1.0`）**
+   - **跨宿主安全隔离**：按客户端 UI 能力门控 `cartex_app_*` 注册（不支持 MCP Apps 时绝不向 stdio 暴露人权写工具）；
+   - **非 AGY 终端画布降级**：`WebHostBridge` + 按需本地 `127.0.0.1:0` HTTP/SSE 画布服务（一次性 Session Token 防 CSRF，`cartex serve` / `cartex_canvas` 自动拉起浏览器）；
+   - **多终端适配**：Claude Code 原生插件与 Hooks 适配器、Cursor / Codex / VS Code MCP + Skill + Git/CI 门禁；
+   - **开源与免 CLI 安装**：补齐 `LICENSE`、外部版 `README.md`、`.github/workflows/ci.yml`（自举 `cartex validate && cartex scan`）、单包 `cartex` esbuild 分发（解决 `node_modules` 下 `.ts` 无法执行问题）+ GitHub Releases 插件包 + `INSTALL.md` / `npx -y cartex setup --project` 一句话 Agent 自动安装（历史 commit 保留原 Author，无需改写）。
 
 ---
 
-## 架构时间轴（Time Machine）设计备忘
+## P9 架构时间轴（Time Machine）设计备忘
 
 ### 定位与价值边界
-- **核心能力**：基于 Git 历史对 `.cartex/` 意图图进行**只读回放**与**相邻提交/里程碑之间的结构化变更对比**（新增/删除节点、依赖增删、成熟度跃迁、规则变更）。
+- **核心能力**：基于 Git 历史对 `.cartex/` 意图图进行**只读回放**与**相邻提交/里程碑之间的结构化变更对比**（新增/删除节点、依赖增删、成熟度跃迁、契约指纹与规则变更）。
 - **明确边界**：
   - 只回放 `.cartex/` 意图图快照，**不重跑**历史 commit 上的 `cartex scan` 或 `verify_cmd`（避免构建环境漂移、依赖不可复现与耗时失控）；
   - 只读预览态：在历史时间点上禁用所有写操作（提议审阅、成熟度切换、批注写入、布局落盘），仅允许切换回 `HEAD` 后恢复编辑；
-  - 仅在 `.cartex/` 变更提交序列上步进（`git log -- .cartex/`），跳过无关的纯代码提交。
+  - 仅在 `.cartex/` 变更提交序列上步进（`git log -- .cartex/`），跳过无关的纯代码提交；
+  - 历史帧 Schema 宽松容错（早期 YAML 缺省字段自动补齐或单帧标灰跳过，绝不崩掉整条时间轴）；历史已删除节点不在当前 `layout.json` 时自动走 ELK 补位。
 
 ### 最小可行方案（MVP）设计要点
 1. **数据层（`@cartex/mcp` 新增只读查询）**：
    - `git log --format=... -- .cartex/` 拉取最近的意图图变更 commit 列表（含 hash、时间、提交说明）；
-   - 通过 `git show <rev>:.cartex/...` 或 `git archive` 在内存中解析指定 commit 的只读 `IntentGraph` 快照（不污染工作区文件）；
-   - 计算相邻两个快照之间的图级 diff（节点增删/成熟度变化、边增删、契约指纹变化）。
+   - 复用 `git ls-tree` + `git show <rev>:.cartex/...` 在内存中解析指定 commit 的只读 `IntentGraph` 快照（不污染工作区文件）；
+   - 纯函数 `diffIntentGraphs(prev, next)` 计算相邻两个快照之间的图级 diff（节点增删/成熟度变化、边增删、契约指纹变化）。
 2. **画布层（`@cartex/canvas` 只读回放条）**：
-   - 底部或顶部提供轻量时间轴滑块与 commit 列表，顶部显示显眼的「历史只读预览（<short-sha>）· 返回最新」横幅；
+   - 底部或顶部提供轻量时间轴滑块与 commit 列表，顶部显示显眼的「历史只读预览（`<short-sha>`）· 返回最新」横幅；
    - 对比视图复用现有高亮色语义（新增=绿、删除=红虚线、修改=琥珀），点击节点可在 Inspector 查看该时间点的只读契约与条款快照。
 3. **非目标**：
    - 不做基于历史 commit 的交互式 rebase/revert；

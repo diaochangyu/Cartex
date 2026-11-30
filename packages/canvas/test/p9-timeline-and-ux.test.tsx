@@ -10,16 +10,18 @@ vi.mock("@xyflow/react", () => ({
     nodes,
     edges,
     nodesDraggable,
+    onNodeClick,
     children,
   }: {
     nodes: { id: string; data?: { model?: { isParent?: boolean; node?: { name: string } }; onToggleCollapse?: (id: string) => void } }[];
     edges: { id: string; source: string; target: string; label?: string }[];
     nodesDraggable?: boolean;
+    onNodeClick?: (_ev: unknown, node: { id: string }) => void;
     children?: React.ReactNode;
   }) => (
     <div data-testid="rf-mock" data-draggable={String(nodesDraggable ?? true)}>
       {nodes.map((n) => (
-        <div key={n.id} data-testid={`node-${n.id}`}>
+        <div key={n.id} data-testid={`node-${n.id}`} onClick={(ev) => onNodeClick?.(ev, n)}>
           <span>{n.data?.model?.node?.name ?? n.id}</span>
           {n.data?.model?.isParent ? (
             <button type="button" data-testid={`collapse-${n.id}`} onClick={() => n.data?.onToggleCollapse?.(n.id)}>
@@ -351,5 +353,43 @@ describe("P9 Timeline playback, readOnly lock, auto-refresh & ProposalPanel UX",
         ),
       ).toBe(true),
     );
+  });
+
+  it("[AC:canvas-4] triggers in-place cartex_app_verify from Toolbar and Inspector", async () => {
+    const baseState = makeState();
+    const firstMod = baseState.nodes.find((n) => n.kind === "module");
+    if (firstMod && firstMod.kind === "module") {
+      firstMod.maturity = "locked";
+      firstMod.verify_cmd = "pnpm test";
+    }
+    const bridge = new MockHostBridge(baseState);
+
+    render(<CartexCanvasApp bridge={bridge} pollIntervalMs={0} />);
+    await waitFor(() => expect(screen.getByTestId("rf-mock")).toBeTruthy());
+
+    // 1. 顶栏点击全仓验真
+    fireEvent.click(screen.getByRole("button", { name: "▶ 验真" }));
+    await waitFor(() =>
+      expect(
+        bridge.toolCalls.some(
+          (c) => c.name === "cartex_app_verify" && (c.input as { nodeId?: string }).nodeId === undefined,
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() => expect(screen.getByText(/全仓探针验真通过/)).toBeTruthy());
+
+    // 2. 选中节点并在 Inspector 中点击单节点验真
+    if (firstMod) {
+      fireEvent.click(screen.getByTestId(`node-${firstMod.id}`));
+      const nodeVerifyBtn = await screen.findByRole("button", { name: "▶ 运行探针验真" });
+      fireEvent.click(nodeVerifyBtn);
+      await waitFor(() =>
+        expect(
+          bridge.toolCalls.some(
+            (c) => c.name === "cartex_app_verify" && (c.input as { nodeId?: string }).nodeId === firstMod.id,
+          ),
+        ).toBe(true),
+      );
+    }
   });
 });

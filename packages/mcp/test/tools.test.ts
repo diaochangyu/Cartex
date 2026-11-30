@@ -781,4 +781,17 @@ describe("MCP roots/list workspace auto-discovery", () => {
     expect(typeof afterState.realityUpdatedAt).toBe("string");
     expect(Number.isNaN(Date.parse(afterState.realityUpdatedAt!))).toBe(false);
   });
+
+  it("[AC:mcp-2] cartex_app_verify runs probe verification in-place with app-only visibility", async () => {
+    const { client } = await setup();
+    const { tools } = await client.listTools();
+    const verifyAppTool = tools.find((t) => t.name === "cartex_app_verify");
+    expect(verifyAppTool).toBeDefined();
+    expect((verifyAppTool?._meta as { ui?: { visibility?: string[] } } | undefined)?.ui?.visibility).toEqual(["app"]);
+
+    const res = await client.callTool({ name: "cartex_app_verify", arguments: { nodeId: "base" } });
+    expect(res.isError).toBeFalsy();
+    const sc = res.structuredContent as { outcomes: { node: string }[] };
+    expect(Array.isArray(sc.outcomes)).toBe(true);
+  });
 });

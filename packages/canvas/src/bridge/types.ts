@@ -20,6 +20,7 @@ export type AppMarkReviewedOutput = McpAppToolProtocol["cartex_app_mark_reviewed
 export type AppListHistoryOutput = McpAppToolProtocol["cartex_app_list_history"]["output"];
 export type AppGetSnapshotOutput = McpAppToolProtocol["cartex_app_get_snapshot"]["output"];
 export type AppRefreshRealityOutput = McpAppToolProtocol["cartex_app_refresh_reality"]["output"];
+export type AppVerifyOutput = McpAppToolProtocol["cartex_app_verify"]["output"];
 
 export interface HostCapabilities {
   message: boolean;
@@ -40,6 +41,7 @@ export interface HostBridge {
   listHistory?(limit?: number): Promise<AppListHistoryOutput>;
   getHistorySnapshot?(sha: string, prevSha?: string): Promise<AppGetSnapshotOutput>;
   refreshReality?(): Promise<AppRefreshRealityOutput>;
+  verify?(nodeId?: NodeId): Promise<AppVerifyOutput>;
   updateModelContext(text: string, resourceUri?: string): Promise<void>;
   sendMessage(text: string, target?: "current" | "new"): Promise<void>;
   openFile(filePath: string): Promise<void>;

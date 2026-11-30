@@ -26,6 +26,7 @@ import type {
   AppSetMaturityOutput,
   AppUpdateNoteInput,
   AppUpdateNoteOutput,
+  AppVerifyOutput,
   HostBridge,
 } from "./types.ts";
 
@@ -217,6 +218,48 @@ export class MockHostBridge implements HostBridge {
       unownedFiles: this.state.reality?.unownedFiles.length ?? 0,
       dependencyCount: this.state.reality?.dependencies.length ?? 0,
       durationMs: 12,
+    };
+  }
+
+  async verify(nodeId?: NodeId): Promise<AppVerifyOutput> {
+    this.toolCalls.push({ name: "cartex_app_verify", input: nodeId !== undefined ? { nodeId } : {} });
+    const targets = this.state.nodes.filter(
+      (n) => n.kind === "module" && Boolean(n.verify_cmd) && (nodeId === undefined || n.id === nodeId),
+    );
+    const outcomes = targets.map((n) => {
+      if (n.kind !== "module") throw new Error("unreachable");
+      const prev = n.maturity;
+      const unconfirmed = n.criteria.filter((c) => !c.confirmed).map((c) => c.id);
+      const blockedReasons: string[] = [];
+      if (prev === "draft" || prev === "deprecated") {
+        blockedReasons.push(`模块处于 ${prev} 状态，需先锁定`);
+      }
+      if (unconfirmed.length > 0) {
+        blockedReasons.push(`存在未确认的验收条款：${unconfirmed.join("、")}`);
+      }
+      const next = blockedReasons.length === 0 ? "verified" : prev;
+      if (next !== prev) n.maturity = next;
+      return {
+        node: n.id,
+        previousMaturity: prev,
+        nextMaturity: next,
+        changed: next !== prev,
+        blockedReasons,
+        alignedEdges: [],
+      };
+    });
+    this.state.version += 1;
+    return {
+      stalePropagated: [],
+      claimConflicts: [],
+      reconcile: this.state.reconcile ?? {
+        diffs: [],
+        counts: { violation: 0, hint: 0, info: 0 },
+        coverage: { totalFiles: 0, unownedFiles: 0, ownedRatio: 1 },
+        observability: { observable: 0, unobservable: 0, observableRatio: 1 },
+        blockedFromVerified: [],
+      },
+      outcomes,
     };
   }
 

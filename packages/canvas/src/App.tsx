@@ -159,6 +159,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [actionError, setActionError] = useState<string | null>(null);
   const [coldStartBannerDismissed, setColdStartBannerDismissed] = useState(false);
   const [refreshingReality, setRefreshingReality] = useState(false);
+  const [verifyingTarget, setVerifyingTarget] = useState<string | null>(null);
+  const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
 
   // 时间轴历史回放双状态（与实时 state 彻底隔离，以 selectedHistorySha 锚定）
   const [timelineOpen, setTimelineOpen] = useState(false);
@@ -634,6 +636,43 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       setRefreshingReality(false);
     }
   }, [bridge, refreshingReality, refreshNow]);
+
+  const handleVerify = useCallback(
+    async (nodeId?: NodeId) => {
+      if (!bridge.verify || verifyingTarget !== null || timelineOpenRef.current) return;
+      const targetKey = nodeId ?? "__all__";
+      setVerifyingTarget(targetKey);
+      setVerifyNotice(null);
+      try {
+        const res = await bridge.verify(nodeId);
+        setActionError(null);
+        await refreshNow();
+        if (nodeId) {
+          const outcome = res.outcomes[0];
+          if (!outcome) {
+            setVerifyNotice(`${nodeId} 未配置 verify_cmd，未运行探针。`);
+          } else if (outcome.blockedReasons.length > 0) {
+            setVerifyNotice(`${nodeId} 验真未通过（${outcome.nextMaturity}）：${outcome.blockedReasons[0]}`);
+          } else {
+            setVerifyNotice(`${nodeId} 探针验真通过（${outcome.nextMaturity}）。`);
+          }
+        } else {
+          const verified = res.outcomes.filter((o) => o.nextMaturity === "verified").length;
+          const blocked = res.outcomes.filter((o) => o.blockedReasons.length > 0);
+          setVerifyNotice(
+            blocked.length === 0
+              ? `全仓探针验真通过：${verified}/${res.outcomes.length} 个模块 verified（违规 ${res.reconcile.counts.violation}）。`
+              : `全仓验真完成：${verified}/${res.outcomes.length} 个 verified，${blocked.length} 个阻断（如 ${blocked[0]!.node}：${blocked[0]!.blockedReasons[0]}）。`,
+          );
+        }
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setVerifyingTarget(null);
+      }
+    },
+    [bridge, verifyingTarget, refreshNow],
+  );
 
   const persistLayout = useCallback(
     async (nextLayout: LayoutData) => {
@@ -1298,6 +1337,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           draftSeed={isHistoryMode ? null : draftSeed}
           {...(!isHistoryMode ? { onRequestNote: (t: NoteTarget) => openNoteFor(t) } : {})}
           onSelectNode={handleSearchSelectNode}
+          verifyingTarget={verifyingTarget}
+          {...(!isHistoryMode && bridge.verify ? { onVerifyNode: (id: string) => void handleVerify(id) } : {})}
           onRefresh={async () => {
             setActionError(null);
             await refreshNow();
@@ -1638,6 +1679,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         hasPersonalLayoutOverride={Boolean(activeState.hasPersonalLayoutOverride)}
         onSaveSharedLayout={() => void handleSaveSharedLayout()}
         onResetPersonalLayout={() => void handleResetPersonalLayout()}
+        verifying={verifyingTarget !== null}
+        {...(!isHistoryMode && bridge.verify ? { onVerifyAll: () => void handleVerify() } : {})}
         moreMenuOpen={moreMenuOpen}
         onMoreMenuOpenChange={setMoreMenuOpen}
         error={displayError}
@@ -1656,6 +1699,21 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           onSelectSha={handleSelectHistorySha}
           onExitHistory={handleExitTimeline}
         />
+      ) : null}
+
+      {verifyNotice && !isHistoryMode ? (
+        <div className="cx-mode-banner cx-mode-banner-overview" role="status">
+          <strong>探针验真</strong>
+          <span>{verifyNotice}</span>
+          <button
+            type="button"
+            className="cx-btn cx-btn-sm"
+            title="关闭验真结果提示"
+            onClick={() => setVerifyNotice(null)}
+          >
+            ✕
+          </button>
+        </div>
       ) : null}
 
       {modeBanner}

@@ -22,6 +22,8 @@ export interface ToolbarProps {
   hasPersonalLayoutOverride?: boolean;
   onSaveSharedLayout?: () => void;
   onResetPersonalLayout?: () => void;
+  verifying?: boolean;
+  onVerifyAll?: () => void;
   moreMenuOpen?: boolean;
   onMoreMenuOpenChange?: (open: boolean) => void;
   error?: string | null;
@@ -54,6 +56,8 @@ export function Toolbar({
   hasPersonalLayoutOverride = false,
   onSaveSharedLayout,
   onResetPersonalLayout,
+  verifying = false,
+  onVerifyAll,
   moreMenuOpen,
   onMoreMenuOpenChange,
   error,
@@ -239,8 +243,22 @@ export function Toolbar({
                 </button>
               ) : null}
             </div>
-            {!readOnly && (onSaveSharedLayout || (hasPersonalLayoutOverride && onResetPersonalLayout)) ? (
+            {!readOnly && (onVerifyAll || onSaveSharedLayout || (hasPersonalLayoutOverride && onResetPersonalLayout)) ? (
               <div className="cx-more-row">
+                {onVerifyAll ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-primary"
+                    disabled={verifying}
+                    title="原地运行全仓探针验真（cartex_verify），自动流转成熟度并重新对齐"
+                    onClick={() => {
+                      onVerifyAll();
+                      setMenuOpen(false);
+                    }}
+                  >
+                    {verifying ? "验真中…" : "▶ 全仓验真"}
+                  </button>
+                ) : null}
                 {onSaveSharedLayout ? (
                   <button
                     type="button"
@@ -445,6 +463,18 @@ export function Toolbar({
             onClick={onAutoLayout}
           >
             自动布局
+          </button>
+        ) : null}
+
+        {!readOnly && onVerifyAll ? (
+          <button
+            type="button"
+            className="cx-btn cx-btn-primary"
+            disabled={verifying}
+            title="原地运行全仓探针验真（cartex_verify），零 AI Token 消耗"
+            onClick={onVerifyAll}
+          >
+            {verifying ? "验真中…" : "▶ 验真"}
           </button>
         ) : null}
 

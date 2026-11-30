@@ -18,6 +18,7 @@ import type {
   AppSetMaturityOutput,
   AppUpdateNoteInput,
   AppUpdateNoteOutput,
+  AppVerifyOutput,
   HostBridge,
   HostCapabilities,
 } from "./types.ts";
@@ -131,6 +132,10 @@ export class McpAppHostBridge implements HostBridge {
 
   refreshReality(): Promise<AppRefreshRealityOutput> {
     return this.callTool<AppRefreshRealityOutput>("cartex_app_refresh_reality", {});
+  }
+
+  verify(nodeId?: NodeId): Promise<AppVerifyOutput> {
+    return this.callTool<AppVerifyOutput>("cartex_app_verify", nodeId !== undefined ? { nodeId } : {});
   }
 
   async updateModelContext(text: string, resourceUri?: string): Promise<void> {
