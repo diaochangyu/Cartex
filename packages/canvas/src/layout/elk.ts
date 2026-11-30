@@ -27,22 +27,43 @@ export interface LayoutResult {
   representativeOf: Record<NodeId, NodeId>;
 }
 
-const DEFAULT_WIDTH = 210;
-const DEFAULT_HEIGHT = 78;
+export type LayoutDirection = "RIGHT" | "DOWN";
 
-const ROOT_LAYOUT_OPTIONS: Record<string, string> = {
-  "elk.algorithm": "layered",
-  "elk.direction": "RIGHT",
-  "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-  "elk.layered.spacing.nodeNodeBetweenLayers": "64",
-  "elk.spacing.nodeNode": "32",
-  "elk.aspectRatio": "1.6",
-  "elk.padding": "[top=40,left=20,bottom=20,right=20]",
-  "elk.edgeRouting": "ORTHOGONAL",
+export interface ElkLayoutOptions {
+  direction?: LayoutDirection;
+}
+
+const CARD_SIZE: Record<LayoutDirection, { width: number; height: number }> = {
+  RIGHT: { width: 196, height: 68 },
+  DOWN: { width: 156, height: 54 },
 };
 
-const GROUP_LAYOUT_OPTIONS: Record<string, string> = {
-  "elk.padding": "[top=68,left=20,bottom=20,right=20]",
+const ROOT_LAYOUT_OPTIONS_BY_DIR: Record<LayoutDirection, Record<string, string>> = {
+  RIGHT: {
+    "elk.algorithm": "layered",
+    "elk.direction": "RIGHT",
+    "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "64",
+    "elk.spacing.nodeNode": "32",
+    "elk.aspectRatio": "1.6",
+    "elk.padding": "[top=40,left=20,bottom=20,right=20]",
+    "elk.edgeRouting": "ORTHOGONAL",
+  },
+  DOWN: {
+    "elk.algorithm": "layered",
+    "elk.direction": "DOWN",
+    "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "46",
+    "elk.spacing.nodeNode": "20",
+    "elk.aspectRatio": "0.55",
+    "elk.padding": "[top=24,left=16,bottom=24,right=16]",
+    "elk.edgeRouting": "ORTHOGONAL",
+  },
+};
+
+const GROUP_LAYOUT_OPTIONS_BY_DIR: Record<LayoutDirection, Record<string, string>> = {
+  RIGHT: { "elk.padding": "[top=68,left=20,bottom=20,right=20]" },
+  DOWN: { "elk.padding": "[top=44,left=16,bottom=16,right=16]" },
 };
 
 interface ElkInstance {
@@ -52,8 +73,13 @@ type ElkCtor = new () => ElkInstance;
 const ElkClass: ElkCtor = (ELK as unknown as { default?: ElkCtor }).default ?? (ELK as unknown as ElkCtor);
 const elk = new ElkClass();
 
-function savedPositionsOf(layout: LayoutData): Record<string, { x: number; y: number }> {
-  const raw = (layout as { nodes?: unknown }).nodes;
+export function layoutBucketKey(direction: LayoutDirection): "nodes" | "nodesDown" {
+  return direction === "DOWN" ? "nodesDown" : "nodes";
+}
+
+function savedPositionsOf(layout: LayoutData, direction: LayoutDirection): Record<string, { x: number; y: number }> {
+  const bucket = layoutBucketKey(direction);
+  const raw = (layout as Record<string, unknown>)[bucket];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out: Record<string, { x: number; y: number }> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
@@ -137,14 +163,17 @@ export function aggregateCollapsedGraph(
   return { visibleNodes, hiddenNodeIds, visibleEdges, parentIds, representativeOf };
 }
 
-/** 运行 ELK 嵌套布局；默认保留 `layout.json` 中已保存的手动坐标，`forceAutoLayout` 时全部重排。 */
+/** 运行 ELK 嵌套布局；默认保留 `layout.json` 对应方向槽位的手动坐标，`forceAutoLayout` 时全部重排。 */
 export async function computeElkLayout(
   nodes: readonly CartexNode[],
   edges: readonly CartexEdge[],
   layout: LayoutData,
   collapsedIds: ReadonlySet<NodeId> = new Set(),
   forceAutoLayout = false,
+  options?: ElkLayoutOptions,
 ): Promise<LayoutResult> {
+  const direction: LayoutDirection = options?.direction ?? "RIGHT";
+  const cardSize = CARD_SIZE[direction];
   const { visibleNodes, hiddenNodeIds, visibleEdges, parentIds, representativeOf } = aggregateCollapsedGraph(nodes, edges, collapsedIds);
   const visibleSet = new Set(visibleNodes.map((n) => n.id));
   const childrenByParent = new Map<NodeId, CartexNode[]>();
@@ -164,20 +193,20 @@ export async function computeElkLayout(
     if (kids.length > 0) {
       return {
         id: n.id,
-        layoutOptions: GROUP_LAYOUT_OPTIONS,
+        layoutOptions: GROUP_LAYOUT_OPTIONS_BY_DIR[direction],
         children: kids.map(toElkNode),
       };
     }
     return {
       id: n.id,
-      width: DEFAULT_WIDTH,
-      height: DEFAULT_HEIGHT,
+      width: cardSize.width,
+      height: cardSize.height,
     };
   };
 
   const elkGraph: ElkNode = {
     id: "cartex-root",
-    layoutOptions: ROOT_LAYOUT_OPTIONS,
+    layoutOptions: ROOT_LAYOUT_OPTIONS_BY_DIR[direction],
     children: roots.map(toElkNode),
     edges: visibleEdges.map((e) => ({
       id: e.id,
@@ -188,7 +217,7 @@ export async function computeElkLayout(
 
   const laidOut = await elk.layout(elkGraph);
   const positions: Record<NodeId, NodeBox> = {};
-  const saved = forceAutoLayout ? {} : savedPositionsOf(layout);
+  const saved = forceAutoLayout ? {} : savedPositionsOf(layout, direction);
 
   const collect = (parent: ElkNode, parentId?: NodeId) => {
     for (const c of parent.children ?? []) {
@@ -196,8 +225,8 @@ export async function computeElkLayout(
       positions[c.id] = {
         x: manual ? manual.x : Math.round(c.x ?? 0),
         y: manual ? manual.y : Math.round(c.y ?? 0),
-        width: Math.round(c.width ?? DEFAULT_WIDTH),
-        height: Math.round(c.height ?? DEFAULT_HEIGHT),
+        width: Math.round(c.width ?? cardSize.width),
+        height: Math.round(c.height ?? cardSize.height),
         ...(parentId ? { parentId } : {}),
       };
       if (c.children?.length) collect(c, c.id);

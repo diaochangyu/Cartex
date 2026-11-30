@@ -238,4 +238,20 @@ describe("Four view modes & axis filtering", () => {
     });
     expect(propContract.nodes.find((n) => n.id === "base")?.highlight).toBe("proposal");
   });
+
+  it("[AC:canvas-1] supports vertical DOWN layout with compact cards and isolates layout.nodesDown from horizontal layout.nodes", async () => {
+    const state = sampleState();
+    // layout.nodes 有横向手动坐标 { base: { x: 42, y: 88 } }，但 DOWN 模式读 layout.nodesDown，不应被旧横向坐标拉歪
+    const down = await computeElkLayout(state.nodes, state.edges, state.layout, new Set(), false, { direction: "DOWN" });
+    expect(down.positions.base?.width).toBe(156);
+    expect(down.positions.base?.height).toBe(54);
+    expect(down.positions.base?.x === 42 && down.positions.base?.y === 88).toBe(false);
+
+    // 写入 nodesDown 手动坐标后，DOWN 模式保留它而 RIGHT 模式仍保留 layout.nodes
+    const bothLayout = { ...state.layout, nodesDown: { base: { x: 11, y: 22 } } };
+    const downSaved = await computeElkLayout(state.nodes, state.edges, bothLayout, new Set(), false, { direction: "DOWN" });
+    expect(downSaved.positions.base).toMatchObject({ x: 11, y: 22 });
+    const rightSaved = await computeElkLayout(state.nodes, state.edges, bothLayout, new Set(), false, { direction: "RIGHT" });
+    expect(rightSaved.positions.base).toMatchObject({ x: 42, y: 88 });
+  });
 });
