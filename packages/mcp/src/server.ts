@@ -31,6 +31,9 @@ export const APP_TOOL_NAMES = [
   "cartex_app_update_note",
   "cartex_app_save_layout",
   "cartex_app_mark_reviewed",
+  "cartex_app_list_history",
+  "cartex_app_get_snapshot",
+  "cartex_app_refresh_reality",
 ] as const;
 
 export function createCartexMcpServer(options: CartexServerOptions): CartexMcpInstance {

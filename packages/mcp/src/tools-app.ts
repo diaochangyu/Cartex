@@ -14,6 +14,7 @@ import {
   type McpAppToolProtocol,
   type Note,
 } from "@cartex/core";
+import { listCartexHistory, loadCartexSnapshot } from "./history.ts";
 import { reviewProposal } from "./proposals.ts";
 import type { CartexRuntime } from "./state.ts";
 import { validateNoteTarget } from "./tools-model.ts";
@@ -42,6 +43,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     async ({ sinceVersion }) => {
       try {
         await runtime.waitForReady();
+        runtime.onCanvasPoll();
         const version = runtime.getVersion();
         if (sinceVersion !== undefined && sinceVersion === version) {
           const unchanged = { changed: false, version } satisfies McpAppToolProtocol["cartex_app_get_state"]["output"];
@@ -116,6 +118,8 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     async ({ nodeId, action }) => {
       try {
         await runtime.waitForReady();
+        // 入口先将内存投影中的 shouldBeStale 落盘，防止外部改契约后点击 confirm_no_impact 时磁盘仍为 locked/verified 报错
+        syncStalePropagation(runtime);
         const { graph } = runtime.store.read();
         const node = graph.nodes.get(nodeId);
         if (!node || node.kind !== "module") {
@@ -146,6 +150,7 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
           }
           nextMaturity = "locked";
           runtime.store.updateNode(nodeId, { ...node, maturity: "locked", reviewed: true });
+          stalePropagated = syncStalePropagation(runtime);
         } else if (action === "unlock") {
           if (previousMaturity !== "locked" && previousMaturity !== "verified" && previousMaturity !== "stale") {
             throw new CartexError("invalid-state", `模块 ${nodeId} 当前为 ${previousMaturity}，无法解冻为 draft`);
@@ -297,25 +302,49 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
     },
   );
 
-  // 6. 保存 layout.json
+  // 6. 保存画布布局（默认个人态 .runtime/ui-state.json，显式 shared 写 layout.json，或 resetPersonal 清除个人覆盖）
   server.registerTool(
     "cartex_app_save_layout",
     {
       title: "保存画布布局",
-      description: "仅画布可调用：保存节点位置与折叠状态到 .cartex/layout.json。",
+      description:
+        "仅画布可调用：保存节点位置与折叠状态。默认 scope='personal' 写入 .cartex/.runtime/ui-state.json（不污染 git）；scope='shared' 写入 .cartex/layout.json 并清除个人覆盖；resetPersonal=true 重置为共享布局。",
       inputSchema: {
-        layout: z.record(z.string(), z.unknown()),
+        layout: z.record(z.string(), z.unknown()).optional(),
+        scope: z.enum(["personal", "shared"]).optional(),
+        resetPersonal: z.boolean().optional(),
       },
       _meta: APP_ONLY_META,
     },
-    async ({ layout }) => {
+    async ({ layout, scope, resetPersonal }) => {
       try {
         await runtime.waitForReady();
-        runtime.saveLayout(layout);
+        if (resetPersonal) {
+          const merged = runtime.resetPersonalLayout();
+          const version = runtime.getVersion();
+          const out = {
+            version,
+            layout: merged,
+            scope: "shared",
+            hasPersonalLayoutOverride: runtime.hasPersonalLayoutOverride(),
+          } satisfies McpAppToolProtocol["cartex_app_save_layout"]["output"];
+          return {
+            content: [{ type: "text", text: `已重置为共享布局（version ${version}）。` }],
+            structuredContent: out,
+          };
+        }
+        const effectiveScope = scope ?? "personal";
+        const merged = runtime.saveLayout(layout ?? {}, effectiveScope);
         const version = runtime.getVersion();
+        const out = {
+          version,
+          layout: merged,
+          scope: effectiveScope,
+          hasPersonalLayoutOverride: runtime.hasPersonalLayoutOverride(),
+        } satisfies McpAppToolProtocol["cartex_app_save_layout"]["output"];
         return {
-          content: [{ type: "text", text: `已保存 layout.json（version ${version}）。` }],
-          structuredContent: { version, layout },
+          content: [{ type: "text", text: `已保存${effectiveScope === "shared" ? "共享" : "个人"}布局（version ${version}）。` }],
+          structuredContent: out,
         };
       } catch (e) {
         return errResult(e);
@@ -353,6 +382,88 @@ export function registerAppTools(server: McpServer, runtime: CartexRuntime): voi
         return {
           content: [{ type: "text", text: `已将 ${entityKind} ${id} 标记为 reviewed=${String(reviewed)}。` }],
           structuredContent: { entityKind, id, reviewed },
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 8. 查询 .cartex/ 架构历史提交列表（排除纯 layout.json 改动）
+  server.registerTool(
+    "cartex_app_list_history",
+    {
+      title: "查询架构提交历史",
+      description: "仅画布可调用：列出触及 .cartex/（排除纯 layout.json 改动）的 Git 提交列表，供时间轴回放使用。",
+      inputSchema: {
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ limit }) => {
+      try {
+        await runtime.waitForReady();
+        const res = listCartexHistory(runtime.repoRoot, runtime.cartexDir, limit ?? 50);
+        return {
+          content: [{ type: "text", text: `共找到 ${res.commits.length} 条架构历史提交。` }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 9. 读取单帧历史只读快照与图级 Diff
+  server.registerTool(
+    "cartex_app_get_snapshot",
+    {
+      title: "读取历史架构快照",
+      description: "仅画布可调用：从 Git 对象库纯内存读取指定提交的 .cartex/ 只读快照与相对前驱提交的图级 Diff，绝不写入工作区。",
+      inputSchema: {
+        sha: z.string().regex(/^[0-9a-f]{7,40}$/i, "sha 必须是 7~40 位十六进制提交哈希"),
+        prevSha: z.string().regex(/^[0-9a-f]{7,40}$/i, "prevSha 必须是 7~40 位十六进制提交哈希").optional(),
+      },
+      _meta: APP_ONLY_META,
+    },
+    async ({ sha, prevSha }) => {
+      try {
+        await runtime.waitForReady();
+        const res = loadCartexSnapshot(runtime.repoRoot, runtime.cartexDir, sha, prevSha ?? null, runtime.historyCache);
+        const text = res.ok
+          ? `已加载历史快照 ${res.commit.shortSha}（节点 ${res.state.nodes.length}，依赖 ${res.state.edges.length}）。`
+          : `历史快照 ${res.commit.shortSha} 解析失败：${res.error}`;
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 10. 按需重新扫描现实图（供大仓对账横幅刷新按钮调用）
+  server.registerTool(
+    "cartex_app_refresh_reality",
+    {
+      title: "重新扫描代码现实图",
+      description: "仅画布可调用：触发一次现实图扫描并原子更新 .cartex/.runtime/reality.json。",
+      inputSchema: {},
+      _meta: APP_ONLY_META,
+    },
+    async () => {
+      try {
+        await runtime.waitForReady();
+        const res = runtime.refreshReality();
+        return {
+          content: [
+            {
+              type: "text",
+              text: `已完成现实图扫描（源码 ${res.totalFiles} 个，未归属 ${res.unownedFiles} 个，耗时 ${res.durationMs}ms）。`,
+            },
+          ],
+          structuredContent: res as unknown as Record<string, unknown>,
         };
       } catch (e) {
         return errResult(e);

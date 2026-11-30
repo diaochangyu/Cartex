@@ -17,10 +17,19 @@ export {
   CartexRuntime,
   computeMilestoneProgress,
   findExistingCartexDir,
+  mergeLayouts,
+  projectShouldBeStale,
   readActiveWorkspaceFile,
   resolveCartexDir,
   selectCartexDirFromRoots,
+  type AutoRescanConfig,
 } from "./state.ts";
+export {
+  SnapshotLruCache,
+  listCartexHistory,
+  loadCartexSnapshot,
+  readGitHeadSha,
+} from "./history.ts";
 export {
   ABSENT_HASH,
   captureHashes,

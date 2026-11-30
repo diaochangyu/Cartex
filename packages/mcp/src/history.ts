@@ -1,0 +1,478 @@
+// Git 历史只读读取引擎与纯 FS HEAD 感知：零写盘、单次 cat-file --batch 内存读取、宽松归一化与 20 帧 LRU 缓存。
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import {
+  CartexError,
+  alignmentReport,
+  diffIntentGraphs,
+  parseIntentGraphFromMemory,
+  validate,
+  type CanvasState,
+  type HistoryCommit,
+  type HistoryListResult,
+  type HistorySnapshotResult,
+  type IntentGraph,
+  type LayoutData,
+} from "@cartex/core";
+import { computeMilestoneProgress } from "./state.ts";
+
+const SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
+
+/**
+ * 纯 FS 读取当前仓库的 Git HEAD SHA（<0.1ms，零子进程）。
+ * 兼容普通仓库、detached HEAD、Git Worktree（`.git` 文件 + `commondir`）与 `packed-refs`。
+ */
+export function readGitHeadSha(repoRoot: string): string | undefined {
+  try {
+    let dir = resolve(repoRoot);
+    let gitEntry: string | undefined;
+    for (;;) {
+      const candidate = join(dir, ".git");
+      if (existsSync(candidate)) {
+        gitEntry = candidate;
+        break;
+      }
+      const parent = dirname(dir);
+      if (parent === dir) return undefined;
+      dir = parent;
+    }
+
+    let gitDir: string;
+    const st = statSync(gitEntry);
+    if (st.isDirectory()) {
+      gitDir = gitEntry;
+    } else if (st.isFile()) {
+      const text = readFileSync(gitEntry, "utf8");
+      const m = /^gitdir:\s*(.+)$/m.exec(text);
+      if (!m?.[1]) return undefined;
+      gitDir = resolve(dirname(gitEntry), m[1].trim());
+    } else {
+      return undefined;
+    }
+
+    let commonDir = gitDir;
+    const commonDirFile = join(gitDir, "commondir");
+    if (existsSync(commonDirFile) && statSync(commonDirFile).isFile()) {
+      const rel = readFileSync(commonDirFile, "utf8").trim();
+      if (rel) commonDir = resolve(gitDir, rel);
+    }
+
+    const headFile = join(gitDir, "HEAD");
+    if (!existsSync(headFile)) return undefined;
+    const headText = readFileSync(headFile, "utf8").trim();
+    if (FULL_SHA_PATTERN.test(headText)) return headText.toLowerCase();
+    if (!headText.startsWith("ref:")) return undefined;
+    const refName = headText.slice(4).trim();
+    if (!refName) return undefined;
+
+    for (const base of [gitDir, commonDir]) {
+      const refPath = join(base, refName);
+      if (existsSync(refPath) && statSync(refPath).isFile()) {
+        const sha = readFileSync(refPath, "utf8").trim();
+        if (FULL_SHA_PATTERN.test(sha)) return sha.toLowerCase();
+      }
+    }
+
+    const packedRefs = join(commonDir, "packed-refs");
+    if (existsSync(packedRefs) && statSync(packedRefs).isFile()) {
+      const lines = readFileSync(packedRefs, "utf8").split(/\r?\n/);
+      for (const line of lines) {
+        if (!line || line.startsWith("#") || line.startsWith("^")) continue;
+        const spaceIdx = line.indexOf(" ");
+        if (spaceIdx === -1) continue;
+        const sha = line.slice(0, spaceIdx).trim();
+        const ref = line.slice(spaceIdx + 1).trim();
+        if (ref === refName && FULL_SHA_PATTERN.test(sha)) {
+          return sha.toLowerCase();
+        }
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function runGitText(cwd: string, args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+    maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+function canonicalPath(p: string): string {
+  const abs = resolve(p);
+  if (existsSync(abs)) {
+    try {
+      return realpathSync(abs);
+    } catch {
+      return abs;
+    }
+  }
+  const parent = dirname(abs);
+  if (parent !== abs && existsSync(parent)) {
+    try {
+      return join(realpathSync(parent), abs.slice(parent.length + 1));
+    } catch {
+      return abs;
+    }
+  }
+  return abs;
+}
+
+function resolveGitContext(repoRoot: string, cartexDir: string): { gitRoot: string; relCartex: string } | null {
+  try {
+    const toplevel = runGitText(repoRoot, ["rev-parse", "--show-toplevel"]).trim();
+    if (!toplevel) return null;
+    const gitRoot = canonicalPath(toplevel);
+    const canonCartex = canonicalPath(cartexDir);
+    const relCartex = relative(gitRoot, canonCartex).replace(/\\/g, "/");
+    if (!relCartex || relCartex === "." || relCartex.startsWith("../") || relCartex === "..") {
+      return null;
+    }
+    return { gitRoot, relCartex };
+  } catch {
+    return null;
+  }
+}
+
+function parseCommitLine(line: string): HistoryCommit | null {
+  const parts = line.split("\x1f");
+  if (parts.length < 5) return null;
+  const [sha, shortSha, date, author, ...subjectParts] = parts;
+  if (!sha || !shortSha) return null;
+  return {
+    sha,
+    shortSha,
+    date: date ?? "",
+    author: author ?? "",
+    subject: subjectParts.join("\x1f"),
+  };
+}
+
+/** 列出触及 `.cartex/`（排除纯 `layout.json` 改动）的提交历史，按时间倒序返回。 */
+export function listCartexHistory(repoRoot: string, cartexDir: string, limit = 50): HistoryListResult {
+  const clampedLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const ctx = resolveGitContext(repoRoot, cartexDir);
+  if (!ctx) {
+    return {
+      commits: [],
+      warning: "当前工作区不在 Git 仓库内（或 `.cartex/` 不在仓库范围内），无法查看架构时间轴。",
+    };
+  }
+
+  const headSha = readGitHeadSha(ctx.gitRoot);
+  let rawLog = "";
+  try {
+    rawLog = runGitText(ctx.gitRoot, [
+      "log",
+      "-n",
+      String(clampedLimit + 1),
+      "--format=%H%x1f%h%x1f%aI%x1f%an%x1f%s",
+      "--",
+      ctx.relCartex,
+      `:(exclude)${ctx.relCartex}/layout.json`,
+    ]);
+  } catch {
+    // 尚无提交的新仓库（unborn HEAD）
+    return {
+      commits: [],
+      ...(headSha ? { headSha } : {}),
+      warning: "当前 Git 仓库尚无任何提交记录。",
+    };
+  }
+
+  const parsed = rawLog
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map(parseCommitLine)
+    .filter((c): c is HistoryCommit => c !== null);
+
+  let oldestPrevSha: string | undefined;
+  let commits = parsed;
+  if (parsed.length > clampedLimit) {
+    oldestPrevSha = parsed[clampedLimit]!.sha;
+    commits = parsed.slice(0, clampedLimit);
+  }
+
+  let shallowBoundary = false;
+  try {
+    const isShallow = runGitText(ctx.gitRoot, ["rev-parse", "--is-shallow-repository"]).trim();
+    if (isShallow === "true" && parsed.length <= clampedLimit) {
+      shallowBoundary = true;
+    }
+  } catch {
+    shallowBoundary = false;
+  }
+
+  return {
+    commits,
+    ...(oldestPrevSha ? { oldestPrevSha } : {}),
+    ...(shallowBoundary ? { shallowBoundary: true } : {}),
+    ...(headSha ? { headSha } : {}),
+  };
+}
+
+function isWantedCartexRelPath(rel: string): boolean {
+  if (rel === "system.yaml" || rel === "layout.json") return true;
+  if (rel.startsWith("nodes/") && rel.endsWith(".yaml") && !rel.slice(6).includes("/")) return true;
+  if (rel.startsWith("edges/") && rel.endsWith(".yaml") && !rel.slice(6).includes("/")) return true;
+  if (rel.startsWith("milestones/") && rel.endsWith(".yaml") && !rel.slice(11).includes("/")) return true;
+  if (rel.startsWith("notes/") && rel.endsWith(".md") && !rel.slice(6).includes("/")) return true;
+  if (rel.startsWith("contracts/")) return true;
+  return false;
+}
+
+/** 单次 `git ls-tree` + 单次 `git cat-file --batch` 内存读取某提交下的全部 `.cartex/` 所需文件。 */
+function readCartexFilesAtCommit(gitRoot: string, relCartex: string, sha: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const prefix = `${relCartex}/`;
+
+  let treeOut: Buffer;
+  try {
+    treeOut = execFileSync("git", ["-C", gitRoot, "ls-tree", "-r", "-z", sha, "--", relCartex], {
+      stdio: ["pipe", "pipe", "pipe"],
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch {
+    return files;
+  }
+
+  const entries: { oid: string; relPath: string }[] = [];
+  let start = 0;
+  while (start < treeOut.length) {
+    const nul = treeOut.indexOf(0, start);
+    if (nul === -1) break;
+    const record = treeOut.subarray(start, nul).toString("utf8");
+    start = nul + 1;
+    const tab = record.indexOf("\t");
+    if (tab === -1) continue;
+    const meta = record.slice(0, tab).split(" ");
+    const fullPath = record.slice(tab + 1);
+    if (meta.length < 3 || meta[1] !== "blob") continue;
+    if (!fullPath.startsWith(prefix)) continue;
+    const relPath = fullPath.slice(prefix.length);
+    if (!isWantedCartexRelPath(relPath)) continue;
+    entries.push({ oid: meta[2]!, relPath });
+  }
+
+  if (entries.length === 0) return files;
+
+  const batchInput = `${entries.map((e) => e.oid).join("\n")}\n`;
+  const batchOut = execFileSync("git", ["-C", gitRoot, "cat-file", "--batch"], {
+    input: batchInput,
+    stdio: ["pipe", "pipe", "pipe"],
+    maxBuffer: 32 * 1024 * 1024,
+  });
+
+  let offset = 0;
+  for (const entry of entries) {
+    const nl = batchOut.indexOf(0x0a, offset);
+    if (nl === -1) break;
+    const header = batchOut.subarray(offset, nl).toString("utf8");
+    offset = nl + 1;
+    const parts = header.split(" ");
+    if (parts[1] === "missing" || parts.length < 3) continue;
+    const size = Number.parseInt(parts[2]!, 10);
+    if (!Number.isFinite(size) || size < 0) break;
+    const content = batchOut.subarray(offset, offset + size).toString("utf8");
+    files.set(entry.relPath, content);
+    offset += size + 1; // 跳过对象尾部的 '\n'
+  }
+
+  return files;
+}
+
+function readCommitMeta(gitRoot: string, sha: string): HistoryCommit {
+  const line = runGitText(gitRoot, ["show", "-s", "--format=%H%x1f%h%x1f%aI%x1f%an%x1f%s", sha]).trim();
+  const parsed = parseCommitLine(line);
+  if (!parsed) {
+    throw new CartexError("not-found", `无法读取提交 ${sha} 的元数据`);
+  }
+  return parsed;
+}
+
+function parseHistoricalLayout(files: ReadonlyMap<string, string>): LayoutData {
+  const raw = files.get("layout.json");
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as LayoutData) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** 判断历史帧中是否存在未命中该帧 `layout.json` 的可见节点（用于触发 ELK 统一重排防叠压）。 */
+function computeNeedsAutoLayout(graph: IntentGraph, layout: LayoutData): boolean {
+  if (graph.nodes.size === 0) return false;
+  const rawNodes = layout.nodes;
+  if (!rawNodes || typeof rawNodes !== "object" || Array.isArray(rawNodes)) return true;
+  const placed = rawNodes as Record<string, unknown>;
+  const collapsed = new Set<string>(
+    Array.isArray(layout.collapsed) ? layout.collapsed.filter((x): x is string => typeof x === "string") : [],
+  );
+
+  const parentMap = new Map<string, string>();
+  for (const n of graph.nodes.values()) {
+    if (n.kind === "module" && n.parent) parentMap.set(n.id, n.parent);
+  }
+  const isHiddenByCollapsedAncestor = (id: string): boolean => {
+    let cur = parentMap.get(id);
+    const seen = new Set<string>([id]);
+    while (cur) {
+      if (collapsed.has(cur)) return true;
+      if (seen.has(cur)) break;
+      seen.add(cur);
+      cur = parentMap.get(cur);
+    }
+    return false;
+  };
+
+  for (const node of graph.nodes.values()) {
+    if (isHiddenByCollapsedAncestor(node.id)) continue;
+    const pos = placed[node.id];
+    if (!pos || typeof pos !== "object") return true;
+  }
+  return false;
+}
+
+/** 20 帧 LRU 快照缓存，键为 `${gitRoot}:${sha}:${prevSha ?? ""}`。 */
+export class SnapshotLruCache {
+  private readonly maxEntries: number;
+  private readonly map = new Map<string, HistorySnapshotResult>();
+
+  constructor(maxEntries = 20) {
+    this.maxEntries = maxEntries;
+  }
+
+  get(key: string): HistorySnapshotResult | undefined {
+    const hit = this.map.get(key);
+    if (!hit) return undefined;
+    this.map.delete(key);
+    this.map.set(key, hit);
+    return hit;
+  }
+
+  set(key: string, value: HistorySnapshotResult): void {
+    if (this.map.has(key)) this.map.delete(key);
+    this.map.set(key, value);
+    if (this.map.size > this.maxEntries) {
+      const oldest = this.map.keys().next().value;
+      if (oldest !== undefined) this.map.delete(oldest);
+    }
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+}
+
+/** 读取指定历史提交的只读意图图快照与相对前驱提交的图级 Diff。 */
+export function loadCartexSnapshot(
+  repoRoot: string,
+  cartexDir: string,
+  sha: string,
+  prevSha?: string | null,
+  cache?: SnapshotLruCache,
+): HistorySnapshotResult {
+  if (!SHA_PATTERN.test(sha)) {
+    throw new CartexError("invalid-id", `无效的提交 SHA：${sha}`);
+  }
+  if (prevSha !== undefined && prevSha !== null && !SHA_PATTERN.test(prevSha)) {
+    throw new CartexError("invalid-id", `无效的前驱提交 SHA：${prevSha}`);
+  }
+
+  const ctx = resolveGitContext(repoRoot, cartexDir);
+  if (!ctx) {
+    throw new CartexError("not-found", "当前工作区不在 Git 仓库内，无法读取历史快照");
+  }
+
+  const normalizedPrev = prevSha ?? null;
+  const cacheKey = `${ctx.gitRoot}:${sha}:${normalizedPrev ?? ""}`;
+  const cached = cache?.get(cacheKey);
+  if (cached) return cached;
+
+  const commit = readCommitMeta(ctx.gitRoot, sha);
+  const files = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, commit.sha);
+  if (!files.has("system.yaml")) {
+    const fail: HistorySnapshotResult = {
+      ok: false,
+      commit,
+      prevSha: normalizedPrev,
+      error: `提交 ${commit.shortSha} 中不存在 ${ctx.relCartex}/system.yaml`,
+    };
+    cache?.set(cacheKey, fail);
+    return fail;
+  }
+
+  const { graph, issues: readIssues } = parseIntentGraphFromMemory(files, { lenient: true });
+  if (graph.system.name === "(system.yaml 无效)") {
+    const detail = readIssues.map((i) => i.message).slice(0, 3).join("；");
+    const fail: HistorySnapshotResult = {
+      ok: false,
+      commit,
+      prevSha: normalizedPrev,
+      error: `提交 ${commit.shortSha} 的 system.yaml 无法解析：${detail}`,
+    };
+    cache?.set(cacheKey, fail);
+    return fail;
+  }
+
+  let prevGraph: IntentGraph | null = null;
+  if (normalizedPrev) {
+    try {
+      const prevFiles = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, normalizedPrev);
+      if (prevFiles.has("system.yaml")) {
+        const prevParsed = parseIntentGraphFromMemory(prevFiles, { lenient: true });
+        if (prevParsed.graph.system.name !== "(system.yaml 无效)") {
+          prevGraph = prevParsed.graph;
+        }
+      }
+    } catch {
+      prevGraph = null;
+    }
+  }
+
+  // 历史校验严禁传工作区磁盘路径（root/repoRoot），避免把当前工作区文件错误套用到历史快照
+  const valIssues = validate(graph);
+  const alignment = alignmentReport(graph);
+  const layout = parseHistoricalLayout(files);
+  const needsAutoLayout = computeNeedsAutoLayout(graph, layout);
+  const diff = diffIntentGraphs(prevGraph, graph, normalizedPrev, commit.sha);
+
+  const state: CanvasState = {
+    version: 0,
+    repoRoot: ctx.gitRoot,
+    system: graph.system,
+    nodes: [...graph.nodes.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    edges: [...graph.edges.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    milestones: computeMilestoneProgress(graph),
+    notes: [...graph.notes.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    alignment,
+    coverage: {},
+    proposals: [],
+    layout,
+    issues: [...readIssues, ...valIssues],
+    headSha: commit.sha,
+  };
+
+  const result: HistorySnapshotResult = {
+    ok: true,
+    commit,
+    prevSha: normalizedPrev,
+    state,
+    diff,
+    ...(needsAutoLayout ? { needsAutoLayout: true } : {}),
+  };
+  cache?.set(cacheKey, result);
+  return result;
+}

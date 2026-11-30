@@ -9,7 +9,6 @@ import {
   NoteTargetSchema,
   ROLE_LABEL,
   SCHEMA_VERSION,
-  alignmentReport,
   impact,
   isNoteOpen,
   parseEdgeId,
@@ -28,7 +27,7 @@ import { InferRefinementSchema } from "@cartex/infer";
 import { runInferTool } from "./infer-tool.ts";
 import { submitProposal } from "./proposals.ts";
 import { CANVAS_RESOURCE_URI } from "./resource.ts";
-import { computeMilestoneProgress, type CartexRuntime } from "./state.ts";
+import { computeMilestoneProgress, projectShouldBeStale, type CartexRuntime } from "./state.ts";
 import { ProposalOpSchema } from "./types.ts";
 import { runVerify, syncStalePropagation } from "./verify.ts";
 
@@ -155,8 +154,8 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
           } satisfies McpModelToolProtocol["cartex_overview"]["output"];
           return { content: [{ type: "text", text: guidance }], structuredContent: structured };
         }
-        const { graph } = runtime.store.read();
-        const alignment = alignmentReport(graph);
+        const { graph: rawGraph } = runtime.store.read();
+        const { graph, alignment } = projectShouldBeStale(rawGraph);
         const milestones = computeMilestoneProgress(graph);
         const proposals = runtime.listProposals();
         const pendingProposals = proposals.filter((p) => p.status === "pending");

@@ -553,11 +553,21 @@ describe("P4.5 security & boundary hardening regressions", () => {
       status: "pending",
     });
 
-    // 外部直接修改契约文件 → 画布拉取状态时自动将一跳直接使用方 svc 落盘为 stale
+    // 外部直接修改契约文件 → 画布拉取状态纯只读（仅在内存投影 svc 为 stale，磁盘保持 locked 零脏盘）
     writeFileSync(join(fixture.cartexDir, "contracts", "base", "api.ts"), "export interface BaseApi { v: 99 }\n");
     const stateRes = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
     expect(stateRes.isError).toBeFalsy();
-    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("stale");
+    const stateNodes = (stateRes.structuredContent as { state: { nodes: { id: string; maturity?: string }[] } }).state.nodes;
+    expect(stateNodes.find((n) => n.id === "svc")?.maturity).toBe("stale");
+    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("locked");
+
+    // 显式写入口（confirm_no_impact）入口先落盘 stale 传播再恢复 locked，不会报 invalid-state
+    const confirmRes = await client.callTool({
+      name: "cartex_app_set_maturity",
+      arguments: { nodeId: "svc", action: "confirm_no_impact" },
+    });
+    expect(confirmRes.isError).toBeFalsy();
+    expect((runtime.store.read().graph.nodes.get("svc") as { maturity: string }).maturity).toBe("locked");
   });
 
   it("[AC:mcp-2] [AC:mcp-3] strips rollbackSnapshots in list/state payloads while preserving draft revert", async () => {

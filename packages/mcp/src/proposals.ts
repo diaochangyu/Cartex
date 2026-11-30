@@ -691,6 +691,7 @@ export function reviewProposal(
       }
     }
     restoreSnapshots(runtime.cartexDir, proposal.rollbackSnapshots);
+    const stalePropagated = onContractMutated();
     const updated: Proposal = {
       ...proposal,
       status: "reverted",
@@ -698,10 +699,11 @@ export function reviewProposal(
     };
     runtime.writeProposal(updated);
     runtime.bumpVersion();
-    return { proposal: stripRollbackSnapshots(updated), stalePropagated: [], message: `已一键撤回提议 ${proposal.id} 并恢复相关文件。` };
+    return { proposal: stripRollbackSnapshots(updated), stalePropagated, message: `已一键撤回提议 ${proposal.id} 并恢复相关文件。` };
   }
 
   if (input.decision === "reject") {
+    let stalePropagated: NodeId[] = [];
     if (proposal.status === "applied") {
       if (proposal.rollbackSnapshots) {
         if (!input.force && proposal.appliedHashes) {
@@ -712,6 +714,7 @@ export function reviewProposal(
         }
         restoreSnapshots(runtime.cartexDir, proposal.rollbackSnapshots);
       }
+      stalePropagated = onContractMutated();
     } else if (proposal.status !== "pending") {
       throw new CartexError("invalid-state", `提议 ${proposal.id} 当前状态为 ${proposal.status}，无法驳回`);
     }
@@ -722,7 +725,7 @@ export function reviewProposal(
     };
     runtime.writeProposal(updated);
     runtime.bumpVersion();
-    return { proposal: stripRollbackSnapshots(updated), stalePropagated: [], message: `已驳回提议 ${proposal.id}。` };
+    return { proposal: stripRollbackSnapshots(updated), stalePropagated, message: `已驳回提议 ${proposal.id}。` };
   }
 
   // approve 或 approve_partial
@@ -737,6 +740,7 @@ export function reviewProposal(
       }
     }
     markProposalEntitiesReviewed(runtime, proposal.ops);
+    const stalePropagated = onContractMutated();
     const updated: Proposal = {
       ...proposal,
       status: "approved",
@@ -744,7 +748,7 @@ export function reviewProposal(
     };
     runtime.writeProposal(updated);
     runtime.bumpVersion();
-    return { proposal: stripRollbackSnapshots(updated), stalePropagated: [], message: `已审阅确认 draft 提议 ${proposal.id}，相关实体已标记为 reviewed: true。` };
+    return { proposal: stripRollbackSnapshots(updated), stalePropagated, message: `已审阅确认 draft 提议 ${proposal.id}，相关实体已标记为 reviewed: true。` };
   }
 
   if (proposal.status !== "pending") {

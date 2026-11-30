@@ -1,6 +1,6 @@
-// MCP Server 运行时状态：定位 .cartex/、维护单调版本号、加载运行时快照与构建画布状态。
+// MCP Server 运行时状态：定位 .cartex/、维护单调版本号、槽位级布局合并、纯只读画布投影与画布在场自动重扫。
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,12 +11,14 @@ import {
   alignmentReport,
   reconcile,
   validate,
+  type AlignmentReport,
   type CanvasMode,
   type CanvasState,
   type CoverageMatrix,
   type FocusRequest,
   type IntentGraph,
   type LayoutData,
+  type LayoutSaveScope,
   type Maturity,
   type MilestoneProgress,
   type NodeId,
@@ -24,6 +26,8 @@ import {
   type RealityGraph,
   type ReconcileResult,
 } from "@cartex/core";
+import { listSourceFiles, scan, writeRealitySnapshot } from "@cartex/probes";
+import { SnapshotLruCache, readGitHeadSha } from "./history.ts";
 import { PROPOSAL_ID_PATTERN } from "./types.ts";
 
 const MATURITY_RANK: Record<Maturity, number> = {
@@ -148,6 +152,22 @@ export function readActiveWorkspaceFile(filePath: string): { cartexDir: string; 
   }
 }
 
+/** 纯内存投影：将 `alignmentReport.shouldBeStale` 中的 `locked`/`verified` 节点在克隆图上投影为 `stale`，绝不写盘。 */
+export function projectShouldBeStale(graph: IntentGraph): { graph: IntentGraph; alignment: AlignmentReport } {
+  const alignment = alignmentReport(graph);
+  if (alignment.shouldBeStale.length === 0) {
+    return { graph, alignment };
+  }
+  const nodes = new Map(graph.nodes);
+  for (const id of alignment.shouldBeStale) {
+    const node = nodes.get(id);
+    if (node?.kind === "module" && (node.maturity === "locked" || node.maturity === "verified")) {
+      nodes.set(id, { ...node, maturity: "stale" });
+    }
+  }
+  return { graph: { ...graph, nodes }, alignment };
+}
+
 export function computeMilestoneProgress(graph: IntentGraph): MilestoneProgress[] {
   const out: MilestoneProgress[] = [];
   for (const m of [...graph.milestones.values()].sort((a, b) => a.id.localeCompare(b.id))) {
@@ -179,20 +199,40 @@ export function computeMilestoneProgress(graph: IntentGraph): MilestoneProgress[
   return out;
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+/** 槽位级合并共享布局（layout.json）与个人覆盖布局（.runtime/ui-state.json），防止新节点坐标被个人态遮蔽。 */
+export function mergeLayouts(shared: LayoutData, personal: LayoutData): LayoutData {
+  if (Object.keys(personal).length === 0) return { ...shared };
+  const merged: LayoutData = { ...shared, ...personal };
+  for (const slot of ["nodes", "nodesDown"] as const) {
+    const s = shared[slot];
+    const p = personal[slot];
+    if (isPlainObject(s) || isPlainObject(p)) {
+      merged[slot] = { ...(isPlainObject(s) ? s : {}), ...(isPlainObject(p) ? p : {}) };
+    }
+  }
+  return merged;
+}
+
 function collectDiskDigest(dir: string, relBase = "", parts: string[] = []): string[] {
   if (!existsSync(dir)) return parts;
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
   for (const e of entries) {
     const full = join(dir, e.name);
     const rel = relBase ? `${relBase}/${e.name}` : e.name;
-    // 跳过临时 JUnit XML，避免测试过程引起无意义的版本号抖动
+    // 跳过临时 JUnit XML 与原子写临时文件，避免测试或扫描过程引起版本号抖动
     if (rel.startsWith(".runtime/verify/") && rel.endsWith(".xml")) continue;
+    if (rel.includes(".tmp.")) continue;
     if (e.isDirectory()) {
       collectDiskDigest(full, rel, parts);
     } else if (e.isFile()) {
       const st = statSync(full);
-      // 对意图图与布局文件做内容哈希，防止同毫秒定长修改（如 12 位指纹）发生摘要碰撞
-      if (!rel.startsWith(".runtime/") && st.size <= 256 * 1024) {
+      // 对意图图、布局文件、ui-state.json 及 <=256KB 的 .runtime/*.json 做内容哈希，彻底消除同毫秒摘要碰撞
+      const isRuntimeJson = rel.startsWith(".runtime/") && rel.endsWith(".json");
+      if ((!rel.startsWith(".runtime/") || isRuntimeJson) && st.size <= 256 * 1024) {
         const h = createHash("sha1").update(readFileSync(full)).digest("hex").slice(0, 12);
         parts.push(`${rel}:${h}`);
       } else {
@@ -203,6 +243,13 @@ function collectDiskDigest(dir: string, relBase = "", parts: string[] = []): str
   return parts;
 }
 
+export interface AutoRescanConfig {
+  sampleIntervalMs?: number;
+  debounceMs?: number;
+  maxAutoScanFiles?: number;
+  maxAutoScanMs?: number;
+}
+
 export class CartexRuntime {
   private _cartexDir: string;
   private _repoRoot: string;
@@ -211,6 +258,7 @@ export class CartexRuntime {
   private readonly _activeWorkspaceFile?: string;
   private _activeWorkspaceMtime = -1;
   private _rootsActive = false;
+  private _rootsSyncedAt = 0;
 
   // 以时间戳起步，避免进程重启后 version 归 1 导致长连接画布错过轮询更新
   private _version = Date.now();
@@ -218,6 +266,23 @@ export class CartexRuntime {
   private _focusSeq = 0;
   private _focusRequest: FocusRequest | undefined;
   private _pendingSync: Promise<void> | null = null;
+
+  // 历史快照 20 帧 LRU 缓存（retarget 时清空）
+  readonly historyCache = new SnapshotLruCache(20);
+
+  // 画布在场驱动的源码自动重扫状态与互斥锁
+  private _scanRunning = false;
+  private _realityStale = false;
+  private _lastSourceSampleAt = 0;
+  private _sourceSampleSig = "";
+  private _lastScanDurationMs = 0;
+  private _autoScanTimer: ReturnType<typeof setTimeout> | null = null;
+  private _autoRescanConfig: Required<AutoRescanConfig> = {
+    sampleIntervalMs: 4000,
+    debounceMs: 3000,
+    maxAutoScanFiles: 500,
+    maxAutoScanMs: 500,
+  };
 
   constructor(cartexDir: string, repoRoot?: string, canvasHtmlPath?: string, activeWorkspaceFile?: string) {
     this._cartexDir = resolve(cartexDir);
@@ -228,16 +293,22 @@ export class CartexRuntime {
     this._lastDigest = this.computeDiskDigest();
   }
 
-  markRootsActive(): void {
-    this._rootsActive = true;
+  configureAutoRescan(config: AutoRescanConfig): void {
+    this._autoRescanConfig = { ...this._autoRescanConfig, ...config };
   }
 
-  /** 若配置了活跃工作区指针文件且当前未由 MCP `roots/list` 接管，检测文件变更并切换工作区。 */
+  markRootsActive(): void {
+    this._rootsActive = true;
+    this._rootsSyncedAt = Date.now();
+  }
+
+  /** 检测活跃工作区指针文件变更并切换工作区；若指针文件 mtime 新于最近一次 roots 同步，允许覆盖切仓。 */
   syncActiveWorkspace(): boolean {
-    if (!this._activeWorkspaceFile || this._rootsActive) return false;
+    if (!this._activeWorkspaceFile) return false;
     if (!existsSync(this._activeWorkspaceFile)) return false;
     try {
       const mtime = statSync(this._activeWorkspaceFile).mtimeMs;
+      if (this._rootsActive && mtime <= this._rootsSyncedAt) return false;
       if (mtime === this._activeWorkspaceMtime) return false;
       this._activeWorkspaceMtime = mtime;
       const target = readActiveWorkspaceFile(this._activeWorkspaceFile);
@@ -260,10 +331,39 @@ export class CartexRuntime {
     return this._store;
   }
 
+  get isScanRunning(): boolean {
+    return this._scanRunning;
+  }
+
+  get realityStale(): boolean {
+    return this._realityStale;
+  }
+
+  /** 在扫描互斥锁保护下执行回调，防止 verify / infer / 自动重扫并发冲突。 */
+  withScanLock<T>(fn: () => T): T {
+    this._scanRunning = true;
+    try {
+      return fn();
+    } finally {
+      this._scanRunning = false;
+    }
+  }
+
   /** 显式检查当前工作区是否已存在 `.cartex/system.yaml`，严格区分「未初始化」与「语法损坏」。 */
   isInitialized(): boolean {
     const sysPath = join(this._cartexDir, "system.yaml");
     return existsSync(sysPath) && statSync(sysPath).isFile();
+  }
+
+  private resetAutoRescanState(): void {
+    if (this._autoScanTimer) {
+      clearTimeout(this._autoScanTimer);
+      this._autoScanTimer = null;
+    }
+    this._realityStale = false;
+    this._lastSourceSampleAt = 0;
+    this._sourceSampleSig = "";
+    this._lastScanDurationMs = 0;
   }
 
   /** 动态切换运行时绑定的 `.cartex/` 与仓库根目录（供 MCP `roots/list` 与 `roots/list_changed` 使用）。 */
@@ -277,6 +377,8 @@ export class CartexRuntime {
     this._repoRoot = nextRepoRoot;
     this._store = new IntentStore(this._cartexDir);
     this._focusRequest = undefined;
+    this.historyCache.clear();
+    this.resetAutoRescanState();
     this.bumpVersion();
     return true;
   }
@@ -313,8 +415,19 @@ export class CartexRuntime {
     return join(this.cartexDir, "layout.json");
   }
 
+  get personalLayoutPath(): string {
+    return join(this.cartexDir, ".runtime", "ui-state.json");
+  }
+
+  hasPersonalLayoutOverride(): boolean {
+    return existsSync(this.personalLayoutPath);
+  }
+
   private computeDiskDigest(): string {
     const parts = collectDiskDigest(this.cartexDir);
+    const headSha = readGitHeadSha(this._repoRoot);
+    parts.push(`head:${headSha ?? ""}`);
+    parts.push(`realityStale:${this._realityStale ? "1" : "0"}`);
     return createHash("sha1").update(parts.join("\n")).digest("hex");
   }
 
@@ -325,7 +438,7 @@ export class CartexRuntime {
     return this._version;
   }
 
-  /** 读取当前版本号；若活跃工作区切换或磁盘上发生外部修改（如 CLI 或手工编辑），自动递增版本号。 */
+  /** 读取当前版本号；若活跃工作区切换、HEAD 变化或磁盘上发生外部修改，自动递增版本号。 */
   getVersion(): number {
     this.syncActiveWorkspace();
     const digest = this.computeDiskDigest();
@@ -343,23 +456,46 @@ export class CartexRuntime {
     return this._focusRequest;
   }
 
-  readLayout(): LayoutData {
-    if (!existsSync(this.layoutPath)) return {};
+  private readJsonObject(filePath: string): LayoutData {
+    if (!existsSync(filePath)) return {};
     try {
-      const parsed: unknown = JSON.parse(readFileSync(this.layoutPath, "utf8"));
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as LayoutData) : {};
+      const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+      return isPlainObject(parsed) ? parsed : {};
     } catch {
       return {};
     }
   }
 
-  saveLayout(layout: LayoutData): void {
+  readLayout(): LayoutData {
+    const shared = this.readJsonObject(this.layoutPath);
+    const personal = this.readJsonObject(this.personalLayoutPath);
+    return mergeLayouts(shared, personal);
+  }
+
+  saveLayout(layout: LayoutData, scope: LayoutSaveScope = "personal"): LayoutData {
     if (!existsSync(join(this.cartexDir, "system.yaml"))) {
-      throw new CartexError("not-found", `当前工作区尚未初始化意图图（缺少 ${join(this.cartexDir, "system.yaml")}），无法保存 layout.json`);
+      throw new CartexError("not-found", `当前工作区尚未初始化意图图（缺少 ${join(this.cartexDir, "system.yaml")}），无法保存布局`);
     }
-    mkdirSync(this.cartexDir, { recursive: true });
-    writeFileSync(this.layoutPath, `${JSON.stringify(layout, null, 2)}\n`, "utf8");
+    if (scope === "personal") {
+      mkdirSync(join(this.cartexDir, ".runtime"), { recursive: true });
+      writeFileSync(this.personalLayoutPath, `${JSON.stringify(layout, null, 2)}\n`, "utf8");
+    } else {
+      mkdirSync(this.cartexDir, { recursive: true });
+      writeFileSync(this.layoutPath, `${JSON.stringify(layout, null, 2)}\n`, "utf8");
+      if (existsSync(this.personalLayoutPath)) {
+        rmSync(this.personalLayoutPath, { force: true });
+      }
+    }
     this.bumpVersion();
+    return this.readLayout();
+  }
+
+  resetPersonalLayout(): LayoutData {
+    if (existsSync(this.personalLayoutPath)) {
+      rmSync(this.personalLayoutPath, { force: true });
+    }
+    this.bumpVersion();
+    return this.readLayout();
   }
 
   readReality(): RealityGraph | undefined {
@@ -383,6 +519,116 @@ export class CartexRuntime {
       }
     }
     return out;
+  }
+
+  private sampleSourceTree(): { count: number; sig: string } {
+    const files = listSourceFiles(this._repoRoot);
+    let maxMtime = 0;
+    let totalSize = 0;
+    for (const rel of files) {
+      try {
+        const st = statSync(join(this._repoRoot, rel));
+        if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
+        totalSize += st.size;
+      } catch {
+        // 忽略采样瞬间消失的临时文件
+      }
+    }
+    return { count: files.length, sig: `${files.length}:${Math.trunc(maxMtime)}:${totalSize}` };
+  }
+
+  /**
+   * 画布在场驱动的源码树轻量采样（仅在 `cartex_app_get_state` 轮询期间触发）：
+   * - 中小仓（`<= 500` 文件且上次扫描 `< 500ms`）：3s 防抖后后台自动重扫并刷新 `reality.json`；
+   * - 大仓（`> 500` 文件或上次扫描 `>= 500ms`）：置 `realityStale = true`，由用户在对账横幅按需点击刷新。
+   */
+  onCanvasPoll(): void {
+    if (!this.isInitialized() || this._scanRunning) return;
+    const now = Date.now();
+    if (this._lastSourceSampleAt > 0 && now - this._lastSourceSampleAt < this._autoRescanConfig.sampleIntervalMs) {
+      return;
+    }
+    this._lastSourceSampleAt = now;
+
+    let sample: { count: number; sig: string };
+    try {
+      sample = this.sampleSourceTree();
+    } catch {
+      return;
+    }
+
+    if (!this._sourceSampleSig) {
+      this._sourceSampleSig = sample.sig;
+      return;
+    }
+    if (sample.sig === this._sourceSampleSig) return;
+
+    this._sourceSampleSig = sample.sig;
+    const isLargeRepo =
+      sample.count > this._autoRescanConfig.maxAutoScanFiles ||
+      this._lastScanDurationMs >= this._autoRescanConfig.maxAutoScanMs;
+
+    if (isLargeRepo) {
+      if (!this._realityStale) {
+        this._realityStale = true;
+        this.bumpVersion();
+      }
+      return;
+    }
+
+    if (this._autoScanTimer) clearTimeout(this._autoScanTimer);
+    this._autoScanTimer = setTimeout(() => {
+      this._autoScanTimer = null;
+      if (this._scanRunning || !this.isInitialized()) return;
+      try {
+        this.refreshReality();
+      } catch {
+        // 后台自动扫描异常不中断服务
+      }
+    }, this._autoRescanConfig.debounceMs);
+  }
+
+  /** 执行现实图扫描并原子写入 `.cartex/.runtime/reality.json`，受 `_scanRunning` 互斥锁保护。 */
+  refreshReality(): {
+    version: number;
+    realityUpdatedAt: string;
+    totalFiles: number;
+    unownedFiles: number;
+    dependencyCount: number;
+    durationMs: number;
+  } {
+    if (!this.isInitialized()) {
+      throw new CartexError("uninitialized", `当前工作区（${this.repoRoot}）尚未初始化 .cartex/ 意图图`);
+    }
+    return this.withScanLock(() => {
+      const { graph } = this.store.read();
+      const t0 = performance.now();
+      const reality = scan(this.repoRoot, graph);
+      const durationMs = Math.max(0, Math.round(performance.now() - t0));
+      writeRealitySnapshot(this.cartexDir, reality);
+      this._lastScanDurationMs = durationMs;
+      this._realityStale = false;
+      try {
+        this._sourceSampleSig = this.sampleSourceTree().sig;
+      } catch {
+        // 忽略采样失败
+      }
+      const version = this.bumpVersion();
+      let realityUpdatedAt = new Date().toISOString();
+      try {
+        realityUpdatedAt = statSync(this.realityPath).mtime.toISOString();
+      } catch {
+        // 使用当前时间戳
+      }
+      return {
+        version,
+        realityUpdatedAt,
+        totalFiles: reality.totalFiles,
+        unownedFiles: reality.unownedFiles.length,
+        dependencyCount: reality.dependencies.length,
+        durationMs,
+      };
+    });
   }
 
   private assertValidProposalId(id: string): void {
@@ -420,8 +666,9 @@ export class CartexRuntime {
     writeFileSync(join(this.proposalsDir, `${proposal.id}.json`), `${JSON.stringify(proposal, null, 2)}\n`, "utf8");
   }
 
-  /** 构建画布状态；若当前工作区尚未初始化 `.cartex/system.yaml` 返回清晰空态；否则检测外部契约变更并落盘一跳 stale（ADR-0013）。 */
+  /** 纯只读构建画布状态：绝不隐式写 `.cartex/nodes/*.yaml`，在内存克隆图上将 `shouldBeStale` 投影为 `stale` 后再算对账与里程碑。 */
   buildCanvasState(): CanvasState {
+    const headSha = readGitHeadSha(this.repoRoot);
     if (!this.isInitialized()) {
       const version = this.getVersion();
       return {
@@ -447,27 +694,12 @@ export class CartexRuntime {
         layout: {},
         issues: [],
         ...(this._focusRequest ? { focusRequest: this._focusRequest } : {}),
+        ...(headSha ? { headSha } : {}),
       };
     }
 
-    let { graph, issues: readIssues } = this.store.read();
-    let alignment = alignmentReport(graph);
-    if (alignment.shouldBeStale.length) {
-      let mutated = false;
-      for (const id of alignment.shouldBeStale) {
-        const node = graph.nodes.get(id);
-        if (node?.kind === "module" && (node.maturity === "locked" || node.maturity === "verified")) {
-          this.store.updateNode(id, { ...node, maturity: "stale" });
-          mutated = true;
-        }
-      }
-      if (mutated) {
-        this.bumpVersion();
-        ({ graph, issues: readIssues } = this.store.read());
-        alignment = alignmentReport(graph);
-      }
-    }
-
+    const { graph: rawGraph, issues: readIssues } = this.store.read();
+    const { graph, alignment } = projectShouldBeStale(rawGraph);
     const version = this.getVersion();
     const valIssues = validate(graph, { root: this.cartexDir, repoRoot: this.repoRoot });
     const reality = this.readReality();
@@ -497,6 +729,9 @@ export class CartexRuntime {
       layout: this.readLayout(),
       issues: [...readIssues, ...valIssues],
       ...(this._focusRequest ? { focusRequest: this._focusRequest } : {}),
+      ...(headSha ? { headSha } : {}),
+      ...(this._realityStale ? { realityStale: true } : {}),
+      hasPersonalLayoutOverride: this.hasPersonalLayoutOverride(),
     };
   }
 }

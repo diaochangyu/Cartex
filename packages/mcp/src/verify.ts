@@ -72,6 +72,7 @@ function isErrorRelevantToModule(issue: Issue, modId: NodeId): boolean {
  *   若不满足且原为 `verified` → 自动退回 `locked`。
  */
 export function runVerify(runtime: CartexRuntime, nodeId?: NodeId): VerifyRunResult {
+  return runtime.withScanLock(() => {
   const stalePropagated = syncStalePropagation(runtime);
 
   const { graph, issues: readIssues } = runtime.store.read();
@@ -166,4 +167,5 @@ export function runVerify(runtime: CartexRuntime, nodeId?: NodeId): VerifyRunRes
 
   runtime.bumpVersion();
   return { outcomes, stalePropagated, reconcile: rec, claimConflicts };
+  });
 }

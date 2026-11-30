@@ -161,10 +161,13 @@ export function runInferTool(
     throw new CartexError("missing-refinement", `cartex_infer(action: "apply") 必须提供 refinement 参数`);
   }
 
-  const result = applyInferRefinement(targetRoot, input.refinement, { outDir, mode: "refined" });
-  const { graph } = readIntentGraph(outDir);
-  const reality = scan(targetRoot, graph);
-  writeRealitySnapshot(outDir, reality);
+  const { result, reality } = runtime.withScanLock(() => {
+    const res = applyInferRefinement(targetRoot, input.refinement, { outDir, mode: "refined" });
+    const { graph } = readIntentGraph(outDir);
+    const real = scan(targetRoot, graph);
+    writeRealitySnapshot(outDir, real);
+    return { result: res, reality: real };
+  });
 
   const retargeted = runtime.retarget(outDir, targetRoot);
   if (!retargeted) runtime.bumpVersion();
