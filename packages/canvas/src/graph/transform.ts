@@ -1,8 +1,27 @@
 // 纯函数图模型转换：将 CanvasState 映射为 React Flow 节点/边，支持 4 种视图模式、维度筛选、折叠汇总与父→子拓扑排序。
-import type { CanvasMode, CanvasState, CartexEdge, CartexNode, Diff, NodeId } from "@cartex/core";
+import type {
+  CanvasMode,
+  CanvasState,
+  CartexEdge,
+  CartexNode,
+  Diff,
+  GraphNodeDiff,
+  IntentGraphDiff,
+  NodeId,
+} from "@cartex/core";
 import type { AggregatedEdge, LayoutResult } from "../layout/elk.ts";
 
-export type NodeHighlight = "none" | "selected" | "direct-stale" | "direct-misaligned" | "may-be-affected" | "proposal" | "diff-blocked" | "dimmed";
+export type NodeHighlight =
+  | "none"
+  | "selected"
+  | "direct-stale"
+  | "direct-misaligned"
+  | "may-be-affected"
+  | "proposal"
+  | "diff-blocked"
+  | "history-added"
+  | "history-modified"
+  | "dimmed";
 
 export interface ViewNodeModel {
   id: NodeId;
@@ -18,6 +37,7 @@ export interface ViewNodeModel {
   misalignedCount: number;
   openNoteCount: number;
   pendingProposalCount: number;
+  historyDiff?: GraphNodeDiff;
 }
 
 export interface ViewEdgeModel {
@@ -25,14 +45,14 @@ export interface ViewEdgeModel {
   from: NodeId;
   to: NodeId;
   label: string;
-  kind: "depends" | "accesses" | "informs" | "diff-undeclared" | "diff-penetration" | "diff-violation";
+  kind: "depends" | "accesses" | "informs" | "diff-undeclared" | "diff-penetration" | "diff-violation" | "history-removed";
   aggregated: boolean;
   misaligned: boolean;
   highlighted: boolean;
   dashed: boolean;
   dimmed: boolean;
   openNoteCount: number;
-  /** 底层真实的意图边列表（普通边为 1 条，折叠汇总边为 1..N 条，diff 虚拟边为空数组）。 */
+  /** 底层真实的意图边列表（普通边为 1 条，折叠汇总边为 1..N 条，diff/历史删除虚拟边为空数组）。 */
   underlyingEdges: CartexEdge[];
   /** 若为 diff 视图叠加的虚拟差异边，附带原始差异对象。 */
   diff?: Diff;
@@ -174,10 +194,17 @@ export function transformCanvasView(
     selectedEdgeId?: string | null;
     axisFilter: string;
     collapsedIds: ReadonlySet<NodeId>;
+    historyDiff?: IntentGraphDiff;
   },
 ): TransformedView {
-  const { mode, selectedNodeId, selectedEdgeId = null, axisFilter, collapsedIds } = options;
+  const { mode, selectedNodeId, selectedEdgeId = null, axisFilter, collapsedIds, historyDiff } = options;
   const repOf = (id: NodeId): NodeId => layoutResult.representativeOf[id] ?? id;
+  const historyNodeDiffById = new Map<NodeId, GraphNodeDiff>();
+  if (historyDiff) {
+    for (const nd of historyDiff.nodes) {
+      historyNodeDiffById.set(nd.id, nd);
+    }
+  }
 
   // 契约文件路径 → 所属节点 ID（用于 proposals 视图高亮 write_contract）
   const contractOwner = new Map<string, NodeId>();
@@ -266,6 +293,7 @@ export function transformCanvasView(
     const box = layoutResult.positions[n.id];
     if (!box) continue;
 
+    const nodeHistDiff = historyNodeDiffById.get(n.id);
     let highlight: NodeHighlight = "none";
     if (!matchesAxis(n, axisFilter)) {
       highlight = "dimmed";
@@ -282,6 +310,10 @@ export function transformCanvasView(
       highlight = blockedReps.has(n.id) ? "diff-blocked" : n.id === selectedNodeId ? "selected" : "none";
     } else if (n.id === selectedNodeId) {
       highlight = "selected";
+    } else if (nodeHistDiff?.kind === "added") {
+      highlight = "history-added";
+    } else if (nodeHistDiff?.kind === "modified") {
+      highlight = "history-modified";
     }
 
     rawNodes.push({
@@ -298,6 +330,7 @@ export function transformCanvasView(
       misalignedCount: misalignedByRep.get(n.id) ?? 0,
       openNoteCount: openNotesByRep.get(n.id) ?? 0,
       pendingProposalCount: proposalCountByRep.get(n.id) ?? 0,
+      ...(nodeHistDiff ? { historyDiff: nodeHistDiff } : {}),
     });
   }
 
@@ -422,6 +455,31 @@ export function transformCanvasView(
       } else if (d.kind === "deprecated-provider") {
         addVirtual(d, idx, "diff-violation", "依赖已废弃提供方");
       }
+    });
+  }
+
+  // 历史回放模式：将两端均存活的已删除边以红色虚线虚拟边叠加展示
+  if (historyDiff) {
+    const visibleNodeIds = new Set(nodes.map((n) => n.id));
+    historyDiff.edges.forEach((ed, idx) => {
+      if (ed.kind !== "removed") return;
+      const from = repOf(ed.from);
+      const to = repOf(ed.to);
+      if (from === to || !visibleNodeIds.has(from) || !visibleNodeIds.has(to)) return;
+      edges.push({
+        id: `history-removed-${ed.id}-${idx}`,
+        from,
+        to,
+        label: "已删除依赖",
+        kind: "history-removed",
+        aggregated: from !== ed.from || to !== ed.to,
+        misaligned: false,
+        highlighted: true,
+        dashed: true,
+        dimmed: false,
+        openNoteCount: 0,
+        underlyingEdges: [],
+      });
     });
   }
 

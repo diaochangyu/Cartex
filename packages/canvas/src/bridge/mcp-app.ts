@@ -1,13 +1,16 @@
 // Antigravity MCP App 宿主桥接实现（使用 @modelcontextprotocol/ext-apps 瘦身入口）。
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod";
-import type { CanvasMode, CanvasState, LayoutData, NodeId } from "@cartex/core";
+import type { CanvasMode, CanvasState, LayoutData, LayoutSaveScope, NodeId } from "@cartex/core";
 import type {
   AppConfirmCriterionInput,
   AppConfirmCriterionOutput,
+  AppGetSnapshotOutput,
   AppGetStateOutput,
+  AppListHistoryOutput,
   AppMarkReviewedInput,
   AppMarkReviewedOutput,
+  AppRefreshRealityOutput,
   AppReviewProposalInput,
   AppReviewProposalOutput,
   AppSaveLayoutOutput,
@@ -101,12 +104,33 @@ export class McpAppHostBridge implements HostBridge {
     return this.callTool<AppUpdateNoteOutput>("cartex_app_update_note", input as unknown as Record<string, unknown>);
   }
 
-  saveLayout(layout: LayoutData): Promise<AppSaveLayoutOutput> {
-    return this.callTool<AppSaveLayoutOutput>("cartex_app_save_layout", { layout });
+  saveLayout(layout: LayoutData, scope?: LayoutSaveScope, resetPersonal?: boolean): Promise<AppSaveLayoutOutput> {
+    return this.callTool<AppSaveLayoutOutput>("cartex_app_save_layout", {
+      ...(resetPersonal ? { resetPersonal: true } : { layout }),
+      ...(scope !== undefined ? { scope } : {}),
+    });
   }
 
   markReviewed(input: AppMarkReviewedInput): Promise<AppMarkReviewedOutput> {
     return this.callTool<AppMarkReviewedOutput>("cartex_app_mark_reviewed", input as unknown as Record<string, unknown>);
+  }
+
+  listHistory(limit?: number): Promise<AppListHistoryOutput> {
+    return this.callTool<AppListHistoryOutput>(
+      "cartex_app_list_history",
+      limit !== undefined ? { limit } : {},
+    );
+  }
+
+  getHistorySnapshot(sha: string, prevSha?: string): Promise<AppGetSnapshotOutput> {
+    return this.callTool<AppGetSnapshotOutput>("cartex_app_get_snapshot", {
+      sha,
+      ...(prevSha !== undefined ? { prevSha } : {}),
+    });
+  }
+
+  refreshReality(): Promise<AppRefreshRealityOutput> {
+    return this.callTool<AppRefreshRealityOutput>("cartex_app_refresh_reality", {});
   }
 
   async updateModelContext(text: string, resourceUri?: string): Promise<void> {

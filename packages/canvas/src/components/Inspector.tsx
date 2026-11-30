@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import type { CanvasState, CartexNode, NoteTarget } from "@cartex/core";
+import type { CanvasState, CartexNode, IntentGraphDiff, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
 import {
   InlineNotesSection,
@@ -12,6 +12,9 @@ export interface InspectorProps {
   state: CanvasState;
   node: CartexNode | null;
   bridge: HostBridge;
+  readOnly?: boolean;
+  historyShortSha?: string;
+  historyDiff?: IntentGraphDiff;
   draftSeed?: NoteDraftSeed | null;
   onRequestNote?: (target: NoteTarget) => void;
   onSelectNode?: (id: string) => void;
@@ -35,6 +38,9 @@ export function Inspector({
   state,
   node,
   bridge,
+  readOnly = false,
+  historyShortSha,
+  historyDiff,
   draftSeed,
   onRequestNote,
   onSelectNode,
@@ -83,8 +89,59 @@ export function Inspector({
         <div className="cx-section">
           <h3>{state.system.name}</h3>
           {state.system.summary ? <p>{state.system.summary}</p> : null}
-          <p className="cx-muted">点击画布中的节点或连线查看详情，或右键空白处添加全局批注。</p>
+          <p className="cx-muted">
+            {readOnly
+              ? "当前为历史只读快照，点击节点或连线可查看当时架构定义。"
+              : "点击画布中的节点或连线查看详情，或右键空白处添加全局批注。"}
+          </p>
         </div>
+
+        {historyDiff ? (
+          <div className="cx-section">
+            <h4>本帧变更明细</h4>
+            {historyDiff.nodes.length === 0 && historyDiff.edges.length === 0 && !historyDiff.rulesChanged ? (
+              <p className="cx-muted">无节点/依赖结构变更。</p>
+            ) : (
+              <ul className="cx-list">
+                {historyDiff.nodes.map((nd) => (
+                  <li key={`n:${nd.id}`}>
+                    <span
+                      className={`cx-badge ${
+                        nd.kind === "added"
+                          ? "cx-badge-added"
+                          : nd.kind === "removed"
+                            ? "cx-badge-removed"
+                            : "cx-badge-modified"
+                      }`}
+                    >
+                      {nd.kind === "added" ? `+ ${nd.id}` : nd.kind === "removed" ? `- ${nd.id}` : `~ ${nd.id}`}
+                    </span>{" "}
+                    <span>{nd.name}</span>
+                    {nd.changedFields.length > 0 ? (
+                      <span className="cx-muted"> ({nd.changedFields.join(", ")})</span>
+                    ) : null}
+                  </li>
+                ))}
+                {historyDiff.edges.map((ed) => (
+                  <li key={`e:${ed.id}`}>
+                    <span
+                      className={`cx-badge ${
+                        ed.kind === "added"
+                          ? "cx-badge-added"
+                          : ed.kind === "removed"
+                            ? "cx-badge-removed"
+                            : "cx-badge-modified"
+                      }`}
+                    >
+                      {ed.kind === "added" ? "+" : ed.kind === "removed" ? "-" : "~"} 边
+                    </span>{" "}
+                    <code>{ed.id}</code>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
 
         <div className="cx-section">
           <h4>原则（未自动检测）</h4>
@@ -99,6 +156,8 @@ export function Inspector({
           heading="全局批注"
           notes={systemNotes}
           defaultTarget={{ system: true }}
+          readOnly={readOnly}
+          {...(historyShortSha !== undefined ? { historyShortSha } : {})}
           {...(draftSeed !== undefined ? { draftSeed } : {})}
           {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}
           bridge={bridge}
@@ -133,7 +192,7 @@ export function Inspector({
           ID: <code>{node.id}</code> · origin: {node.origin} · reviewed: {String(node.reviewed)}
         </div>
         {node.summary ? <p>{node.summary}</p> : null}
-        {!node.reviewed ? (
+        {!readOnly && !node.reviewed ? (
           <div className="cx-actions">
             <button
               type="button"
@@ -212,7 +271,7 @@ export function Inspector({
         </div>
       ) : null}
 
-      {node.kind === "module" ? (
+      {!readOnly && node.kind === "module" ? (
         <div className="cx-section">
           <h4>成熟度治理（人权）</h4>
           <div className="cx-actions">
@@ -260,7 +319,7 @@ export function Inspector({
         </div>
       ) : null}
 
-      {unreviewedEdges.length > 0 ? (
+      {!readOnly && unreviewedEdges.length > 0 ? (
         <div className="cx-section">
           <h4>待阅关联依赖（{unreviewedEdges.length}）</h4>
           <ul className="cx-list">
@@ -307,8 +366,8 @@ export function Inspector({
                   onClick={() =>
                     run(() =>
                       bridge.updateModelContext(
-                        `[Cartex 节点] ${node.id}（${node.name}，${maturity ?? node.kind}）：${node.summary ?? ""}`,
-                        nodeFileUri,
+                        `${historyShortSha ? `[历史快照 @${historyShortSha}] ` : ""}[Cartex 节点] ${node.id}（${node.name}，${maturity ?? node.kind}）：${node.summary ?? ""}`,
+                        readOnly ? undefined : nodeFileUri,
                       ),
                     )
                   }
@@ -316,7 +375,7 @@ export function Inspector({
                   附为上下文胶囊
                 </button>
               ) : null}
-              {caps.message ? (
+              {!readOnly && caps.message ? (
                 <>
                   <button
                     type="button"
@@ -364,15 +423,17 @@ export function Inspector({
                     <input
                       type="checkbox"
                       checked={c.confirmed}
-                      onChange={(ev) =>
-                        run(() => bridge.confirmCriterion({ nodeId: node.id, criterionId: c.id, confirmed: ev.target.checked }))
-                      }
+                      disabled={readOnly}
+                      onChange={(ev) => {
+                        if (readOnly) return;
+                        void run(() => bridge.confirmCriterion({ nodeId: node.id, criterionId: c.id, confirmed: ev.target.checked }));
+                      }}
                     />
                     <strong>{c.id}</strong>: {c.text}
                   </label>
                   <div className="cx-row-tail">
                     {cStatus ? <span className="cx-badge">{cStatus}</span> : null}
-                    {onRequestNote ? (
+                    {!readOnly && onRequestNote ? (
                       <button
                         type="button"
                         className="cx-btn cx-btn-sm cx-inline-note-trigger"
@@ -408,13 +469,17 @@ export function Inspector({
                       <button
                         type="button"
                         className="cx-link"
-                        onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, `.cartex/${iface.contract}`)))}
+                        disabled={readOnly}
+                        title={readOnly ? "历史快照不支持直接打开工作区文件" : `打开 ${iface.contract}`}
+                        onClick={() => {
+                          if (!readOnly) void run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, `.cartex/${iface.contract}`)));
+                        }}
                       >
                         打开契约
                       </button>
                     ) : null}
                   </div>
-                  {onRequestNote ? (
+                  {!readOnly && onRequestNote ? (
                     <button
                       type="button"
                       className="cx-btn cx-btn-sm cx-inline-note-trigger"
@@ -437,7 +502,15 @@ export function Inspector({
           <ul className="cx-list">
             {node.public.map((p) => (
               <li key={p}>
-                <button type="button" className="cx-link" onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, p)))}>
+                <button
+                  type="button"
+                  className="cx-link"
+                  disabled={readOnly}
+                  title={readOnly ? "历史快照不支持直接打开工作区文件" : `打开 ${p}`}
+                  onClick={() => {
+                    if (!readOnly) void run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, p)));
+                  }}
+                >
                   {p}
                 </button>
               </li>
@@ -452,7 +525,15 @@ export function Inspector({
           <ul className="cx-list">
             {node.docs.map((d, i) => (
               <li key={i}>
-                <button type="button" className="cx-link" onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, d.path)))}>
+                <button
+                  type="button"
+                  className="cx-link"
+                  disabled={readOnly}
+                  title={readOnly ? "历史快照不支持直接打开工作区文件" : `打开 ${d.path}`}
+                  onClick={() => {
+                    if (!readOnly) void run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, d.path)));
+                  }}
+                >
                   {d.path}{d.anchor ? `#${d.anchor}` : ""}
                 </button>
               </li>
@@ -467,7 +548,11 @@ export function Inspector({
           <button
             type="button"
             className="cx-link"
-            onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, node.evidence!)))}
+            disabled={readOnly}
+            title={readOnly ? "历史快照不支持直接打开工作区文件" : `打开 ${node.evidence}`}
+            onClick={() => {
+              if (!readOnly) void run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, node.evidence!)));
+            }}
           >
             {node.evidence}
           </button>
@@ -479,6 +564,8 @@ export function Inspector({
         notes={nodeNotes}
         defaultTarget={{ node: node.id }}
         targetOptions={targetOptions}
+        readOnly={readOnly}
+        {...(historyShortSha !== undefined ? { historyShortSha } : {})}
         {...(draftSeed !== undefined ? { draftSeed } : {})}
         {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}
         bridge={bridge}

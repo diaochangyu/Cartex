@@ -358,3 +358,107 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
 .react-flow__attribution a {
   color: var(--cx-muted);
 }
+
+/* P9 时间轴回放条、历史 Diff 高亮与提议自动通知开关 */
+.cx-timeline-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--cx-border);
+  background: color-mix(in srgb, var(--cx-surface) 92%, #f59e0b 8%);
+  font-size: 12px;
+}
+
+.cx-timeline-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cx-timeline-sha {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--cx-bg);
+  border: 1px solid var(--cx-border);
+}
+
+.cx-timeline-subject {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cx-timeline-exit {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cx-timeline-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cx-timeline-slider {
+  flex: 1;
+  accent-color: var(--cx-accent);
+  cursor: pointer;
+}
+
+.cx-timeline-diff {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cx-node.cx-hl-history-added {
+  border-color: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
+}
+
+.cx-node.cx-hl-history-modified {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
+}
+
+.cx-badge-added {
+  background: rgba(34, 197, 94, 0.16);
+  color: #16a34a;
+  border-color: rgba(34, 197, 94, 0.4);
+}
+
+.cx-badge-modified {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.cx-badge-removed {
+  background: rgba(239, 68, 68, 0.16);
+  color: #dc2626;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.cx-badge-info {
+  background: rgba(59, 130, 246, 0.16);
+  color: #2563eb;
+  border-color: rgba(59, 130, 246, 0.4);
+}
+
+.cx-auto-notify-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--cx-muted);
+  cursor: pointer;
+  user-select: none;
+}

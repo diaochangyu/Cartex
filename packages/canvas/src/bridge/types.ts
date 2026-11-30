@@ -1,5 +1,5 @@
 // HostBridge 抽象：同时支持 Antigravity MCP App（侧边栏/全页）与本地预览/离线测试。
-import type { CanvasMode, CanvasState, LayoutData, McpAppToolProtocol, NodeId } from "@cartex/core";
+import type { CanvasMode, CanvasState, LayoutData, LayoutSaveScope, McpAppToolProtocol, NodeId } from "@cartex/core";
 import type { APP_TOOL_NAMES } from "@cartex/mcp";
 
 export type AppToolName = (typeof APP_TOOL_NAMES)[number];
@@ -13,9 +13,13 @@ export type AppConfirmCriterionInput = McpAppToolProtocol["cartex_app_confirm_cr
 export type AppConfirmCriterionOutput = McpAppToolProtocol["cartex_app_confirm_criterion"]["output"];
 export type AppUpdateNoteInput = McpAppToolProtocol["cartex_app_update_note"]["input"];
 export type AppUpdateNoteOutput = McpAppToolProtocol["cartex_app_update_note"]["output"];
+export type AppSaveLayoutInput = McpAppToolProtocol["cartex_app_save_layout"]["input"];
 export type AppSaveLayoutOutput = McpAppToolProtocol["cartex_app_save_layout"]["output"];
 export type AppMarkReviewedInput = McpAppToolProtocol["cartex_app_mark_reviewed"]["input"];
 export type AppMarkReviewedOutput = McpAppToolProtocol["cartex_app_mark_reviewed"]["output"];
+export type AppListHistoryOutput = McpAppToolProtocol["cartex_app_list_history"]["output"];
+export type AppGetSnapshotOutput = McpAppToolProtocol["cartex_app_get_snapshot"]["output"];
+export type AppRefreshRealityOutput = McpAppToolProtocol["cartex_app_refresh_reality"]["output"];
 
 export interface HostCapabilities {
   message: boolean;
@@ -31,8 +35,11 @@ export interface HostBridge {
   setMaturity(input: AppSetMaturityInput): Promise<AppSetMaturityOutput>;
   confirmCriterion(input: AppConfirmCriterionInput): Promise<AppConfirmCriterionOutput>;
   updateNote(input: AppUpdateNoteInput): Promise<AppUpdateNoteOutput>;
-  saveLayout(layout: LayoutData): Promise<AppSaveLayoutOutput>;
+  saveLayout(layout: LayoutData, scope?: LayoutSaveScope, resetPersonal?: boolean): Promise<AppSaveLayoutOutput>;
   markReviewed(input: AppMarkReviewedInput): Promise<AppMarkReviewedOutput>;
+  listHistory?(limit?: number): Promise<AppListHistoryOutput>;
+  getHistorySnapshot?(sha: string, prevSha?: string): Promise<AppGetSnapshotOutput>;
+  refreshReality?(): Promise<AppRefreshRealityOutput>;
   updateModelContext(text: string, resourceUri?: string): Promise<void>;
   sendMessage(text: string, target?: "current" | "new"): Promise<void>;
   openFile(filePath: string): Promise<void>;

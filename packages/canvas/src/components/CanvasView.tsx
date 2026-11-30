@@ -49,6 +49,22 @@ function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
           {n.name}
         </span>
         <NodeStatusIcon status={maturity} />
+        {model.historyDiff?.kind === "added" ? (
+          <span className="cx-badge cx-badge-added" title="本提交新增节点">
+            +新增
+          </span>
+        ) : model.historyDiff?.kind === "modified" ? (
+          <span
+            className="cx-badge cx-badge-modified"
+            title={`本提交修改字段：${model.historyDiff.changedFields.join("、")}`}
+          >
+            {model.historyDiff.previousMaturity &&
+            model.historyDiff.nextMaturity &&
+            model.historyDiff.previousMaturity !== model.historyDiff.nextMaturity
+              ? `${model.historyDiff.previousMaturity}→${model.historyDiff.nextMaturity}`
+              : "~变更"}
+          </span>
+        ) : null}
         {!n.reviewed ? (
           <span className="cx-badge cx-badge-warn" title="待人审阅：由 AI 创建或修改，尚未人工确认">
             {compact ? "审" : "待审"}
@@ -240,6 +256,7 @@ function FocusController({
 export interface CanvasViewProps {
   view: TransformedView;
   mode: CanvasMode;
+  readOnly?: boolean;
   focusNodeId: NodeId | null;
   focusSeq: number;
   direction?: LayoutDirection;
@@ -300,6 +317,7 @@ function truncateEdgeLabel(label: string | undefined): string | undefined {
 export function CanvasView({
   view,
   mode,
+  readOnly = false,
   focusNodeId,
   focusSeq,
   direction = "RIGHT",
@@ -350,13 +368,13 @@ export function CanvasView({
         const isHovered = hoveredEdgeId === e.id;
         const isSelectedEdge = selectedEdgeId !== null && selectedEdgeId === e.id;
         const touchesSelected = selectedNodeId !== null && (e.from === selectedNodeId || e.to === selectedNodeId);
-        const isDiffEdge = e.kind.startsWith("diff-");
+        const isDiffEdge = e.kind.startsWith("diff-") || e.kind === "history-removed";
         const hasOpenNotes = e.openNoteCount > 0;
         const isDiffDashedDepends = mode === "diff" && e.dashed && e.kind === "depends";
         const alwaysVisible = isDiffEdge || e.misaligned || hasOpenNotes || isDiffDashedDepends;
         const showLabel = showAllEdgeLabels || isSelectedEdge || isHovered || alwaysVisible;
         const stroke =
-          e.kind === "diff-violation" || e.kind === "diff-penetration"
+          e.kind === "diff-violation" || e.kind === "diff-penetration" || e.kind === "history-removed"
             ? "#ef4444"
             : e.kind === "diff-undeclared" || e.misaligned
               ? "#f59e0b"
@@ -413,6 +431,7 @@ export function CanvasView({
         edges={rfEdges}
         nodeTypes={NODE_TYPES}
         onNodesChange={onNodesChange}
+        nodesDraggable={!readOnly}
         nodeDragThreshold={8}
         fitView
         fitViewOptions={{ padding: 0.14, minZoom: direction === "DOWN" ? 0.55 : 0.2 }}
@@ -445,9 +464,10 @@ export function CanvasView({
         }}
         onNodeDragStart={() => onNodeDragStart?.()}
         onMoveStart={() => onMoveStart?.()}
-        onNodeDragStop={(_ev, node) =>
-          onNodePositionCommit(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) })
-        }
+        onNodeDragStop={(_ev, node) => {
+          if (readOnly) return;
+          onNodePositionCommit(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) });
+        }}
       >
         <Background gap={18} size={1} />
         <Controls showInteractive={!compact} orientation={compact ? "horizontal" : "vertical"} />
@@ -481,7 +501,7 @@ export function CanvasView({
 
       {/* 画布左下角工具条：撤销/重做、Aa 连线标签开关、图例 */}
       <div className="cx-canvas-tools" data-no-selection-note="true">
-        {onUndo ? (
+        {!readOnly && onUndo ? (
           <button
             type="button"
             className="cx-btn cx-btn-sm cx-canvas-tool-btn"
@@ -493,7 +513,7 @@ export function CanvasView({
             ↶
           </button>
         ) : null}
-        {onRedo ? (
+        {!readOnly && onRedo ? (
           <button
             type="button"
             className="cx-btn cx-btn-sm cx-canvas-tool-btn"

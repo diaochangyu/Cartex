@@ -1,11 +1,24 @@
 // 内存 MockHostBridge：用于单元测试与独立浏览器预览（不依赖宿主环境）。
-import type { CanvasMode, CanvasState, LayoutData, Maturity, NodeId, Note } from "@cartex/core";
+import type {
+  CanvasMode,
+  CanvasState,
+  HistoryListResult,
+  HistorySnapshotResult,
+  LayoutData,
+  LayoutSaveScope,
+  Maturity,
+  NodeId,
+  Note,
+} from "@cartex/core";
 import type {
   AppConfirmCriterionInput,
   AppConfirmCriterionOutput,
+  AppGetSnapshotOutput,
   AppGetStateOutput,
+  AppListHistoryOutput,
   AppMarkReviewedInput,
   AppMarkReviewedOutput,
+  AppRefreshRealityOutput,
   AppReviewProposalInput,
   AppReviewProposalOutput,
   AppSaveLayoutOutput,
@@ -24,6 +37,8 @@ export interface RecordedHostAction {
 export class MockHostBridge implements HostBridge {
   readonly mode = "mock" as const;
   private state: CanvasState;
+  private historyList: HistoryListResult = { commits: [] };
+  private historySnapshots: Record<string, HistorySnapshotResult> = {};
   readonly actions: RecordedHostAction[] = [];
   readonly toolCalls: { name: string; input: unknown }[] = [];
   private readonly focusListeners = new Set<(focus: NodeId | null, mode?: CanvasMode) => void>();
@@ -31,6 +46,11 @@ export class MockHostBridge implements HostBridge {
 
   constructor(initialState: CanvasState) {
     this.state = structuredClone(initialState);
+  }
+
+  setHistoryData(list: HistoryListResult, snapshots: Record<string, HistorySnapshotResult>): void {
+    this.historyList = structuredClone(list);
+    this.historySnapshots = structuredClone(snapshots);
   }
 
   get currentState(): CanvasState {
@@ -141,11 +161,22 @@ export class MockHostBridge implements HostBridge {
     return { note: structuredClone(existing) };
   }
 
-  async saveLayout(layout: LayoutData): Promise<AppSaveLayoutOutput> {
-    this.toolCalls.push({ name: "cartex_app_save_layout", input: layout });
+  async saveLayout(layout: LayoutData, scope: LayoutSaveScope = "personal", resetPersonal = false): Promise<AppSaveLayoutOutput> {
+    this.toolCalls.push({ name: "cartex_app_save_layout", input: { layout, scope, resetPersonal } });
+    if (resetPersonal) {
+      this.state.hasPersonalLayoutOverride = false;
+      this.state.version += 1;
+      return { version: this.state.version, layout: structuredClone(this.state.layout), scope: "shared", hasPersonalLayoutOverride: false };
+    }
     this.state.layout = structuredClone(layout);
+    this.state.hasPersonalLayoutOverride = scope === "personal";
     this.state.version += 1;
-    return { version: this.state.version, layout: structuredClone(layout) };
+    return {
+      version: this.state.version,
+      layout: structuredClone(layout),
+      scope,
+      hasPersonalLayoutOverride: scope === "personal",
+    };
   }
 
   async markReviewed(input: AppMarkReviewedInput): Promise<AppMarkReviewedOutput> {
@@ -159,6 +190,34 @@ export class MockHostBridge implements HostBridge {
     }
     this.state.version += 1;
     return { ...input };
+  }
+
+  async listHistory(limit?: number): Promise<AppListHistoryOutput> {
+    this.toolCalls.push({ name: "cartex_app_list_history", input: { limit } });
+    return structuredClone(this.historyList);
+  }
+
+  async getHistorySnapshot(sha: string, prevSha?: string): Promise<AppGetSnapshotOutput> {
+    this.toolCalls.push({ name: "cartex_app_get_snapshot", input: { sha, prevSha } });
+    const hit = this.historySnapshots[sha];
+    if (!hit) throw new Error(`快照 ${sha} 不存在`);
+    return structuredClone(hit);
+  }
+
+  async refreshReality(): Promise<AppRefreshRealityOutput> {
+    this.toolCalls.push({ name: "cartex_app_refresh_reality", input: {} });
+    delete this.state.realityStale;
+    const now = new Date().toISOString();
+    this.state.realityUpdatedAt = now;
+    this.state.version += 1;
+    return {
+      version: this.state.version,
+      realityUpdatedAt: now,
+      totalFiles: this.state.reality?.totalFiles ?? 0,
+      unownedFiles: this.state.reality?.unownedFiles.length ?? 0,
+      dependencyCount: this.state.reality?.dependencies.length ?? 0,
+      durationMs: 12,
+    };
   }
 
   async updateModelContext(text: string, resourceUri?: string): Promise<void> {

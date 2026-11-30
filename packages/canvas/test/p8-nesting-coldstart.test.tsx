@@ -124,9 +124,9 @@ function makeBridge(initial: CanvasState): { bridge: HostBridge; push: (s: Canva
     setMaturity: async () => { throw new Error("unused"); },
     confirmCriterion: async () => { throw new Error("unused"); },
     updateNote: async () => { throw new Error("unused"); },
-    saveLayout: async (layout) => {
+    saveLayout: async (layout, scope = "personal") => {
       current = { ...current, version: current.version + 1, layout };
-      return { version: current.version, layout };
+      return { version: current.version, layout, scope, hasPersonalLayoutOverride: scope === "personal" };
     },
     markReviewed: async () => ({ entityKind: "node", id: "x", reviewed: true }),
     openFile: async () => {},

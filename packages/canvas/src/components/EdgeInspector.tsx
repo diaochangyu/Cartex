@@ -14,6 +14,8 @@ export interface EdgeInspectorProps {
   state: CanvasState;
   edge: ViewEdgeModel;
   bridge: HostBridge;
+  readOnly?: boolean;
+  historyShortSha?: string;
   draftSeed?: NoteDraftSeed | null;
   onRequestNote?: (target: NoteTarget) => void;
   onRefresh: () => Promise<void>;
@@ -24,6 +26,8 @@ export function EdgeInspector({
   state,
   edge,
   bridge,
+  readOnly = false,
+  historyShortSha,
   draftSeed,
   onRequestNote,
   onRefresh,
@@ -108,8 +112,11 @@ export function EdgeInspector({
                   <button
                     type="button"
                     className="cx-link"
-                    disabled={busy}
-                    onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, ev.file)))}
+                    disabled={busy || readOnly}
+                    title={readOnly ? "历史快照不支持直接打开工作区文件" : `打开 ${ev.file}`}
+                    onClick={() => {
+                      if (!readOnly) void run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, ev.file)));
+                    }}
                   >
                     {ev.file}
                     {ev.line !== undefined ? `:${ev.line}` : ""}
@@ -136,7 +143,7 @@ export function EdgeInspector({
             ) : null}
             {singleReal.kind === "accesses" ? <span className="cx-badge">mode: {singleReal.mode}</span> : null}
             {misalignedSet.has(singleReal.id) ? <span className="cx-badge cx-badge-warn">未对齐</span> : null}
-            {!singleReal.reviewed ? (
+            {!readOnly && !singleReal.reviewed ? (
               <button
                 type="button"
                 className="cx-btn cx-btn-primary cx-btn-sm"
@@ -156,8 +163,8 @@ export function EdgeInspector({
                 onClick={() =>
                   run(() =>
                     bridge.updateModelContext(
-                      `[Cartex 依赖] ${singleReal.id}（${singleReal.from} → ${singleReal.to}）`,
-                      toFileUri(state.repoRoot, `.cartex/edges/${singleReal.id}.yaml`),
+                      `${historyShortSha ? `[历史快照 @${historyShortSha}] ` : ""}[Cartex 依赖] ${singleReal.id}（${singleReal.from} → ${singleReal.to}）`,
+                      readOnly ? undefined : toFileUri(state.repoRoot, `.cartex/edges/${singleReal.id}.yaml`),
                     ),
                   )
                 }
@@ -187,7 +194,7 @@ export function EdgeInspector({
                 <div className="cx-row-main">
                   <code>{e.id}</code>
                   {misalignedSet.has(e.id) ? <span className="cx-badge cx-badge-warn">未对齐</span> : null}
-                  {!e.reviewed ? (
+                  {!readOnly && !e.reviewed ? (
                     <button
                       type="button"
                       className="cx-btn cx-btn-sm"
@@ -199,7 +206,7 @@ export function EdgeInspector({
                     </button>
                   ) : null}
                 </div>
-                {onRequestNote ? (
+                {!readOnly && onRequestNote ? (
                   <button
                     type="button"
                     className="cx-btn cx-btn-sm cx-inline-note-trigger"
@@ -219,6 +226,8 @@ export function EdgeInspector({
         heading={isDiffVirtual ? "关联批注" : "连线批注"}
         notes={relatedNotes}
         defaultTarget={defaultTarget}
+        readOnly={readOnly}
+        {...(historyShortSha !== undefined ? { historyShortSha } : {})}
         {...(targetOptions ? { targetOptions } : {})}
         {...(draftSeed !== undefined ? { draftSeed } : {})}
         {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}

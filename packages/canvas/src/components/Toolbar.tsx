@@ -16,6 +16,12 @@ export interface ToolbarProps {
   onToggleDirection?: () => void;
   onOpenGlobalNote?: () => void;
   onOpenSearch?: () => void;
+  readOnly?: boolean;
+  timelineOpen?: boolean;
+  onToggleTimeline?: () => void;
+  hasPersonalLayoutOverride?: boolean;
+  onSaveSharedLayout?: () => void;
+  onResetPersonalLayout?: () => void;
   moreMenuOpen?: boolean;
   onMoreMenuOpenChange?: (open: boolean) => void;
   error?: string | null;
@@ -42,6 +48,12 @@ export function Toolbar({
   onToggleDirection,
   onOpenGlobalNote,
   onOpenSearch,
+  readOnly = false,
+  timelineOpen = false,
+  onToggleTimeline,
+  hasPersonalLayoutOverride = false,
+  onSaveSharedLayout,
+  onResetPersonalLayout,
   moreMenuOpen,
   onMoreMenuOpenChange,
   error,
@@ -101,33 +113,53 @@ export function Toolbar({
       <header ref={compactHeaderRef} className="cx-toolbar cx-toolbar-compact">
         <div className="cx-toolbar-row cx-toolbar-row-compact">
           <nav className="cx-tabs" aria-label="视图模式">
-            {MODES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className={`cx-tab ${mode === m.id ? "active" : ""}`}
-                title={m.title}
-                onClick={() => {
-                  setMenuOpen(false);
-                  onModeChange(m.id);
-                }}
-              >
-                {m.label}
-                {m.id === "diff" && violations > 0 ? (
-                  <span className="cx-pill cx-pill-danger" title={`存在 ${violations} 项对账违规`}>
-                    {violations}
-                  </span>
-                ) : null}
-                {m.id === "proposals" && activeProposals > 0 ? (
-                  <span className="cx-pill" title={`存在 ${activeProposals} 条待审或待阅提议`}>
-                    {activeProposals}
-                  </span>
-                ) : null}
-              </button>
-            ))}
+            {MODES.map((m) => {
+              const disabledInHistory = readOnly && (m.id === "diff" || m.id === "proposals");
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`cx-tab ${mode === m.id ? "active" : ""}`}
+                  disabled={disabledInHistory}
+                  title={disabledInHistory ? "历史只读快照仅支持概览与影响分析模式" : m.title}
+                  onClick={() => {
+                    if (disabledInHistory) return;
+                    setMenuOpen(false);
+                    onModeChange(m.id);
+                  }}
+                >
+                  {m.label}
+                  {!readOnly && m.id === "diff" && violations > 0 ? (
+                    <span className="cx-pill cx-pill-danger" title={`存在 ${violations} 项对账违规`}>
+                      {violations}
+                    </span>
+                  ) : null}
+                  {!readOnly && m.id === "proposals" && activeProposals > 0 ? (
+                    <span className="cx-pill" title={`存在 ${activeProposals} 条待审或待阅提议`}>
+                      {activeProposals}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
           </nav>
 
           <div className="cx-toolbar-right">
+            {onToggleTimeline ? (
+              <button
+                type="button"
+                className={`cx-btn cx-btn-icon ${timelineOpen ? "active" : ""}`}
+                aria-label="切换架构历史时间轴"
+                aria-pressed={timelineOpen}
+                title={timelineOpen ? "退出历史时间轴" : "打开架构历史时间轴（只读回放 Git 提交）"}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onToggleTimeline();
+                }}
+              >
+                🕒
+              </button>
+            ) : null}
             {onOpenSearch ? (
               <button
                 type="button"
@@ -193,18 +225,50 @@ export function Toolbar({
                   </option>
                 ))}
               </select>
-              <button
-                type="button"
-                className="cx-btn"
-                title="使用 ELK 自动重排当前视图中的节点位置（支持撤销）"
-                onClick={() => {
-                  onAutoLayout();
-                  setMenuOpen(false);
-                }}
-              >
-                自动布局
-              </button>
+              {!readOnly ? (
+                <button
+                  type="button"
+                  className="cx-btn"
+                  title="使用 ELK 自动重排当前视图中的节点位置（支持撤销）"
+                  onClick={() => {
+                    onAutoLayout();
+                    setMenuOpen(false);
+                  }}
+                >
+                  自动布局
+                </button>
+              ) : null}
             </div>
+            {!readOnly && (onSaveSharedLayout || (hasPersonalLayoutOverride && onResetPersonalLayout)) ? (
+              <div className="cx-more-row">
+                {onSaveSharedLayout ? (
+                  <button
+                    type="button"
+                    className="cx-btn"
+                    title="将当前节点坐标写入团队共享的 .cartex/layout.json 并清除个人覆盖"
+                    onClick={() => {
+                      onSaveSharedLayout();
+                      setMenuOpen(false);
+                    }}
+                  >
+                    💾 保存为共享布局
+                  </button>
+                ) : null}
+                {hasPersonalLayoutOverride && onResetPersonalLayout ? (
+                  <button
+                    type="button"
+                    className="cx-btn"
+                    title="清除个人布局覆盖（.runtime/ui-state.json），恢复团队共享 layout.json"
+                    onClick={() => {
+                      onResetPersonalLayout();
+                      setMenuOpen(false);
+                    }}
+                  >
+                    ↺ 重置为共享布局
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             <div className="cx-more-row">
               <button
                 type="button"
@@ -239,7 +303,7 @@ export function Toolbar({
               >
                 批注({openNotes})
               </button>
-              {onOpenGlobalNote ? (
+              {!readOnly && onOpenGlobalNote ? (
                 <button
                   type="button"
                   className="cx-btn"
@@ -293,27 +357,33 @@ export function Toolbar({
           {state.system.name}
         </strong>
         <nav className="cx-tabs" aria-label="视图模式">
-          {MODES.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              className={`cx-tab ${mode === m.id ? "active" : ""}`}
-              title={m.title}
-              onClick={() => onModeChange(m.id)}
-            >
-              {m.label}
-              {m.id === "diff" && violations > 0 ? (
-                <span className="cx-pill cx-pill-danger" title={`存在 ${violations} 项对账违规`}>
-                  {violations}
-                </span>
-              ) : null}
-              {m.id === "proposals" && activeProposals > 0 ? (
-                <span className="cx-pill" title={`存在 ${activeProposals} 条待审或待阅提议`}>
-                  {activeProposals}
-                </span>
-              ) : null}
-            </button>
-          ))}
+          {MODES.map((m) => {
+            const disabledInHistory = readOnly && (m.id === "diff" || m.id === "proposals");
+            return (
+              <button
+                key={m.id}
+                type="button"
+                className={`cx-tab ${mode === m.id ? "active" : ""}`}
+                disabled={disabledInHistory}
+                title={disabledInHistory ? "历史只读快照仅支持概览与影响分析模式" : m.title}
+                onClick={() => {
+                  if (!disabledInHistory) onModeChange(m.id);
+                }}
+              >
+                {m.label}
+                {!readOnly && m.id === "diff" && violations > 0 ? (
+                  <span className="cx-pill cx-pill-danger" title={`存在 ${violations} 项对账违规`}>
+                    {violations}
+                  </span>
+                ) : null}
+                {!readOnly && m.id === "proposals" && activeProposals > 0 ? (
+                  <span className="cx-pill" title={`存在 ${activeProposals} 条待审或待阅提议`}>
+                    {activeProposals}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
         </nav>
 
         <select
@@ -355,16 +425,52 @@ export function Toolbar({
           </button>
         ) : null}
 
-        <button
-          type="button"
-          className="cx-btn"
-          title="使用 ELK 自动重排节点位置（支持 Cmd/Ctrl+Z 撤销）"
-          onClick={onAutoLayout}
-        >
-          自动布局
-        </button>
+        {onToggleTimeline ? (
+          <button
+            type="button"
+            className={`cx-btn ${timelineOpen ? "active" : ""}`}
+            aria-pressed={timelineOpen}
+            title={timelineOpen ? "退出历史时间轴，返回实时状态" : "打开架构历史时间轴（只读回放 Git 提交）"}
+            onClick={onToggleTimeline}
+          >
+            🕒 时间轴
+          </button>
+        ) : null}
 
-        {onOpenGlobalNote ? (
+        {!readOnly ? (
+          <button
+            type="button"
+            className="cx-btn"
+            title="使用 ELK 自动重排节点位置（支持 Cmd/Ctrl+Z 撤销）"
+            onClick={onAutoLayout}
+          >
+            自动布局
+          </button>
+        ) : null}
+
+        {!readOnly && onSaveSharedLayout ? (
+          <button
+            type="button"
+            className="cx-btn"
+            title="将当前节点坐标保存为团队共享布局（.cartex/layout.json）"
+            onClick={onSaveSharedLayout}
+          >
+            💾 保存为共享布局
+          </button>
+        ) : null}
+
+        {!readOnly && hasPersonalLayoutOverride && onResetPersonalLayout ? (
+          <button
+            type="button"
+            className="cx-btn"
+            title="清除个人布局覆盖（.runtime/ui-state.json），恢复团队共享 layout.json"
+            onClick={onResetPersonalLayout}
+          >
+            ↺ 重置为共享布局
+          </button>
+        ) : null}
+
+        {!readOnly && onOpenGlobalNote ? (
           <button
             type="button"
             className="cx-btn"

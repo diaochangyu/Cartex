@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CanvasMode, CanvasState, LayoutData, NodeId, NoteTarget } from "@cartex/core";
+import type {
+  CanvasMode,
+  CanvasState,
+  HistoryCommit,
+  HistoryListResult,
+  HistorySnapshotResult,
+  LayoutData,
+  NodeId,
+  NoteTarget,
+} from "@cartex/core";
 import type { HostBridge } from "./bridge/types.ts";
 import { CanvasView } from "./components/CanvasView.tsx";
 import { EdgeInspector } from "./components/EdgeInspector.tsx";
@@ -9,6 +18,7 @@ import { NodeSearchPopover } from "./components/NodeSearchPopover.tsx";
 import { NotePanel, parseEdgeEnds } from "./components/NotePanel.tsx";
 import { ProposalPanel } from "./components/ProposalPanel.tsx";
 import { SelectionNotePopover } from "./components/SelectionNotePopover.tsx";
+import { TimelineBar } from "./components/TimelineBar.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
 import { transformCanvasView } from "./graph/transform.ts";
 import { computeElkLayout, layoutBucketKey, type LayoutDirection, type LayoutResult } from "./layout/elk.ts";
@@ -115,6 +125,34 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [pollError, setPollError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [coldStartBannerDismissed, setColdStartBannerDismissed] = useState(false);
+  const [refreshingReality, setRefreshingReality] = useState(false);
+
+  // 时间轴历史回放双状态（与实时 state 彻底隔离，以 selectedHistorySha 锚定）
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [historyList, setHistoryList] = useState<HistoryListResult | null>(null);
+  const [selectedHistorySha, setSelectedHistorySha] = useState<string | null>(null);
+  const [timelineSnapshot, setTimelineSnapshot] = useState<HistorySnapshotResult | null>(null);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [historyCollapsedIds, setHistoryCollapsedIds] = useState<Set<NodeId>>(new Set());
+  const [hasNewCommits, setHasNewCommits] = useState(false);
+
+  const isHistoryMode = timelineOpen;
+  const activeState: CanvasState | null =
+    isHistoryMode && timelineSnapshot?.ok ? timelineSnapshot.state : state;
+  const activeCollapsedIds = isHistoryMode ? historyCollapsedIds : collapsedIds;
+  const activeHistoryDiff = isHistoryMode && timelineSnapshot?.ok ? timelineSnapshot.diff : undefined;
+  const activeHistoryShortSha = isHistoryMode && timelineSnapshot ? timelineSnapshot.commit.shortSha : undefined;
+  const activeNeedsAutoLayout = isHistoryMode && timelineSnapshot?.ok ? Boolean(timelineSnapshot.needsAutoLayout) : false;
+
+  const timelineOpenRef = useRef(timelineOpen);
+  timelineOpenRef.current = timelineOpen;
+  const prevHeadShaRef = useRef<string | undefined>(undefined);
+  const snapshotReqSeqRef = useRef(0);
+  const historyListRef = useRef(historyList);
+  historyListRef.current = historyList;
+  const selectedHistoryShaRef = useRef(selectedHistorySha);
+  selectedHistoryShaRef.current = selectedHistorySha;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -126,8 +164,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   pinnedByModeRef.current = pinnedByMode;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const stateRef = useRef(activeState);
+  stateRef.current = activeState;
   const layoutResultRef = useRef(layoutResult);
   layoutResultRef.current = layoutResult;
   const collapsedIdsRef = useRef(collapsedIds);
@@ -231,12 +269,25 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
   const applyIncomingState = useCallback((next: CanvasState) => {
     const repoChanged = prevRepoRootRef.current !== undefined && next.repoRoot !== prevRepoRootRef.current;
+    const headChanged =
+      prevHeadShaRef.current !== undefined && next.headSha !== undefined && next.headSha !== prevHeadShaRef.current;
     const becamePopulated = prevNodeCountRef.current === 0 && next.nodes.length > 0;
     prevRepoRootRef.current = next.repoRoot;
+    if (next.headSha !== undefined) prevHeadShaRef.current = next.headSha;
     prevNodeCountRef.current = next.nodes.length;
     versionRef.current = next.version;
     latestLayoutRef.current = cloneLayout(next.layout);
     setState(next);
+    if (headChanged && timelineOpenRef.current && bridge.listHistory) {
+      // 后台静默刷新提交列表，保持当前 selectedHistorySha 不被打断，仅在返回按钮旁提示有新提交
+      setHasNewCommits(true);
+      void bridge
+        .listHistory(50)
+        .then((list) => setHistoryList(list))
+        .catch(() => {
+          // 忽略后台列表刷新失败
+        });
+    }
     if (next.nodes.length === 0) {
       // 空态/未初始化时绝不锁死 initializedCollapsedRef，确保 0 → >0 加载初稿时正确应用默认折叠
       initializedCollapsedRef.current = false;
@@ -254,6 +305,12 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     }
     if (repoChanged) {
       setColdStartBannerDismissed(false);
+      setTimelineOpen(false);
+      setHistoryList(null);
+      setSelectedHistorySha(null);
+      setTimelineSnapshot(null);
+      setTimelineError(null);
+      setHasNewCommits(false);
       setSelection(null);
       setFocusNodeId(null);
       setDraftSeed(null);
@@ -267,7 +324,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       if (portraitRef.current) setPanelSnap("closed");
       setFitTrigger((t) => t + 1);
     }
-    if (next.focusRequest && next.focusRequest.seq > lastFocusSeqRef.current) {
+    if (!timelineOpenRef.current && next.focusRequest && next.focusRequest.seq > lastFocusSeqRef.current) {
       lastFocusSeqRef.current = next.focusRequest.seq;
       setMode(next.focusRequest.mode);
       if (next.focusRequest.mode === "proposals" && !next.focusRequest.focus) {
@@ -302,7 +359,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         );
       }
     }
-  }, []);
+  }, [bridge]);
 
   const refreshNow = useCallback(async () => {
     if (inFlightRef.current) {
@@ -331,6 +388,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   useEffect(() => {
     let active = true;
     const unsubFocus = bridge.onFocus((focus, nextMode) => {
+      if (timelineOpenRef.current) return;
       if (nextMode) {
         setMode(nextMode);
         if (nextMode === "proposals" && !focus) {
@@ -377,34 +435,179 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     })();
 
     const timer = pollIntervalMs > 0 ? setInterval(() => void refreshNow(), pollIntervalMs) : null;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refreshNow();
+    };
+    const onFocusWindow = () => {
+      void refreshNow();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocusWindow);
     return () => {
       active = false;
       unsubFocus();
       unsubPush();
       if (timer) clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocusWindow);
     };
   }, [bridge, pollIntervalMs, refreshNow, applyIncomingState]);
 
   useEffect(() => {
-    if (!state) return;
+    if (!activeState) return;
     let cancelled = false;
-    void computeElkLayout(state.nodes, state.edges, state.layout, collapsedIds, false, {
-      direction: effectiveDirection,
-    }).then((res) => {
+    void computeElkLayout(
+      activeState.nodes,
+      activeState.edges,
+      activeState.layout,
+      activeCollapsedIds,
+      activeNeedsAutoLayout,
+      {
+        direction: effectiveDirection,
+      },
+    ).then((res) => {
       if (!cancelled) setLayoutResult(res);
     });
     return () => {
       cancelled = true;
     };
-  }, [state, collapsedIds, effectiveDirection]);
+  }, [activeState, activeCollapsedIds, activeNeedsAutoLayout, effectiveDirection]);
+
+  const loadHistorySnapshot = useCallback(
+    async (sha: string, commits: readonly HistoryCommit[], oldestPrevSha?: string) => {
+      if (!bridge.getHistorySnapshot) return;
+      const reqSeq = ++snapshotReqSeqRef.current;
+      setSelectedHistorySha(sha);
+      setTimelineLoading(true);
+      setTimelineError(null);
+      try {
+        const idx = commits.findIndex((c) => c.sha === sha);
+        const prevSha = idx >= 0 && idx < commits.length - 1 ? commits[idx + 1]!.sha : oldestPrevSha;
+        const res = await bridge.getHistorySnapshot(sha, prevSha);
+        if (reqSeq !== snapshotReqSeqRef.current) return;
+        setTimelineSnapshot(res);
+        if (res.ok) {
+          setHistoryCollapsedIds(readCollapsedFromLayout(res.state.layout));
+          setSelection(null);
+          setFitTrigger((t) => t + 1);
+        } else {
+          setTimelineError(res.error);
+        }
+      } catch (e) {
+        if (reqSeq !== snapshotReqSeqRef.current) return;
+        setTimelineError(e instanceof Error ? e.message : String(e));
+      } finally {
+        if (reqSeq === snapshotReqSeqRef.current) {
+          setTimelineLoading(false);
+        }
+      }
+    },
+    [bridge],
+  );
+
+  const handleEnterTimeline = useCallback(async () => {
+    if (!bridge.listHistory) return;
+    setTimelineOpen(true);
+    setHasNewCommits(false);
+    setContextMenu(null);
+    setDraftSeed(null);
+    setTimelineError(null);
+    setMode((prev) => (prev === "diff" || prev === "proposals" ? "overview" : prev));
+    setSideTab((prev) => (prev === "proposals" ? "inspector" : prev));
+    setTimelineLoading(true);
+    try {
+      const list = await bridge.listHistory(50);
+      setHistoryList(list);
+      const first = list.commits[0];
+      if (first) {
+        await loadHistorySnapshot(first.sha, list.commits, list.oldestPrevSha);
+      } else {
+        setTimelineLoading(false);
+      }
+    } catch (e) {
+      setTimelineError(e instanceof Error ? e.message : String(e));
+      setTimelineLoading(false);
+    }
+  }, [bridge, loadHistorySnapshot]);
+
+  const handleExitTimeline = useCallback(() => {
+    snapshotReqSeqRef.current += 1;
+    setTimelineOpen(false);
+    setSelectedHistorySha(null);
+    setTimelineSnapshot(null);
+    setTimelineError(null);
+    setHasNewCommits(false);
+    setSelection(null);
+    setFitTrigger((t) => t + 1);
+    void refreshNow();
+  }, [refreshNow]);
+
+  const handleSelectHistorySha = useCallback(
+    (sha: string) => {
+      const list = historyListRef.current;
+      if (!list) return;
+      void loadHistorySnapshot(sha, list.commits, list.oldestPrevSha);
+    },
+    [loadHistorySnapshot],
+  );
+
+  const handleSaveSharedLayout = useCallback(async () => {
+    if (timelineOpenRef.current || !state) return;
+    try {
+      const res = await bridge.saveLayout(latestLayoutRef.current, "shared");
+      versionRef.current = res.version;
+      latestLayoutRef.current = cloneLayout(res.layout);
+      setState((prev) =>
+        prev ? { ...prev, layout: res.layout, hasPersonalLayoutOverride: res.hasPersonalLayoutOverride } : prev,
+      );
+      setActionError(null);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    }
+  }, [bridge, state]);
+
+  const handleResetPersonalLayout = useCallback(async () => {
+    if (timelineOpenRef.current || !state) return;
+    try {
+      const res = await bridge.saveLayout({}, "shared", true);
+      versionRef.current = res.version;
+      latestLayoutRef.current = cloneLayout(res.layout);
+      const nextCollapsed = readCollapsedFromLayout(res.layout);
+      collapsedIdsRef.current = nextCollapsed;
+      setCollapsedIds(nextCollapsed);
+      setState((prev) =>
+        prev ? { ...prev, layout: res.layout, hasPersonalLayoutOverride: res.hasPersonalLayoutOverride } : prev,
+      );
+      setFitTrigger((t) => t + 1);
+      setActionError(null);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    }
+  }, [bridge, state]);
+
+  const handleRefreshReality = useCallback(async () => {
+    if (!bridge.refreshReality || refreshingReality) return;
+    setRefreshingReality(true);
+    try {
+      await bridge.refreshReality();
+      setActionError(null);
+      await refreshNow();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRefreshingReality(false);
+    }
+  }, [bridge, refreshingReality, refreshNow]);
 
   const persistLayout = useCallback(
     async (nextLayout: LayoutData) => {
+      if (timelineOpenRef.current) return;
       latestLayoutRef.current = cloneLayout(nextLayout);
       setState((prev) => (prev ? { ...prev, layout: nextLayout } : prev));
       try {
-        const res = await bridge.saveLayout(nextLayout);
+        const res = await bridge.saveLayout(nextLayout, "personal");
         versionRef.current = res.version;
+        setState((prev) => (prev ? { ...prev, hasPersonalLayoutOverride: res.hasPersonalLayoutOverride } : prev));
         setActionError(null);
       } catch (e) {
         setActionError(e instanceof Error ? e.message : String(e));
@@ -489,6 +692,23 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
       if (isEditableTarget(ev.target)) return;
 
+      // 历史回放模式下的左右方向键步进（已避开所有输入控件含 <input type="range">）
+      if (timelineOpenRef.current && (ev.key === "ArrowLeft" || ev.key === "ArrowRight") && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+        const list = historyListRef.current;
+        if (list && list.commits.length > 1) {
+          const chronological = [...list.commits].reverse();
+          const curSha = selectedHistoryShaRef.current;
+          const idx = curSha ? chronological.findIndex((c) => c.sha === curSha) : chronological.length - 1;
+          const nextIdx = ev.key === "ArrowLeft" ? idx - 1 : idx + 1;
+          const target = chronological[nextIdx];
+          if (target) {
+            ev.preventDefault();
+            void loadHistorySnapshot(target.sha, list.commits, list.oldestPrevSha);
+          }
+        }
+        return;
+      }
+
       // `/` 打开节点快搜（排除组合键与输入法合成）
       if (ev.key === "/" && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.isComposing) {
         ev.preventDefault();
@@ -497,8 +717,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         return;
       }
 
-      // 布局撤销 / 重做（排除 altKey）
-      if ((ev.metaKey || ev.ctrlKey) && !ev.altKey) {
+      // 布局撤销 / 重做（历史态严禁触发，排除 altKey）
+      if (!timelineOpenRef.current && (ev.metaKey || ev.ctrlKey) && !ev.altKey) {
         const lower = ev.key.toLowerCase();
         if (lower === "z" && !ev.shiftKey) {
           if (layoutHistoryRef.current.past.length > 0) {
@@ -527,10 +747,11 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     panelSnap,
     handleUndoLayout,
     handleRedoLayout,
+    loadHistorySnapshot,
   ]);
 
   const handleAutoLayout = useCallback(async () => {
-    if (!state) return;
+    if (timelineOpenRef.current || !state) return;
     try {
       const res = await computeElkLayout(state.nodes, state.edges, latestLayoutRef.current, collapsedIds, true, {
         direction: effectiveDirection,
@@ -558,6 +779,16 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
   const handleToggleCollapse = useCallback(
     (id: NodeId) => {
+      if (timelineOpenRef.current) {
+        // 历史只读模式：折叠/展开仅在内存中生效，绝不落盘或写 layoutHistory
+        setHistoryCollapsedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+        return;
+      }
       const next = new Set(collapsedIdsRef.current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -600,7 +831,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
   const handleNodePositionCommit = useCallback(
     async (id: NodeId, pos: { x: number; y: number }) => {
-      if (!stateRef.current) return;
+      if (timelineOpenRef.current || !stateRef.current) return;
       const bucket = layoutBucketKey(effectiveDirection);
       const rawExisting = latestLayoutRef.current[bucket];
       const existingNodes =
@@ -652,12 +883,20 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
   const expandAncestorsFor = useCallback(
     (nodeIds: readonly NodeId[]) => {
-      if (!state) return;
+      if (!activeState) return;
       const toExpand: NodeId[] = [];
       for (const nid of nodeIds) {
-        toExpand.push(...collectAncestors(state, nid));
+        toExpand.push(...collectAncestors(activeState, nid));
       }
       if (toExpand.length > 0) {
+        if (timelineOpenRef.current) {
+          setHistoryCollapsedIds((prev) => {
+            const next = new Set(prev);
+            for (const a of toExpand) next.delete(a);
+            return next;
+          });
+          return;
+        }
         const next = new Set(collapsedIdsRef.current);
         let changed = false;
         for (const a of toExpand) {
@@ -670,23 +909,24 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         }
       }
     },
-    [state],
+    [activeState],
   );
 
   const view = useMemo(() => {
-    if (!state || !layoutResult) return null;
-    return transformCanvasView(state, layoutResult, {
+    if (!activeState || !layoutResult) return null;
+    return transformCanvasView(activeState, layoutResult, {
       mode,
       selectedNodeId,
       selectedEdgeId,
       axisFilter,
-      collapsedIds,
+      collapsedIds: activeCollapsedIds,
+      ...(activeHistoryDiff ? { historyDiff: activeHistoryDiff } : {}),
     });
-  }, [state, layoutResult, mode, selectedNodeId, selectedEdgeId, axisFilter, collapsedIds]);
+  }, [activeState, layoutResult, mode, selectedNodeId, selectedEdgeId, axisFilter, activeCollapsedIds, activeHistoryDiff]);
 
   const selectedNode = useMemo(
-    () => (state && selectedNodeId ? state.nodes.find((n) => n.id === selectedNodeId) ?? null : null),
-    [state, selectedNodeId],
+    () => (activeState && selectedNodeId ? activeState.nodes.find((n) => n.id === selectedNodeId) ?? null : null),
+    [activeState, selectedNodeId],
   );
 
   const selectedEdge = useMemo(
@@ -696,6 +936,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
   const openNoteFor = useCallback(
     (target: NoteTarget, quote?: string, keepEdgeId?: string) => {
+      if (timelineOpenRef.current) return;
       setContextMenu(null);
       if (keepEdgeId) {
         setSelection({ kind: "edge", id: keepEdgeId });
@@ -742,7 +983,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         return;
       }
       if (target.node) {
-        if (!state || !state.nodes.some((n) => n.id === target.node)) {
+        if (!activeState || !activeState.nodes.some((n) => n.id === target.node)) {
           setActionError(`找不到目标节点 ${target.node}，可能已被删除或尚未加载。`);
           return;
         }
@@ -756,7 +997,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         return;
       }
       if (target.edge) {
-        if (!state || !state.edges.some((e) => e.id === target.edge)) {
+        if (!activeState || !activeState.edges.some((e) => e.id === target.edge)) {
           setActionError(`找不到目标依赖 ${target.edge}，可能已被删除或尚未加载。`);
           return;
         }
@@ -772,7 +1013,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
       }
     },
-    [expandAncestorsFor, state],
+    [expandAncestorsFor, activeState],
   );
 
   const handleSearchSelectNode = useCallback(
@@ -800,7 +1041,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
   const displayError = actionError ?? pollError;
 
-  if (!state || !view) {
+  if (!activeState || !view) {
     return (
       <div ref={rootRef} className="cx-loading">
         <div>正在连接 Cartex MCP Server…</div>
@@ -809,8 +1050,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     );
   }
 
-  const activeProposals = state.proposals.filter((p) => p.status === "pending" || p.status === "applied").length;
-  const openNotes = state.notes.filter((n) => n.status === "open" || n.status === "addressed").length;
+  const activeProposals = activeState.proposals.filter((p) => p.status === "pending" || p.status === "applied").length;
+  const openNotes = activeState.notes.filter((n) => n.status === "open" || n.status === "addressed").length;
   const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
   const panelOpen = panelSnap === "open" || panelSnap === "full";
   const bottomOverlayOpen = isPortrait && panelOpen && !isPinned;
@@ -829,6 +1070,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   };
 
   const handleModeChange = (nextMode: CanvasMode) => {
+    if (isHistoryMode && (nextMode === "diff" || nextMode === "proposals")) return;
     setMode(nextMode);
     if (nextMode === "proposals" && activeProposals > 0) {
       setSideTab("proposals");
@@ -864,12 +1106,12 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     setContextMenu({ kind: "edge", edgeId, ...coords });
   };
 
-  const unreviewedInferredCount = state.nodes.filter((n) => n.origin === "inferred" && !n.reviewed).length;
+  const unreviewedInferredCount = activeState.nodes.filter((n) => n.origin === "inferred" && !n.reviewed).length;
 
   // 三模式顶部语境横幅内容 + overview 冷启动轻量引导条
   const modeBanner = (() => {
     if (mode === "overview") {
-      if (!state.uninitialized && unreviewedInferredCount > 0 && !coldStartBannerDismissed) {
+      if (!isHistoryMode && !activeState.uninitialized && unreviewedInferredCount > 0 && !coldStartBannerDismissed) {
         return (
           <div className="cx-mode-banner cx-mode-banner-overview" role="status">
             <strong>冷启动草稿</strong>
@@ -891,30 +1133,51 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       return null;
     }
     if (mode === "diff") {
-      if (!state.reconcile) {
+      if (!activeState.reconcile) {
         return (
           <div className="cx-mode-banner cx-mode-banner-diff" role="status">
             <strong>对账（意图 ⇄ 现实）</strong>
             <span>
               尚未扫描代码现实图，请运行 <code>cartex scan</code> 或调用 <code>cartex_verify</code> 生成对账结果。
             </span>
+            {bridge.refreshReality ? (
+              <button
+                type="button"
+                className="cx-btn cx-btn-sm cx-btn-primary"
+                disabled={refreshingReality}
+                onClick={() => void handleRefreshReality()}
+              >
+                {refreshingReality ? "扫描中…" : "🔄 立即扫描"}
+              </button>
+            ) : null}
           </div>
         );
       }
-      const unrealized = state.reconcile.diffs.filter((d) => d.kind === "unrealized-dependency").length;
-      const { observable, unobservable } = state.reconcile.observability;
+      const unrealized = activeState.reconcile.diffs.filter((d) => d.kind === "unrealized-dependency").length;
+      const { observable, unobservable } = activeState.reconcile.observability;
       const realized = Math.max(0, observable - unrealized);
-      const ownedPct = Math.round(state.reconcile.coverage.ownedRatio * 100);
+      const ownedPct = Math.round(activeState.reconcile.coverage.ownedRatio * 100);
       return (
         <div className="cx-mode-banner cx-mode-banner-diff" role="status">
           <strong>对账（意图 ⇄ 现实）</strong>
           <span>
             代码实证 {realized}/{observable}
             {unobservable > 0 ? ` · 无法观测 ${unobservable}` : ""}
-            {` · 违规 ${state.reconcile.counts.violation}`}
+            {` · 违规 ${activeState.reconcile.counts.violation}`}
             {` · 认领覆盖 ${ownedPct}%`}
-            {state.realityUpdatedAt ? ` · 扫描于 ${formatShortTime(state.realityUpdatedAt)}` : ""}
+            {activeState.realityUpdatedAt ? ` · 扫描于 ${formatShortTime(activeState.realityUpdatedAt)}` : ""}
           </span>
+          {activeState.realityStale && bridge.refreshReality ? (
+            <button
+              type="button"
+              className="cx-btn cx-btn-sm cx-btn-primary"
+              disabled={refreshingReality}
+              title="检测到工作区源码已变更，点击按需重新扫描代码现实图"
+              onClick={() => void handleRefreshReality()}
+            >
+              {refreshingReality ? "扫描中…" : "代码已变更 · 🔄 重新扫描"}
+            </button>
+          ) : null}
           <span className="cx-mode-legend">
             <span>━━ 代码已实证</span>
             <span>╌╌ 无法观测/未落地</span>
@@ -974,11 +1237,13 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       selectedEdge ? (
         <EdgeInspector
           key={selectedEdge.id}
-          state={state}
+          state={activeState}
           edge={selectedEdge}
           bridge={bridge}
-          draftSeed={draftSeed}
-          onRequestNote={(t) => openNoteFor(t)}
+          readOnly={isHistoryMode}
+          {...(activeHistoryShortSha !== undefined ? { historyShortSha: activeHistoryShortSha } : {})}
+          draftSeed={isHistoryMode ? null : draftSeed}
+          {...(!isHistoryMode ? { onRequestNote: (t: NoteTarget) => openNoteFor(t) } : {})}
           onRefresh={async () => {
             setActionError(null);
             await refreshNow();
@@ -988,11 +1253,14 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       ) : (
         <Inspector
           key={selectedNode?.id ?? "__system__"}
-          state={state}
+          state={activeState}
           node={selectedNode}
           bridge={bridge}
-          draftSeed={draftSeed}
-          onRequestNote={(t) => openNoteFor(t)}
+          readOnly={isHistoryMode}
+          {...(activeHistoryShortSha !== undefined ? { historyShortSha: activeHistoryShortSha } : {})}
+          {...(activeHistoryDiff !== undefined ? { historyDiff: activeHistoryDiff } : {})}
+          draftSeed={isHistoryMode ? null : draftSeed}
+          {...(!isHistoryMode ? { onRequestNote: (t: NoteTarget) => openNoteFor(t) } : {})}
           onSelectNode={handleSearchSelectNode}
           onRefresh={async () => {
             setActionError(null);
@@ -1003,8 +1271,9 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       )
     ) : sideTab === "proposals" ? (
       <ProposalPanel
-        proposals={state.proposals}
+        proposals={activeState.proposals}
         bridge={bridge}
+        readOnly={isHistoryMode}
         onRefresh={async () => {
           setActionError(null);
           await refreshNow();
@@ -1013,9 +1282,11 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       />
     ) : (
       <NotePanel
-        notes={state.notes}
+        notes={activeState.notes}
         selectedNodeId={selectedNodeId}
-        {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}
+        {...(activeState.repoRoot !== undefined ? { repoRoot: activeState.repoRoot } : {})}
+        readOnly={isHistoryMode}
+        {...(activeHistoryShortSha !== undefined ? { historyShortSha: activeHistoryShortSha } : {})}
         bridge={bridge}
         onJumpToTarget={jumpToNoteTarget}
         onRefresh={async () => {
@@ -1031,7 +1302,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       ? selectedNode.maturity
       : selectedNode.kind
     : null;
-  const selectedFileUri = selectedNode ? toFileUri(state.repoRoot, `.cartex/nodes/${selectedNode.id}.yaml`) : undefined;
+  const selectedFileUri = selectedNode ? toFileUri(activeState.repoRoot, `.cartex/nodes/${selectedNode.id}.yaml`) : undefined;
 
   const panelChrome = (
     <div className="cx-panel-chrome">
@@ -1111,25 +1382,55 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     if (contextMenu.kind === "pane") {
       return (
         <>
-          <button
-            type="button"
-            className="cx-context-item"
-            title="新建系统级全局批注"
-            onClick={() => openNoteFor({ system: true })}
-          >
-            💬 添加全局批注
-          </button>
-          <button
-            type="button"
-            className="cx-context-item"
-            title="使用 ELK 自动重排节点位置（支持撤销）"
-            onClick={() => {
-              setContextMenu(null);
-              void handleAutoLayout();
-            }}
-          >
-            ⊞ 自动布局
-          </button>
+          {!isHistoryMode ? (
+            <button
+              type="button"
+              className="cx-context-item"
+              title="新建系统级全局批注"
+              onClick={() => openNoteFor({ system: true })}
+            >
+              💬 添加全局批注
+            </button>
+          ) : null}
+          {!isHistoryMode ? (
+            <button
+              type="button"
+              className="cx-context-item"
+              title="使用 ELK 自动重排节点位置（支持撤销）"
+              onClick={() => {
+                setContextMenu(null);
+                void handleAutoLayout();
+              }}
+            >
+              ⊞ 自动布局
+            </button>
+          ) : null}
+          {!isHistoryMode ? (
+            <button
+              type="button"
+              className="cx-context-item"
+              title="将当前布局写入团队共享 .cartex/layout.json 并清除个人覆盖"
+              onClick={() => {
+                setContextMenu(null);
+                void handleSaveSharedLayout();
+              }}
+            >
+              💾 保存为共享布局
+            </button>
+          ) : null}
+          {!isHistoryMode && activeState.hasPersonalLayoutOverride ? (
+            <button
+              type="button"
+              className="cx-context-item"
+              title="清除个人布局覆盖，恢复团队共享 layout.json"
+              onClick={() => {
+                setContextMenu(null);
+                void handleResetPersonalLayout();
+              }}
+            >
+              ↺ 重置为共享布局
+            </button>
+          ) : null}
           <button
             type="button"
             className="cx-context-item"
@@ -1146,20 +1447,22 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     }
 
     if (contextMenu.kind === "node") {
-      const targetNode = state.nodes.find((n) => n.id === contextMenu.nodeId);
+      const targetNode = activeState.nodes.find((n) => n.id === contextMenu.nodeId);
       if (!targetNode) return null;
       const targetMat = targetNode.kind === "module" ? targetNode.maturity : targetNode.kind;
-      const targetFileUri = toFileUri(state.repoRoot, `.cartex/nodes/${targetNode.id}.yaml`);
+      const targetFileUri = toFileUri(activeState.repoRoot, `.cartex/nodes/${targetNode.id}.yaml`);
       return (
         <>
-          <button
-            type="button"
-            className="cx-context-item"
-            title={`为节点 ${targetNode.id} 添加批注`}
-            onClick={() => openNoteFor({ node: targetNode.id })}
-          >
-            💬 批注此节点
-          </button>
+          {!isHistoryMode ? (
+            <button
+              type="button"
+              className="cx-context-item"
+              title={`为节点 ${targetNode.id} 添加批注`}
+              onClick={() => openNoteFor({ node: targetNode.id })}
+            >
+              💬 批注此节点
+            </button>
+          ) : null}
           <button
             type="button"
             className="cx-context-item"
@@ -1182,8 +1485,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                 setContextMenu(null);
                 void bridge
                   .updateModelContext(
-                    `[Cartex 节点] ${targetNode.id}（${targetNode.name}，${targetMat}）：${targetNode.summary ?? ""}`,
-                    targetFileUri,
+                    `${activeHistoryShortSha ? `[历史快照 @${activeHistoryShortSha}] ` : ""}[Cartex 节点] ${targetNode.id}（${targetNode.name}，${targetMat}）：${targetNode.summary ?? ""}`,
+                    isHistoryMode ? undefined : targetFileUri,
                   )
                   .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
               }}
@@ -1191,19 +1494,21 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
               📎 附为上下文胶囊
             </button>
           ) : null}
-          <button
-            type="button"
-            className="cx-context-item"
-            title={`在编辑器中打开 .cartex/nodes/${targetNode.id}.yaml`}
-            onClick={() => {
-              setContextMenu(null);
-              void bridge
-                .openFile(resolveRepoFilePath(state.repoRoot, `.cartex/nodes/${targetNode.id}.yaml`))
-                .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
-            }}
-          >
-            📄 打开定义文件
-          </button>
+          {!isHistoryMode ? (
+            <button
+              type="button"
+              className="cx-context-item"
+              title={`在编辑器中打开 .cartex/nodes/${targetNode.id}.yaml`}
+              onClick={() => {
+                setContextMenu(null);
+                void bridge
+                  .openFile(resolveRepoFilePath(activeState.repoRoot, `.cartex/nodes/${targetNode.id}.yaml`))
+                  .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+              }}
+            >
+              📄 打开定义文件
+            </button>
+          ) : null}
         </>
       );
     }
@@ -1213,6 +1518,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     if (!targetEdge) return null;
     const isDiffVirtual = targetEdge.underlyingEdges.length === 0;
     const unreviewedReal = targetEdge.underlyingEdges.filter((e) => !e.reviewed);
+    if (isHistoryMode) return null;
 
     return (
       <>
@@ -1267,7 +1573,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   return (
     <div ref={rootRef} className={`cx-root ${isPortrait ? "cx-vp-portrait" : "cx-vp-landscape"}`}>
       <Toolbar
-        state={state}
+        state={activeState}
         mode={mode}
         onModeChange={handleModeChange}
         axisFilter={axisFilter}
@@ -1283,23 +1589,51 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           setContextMenu(null);
           setSearchOpen((prev) => !prev);
         }}
+        readOnly={isHistoryMode}
+        timelineOpen={timelineOpen}
+        {...(bridge.listHistory
+          ? {
+              onToggleTimeline: () => {
+                if (timelineOpen) handleExitTimeline();
+                else void handleEnterTimeline();
+              },
+            }
+          : {})}
+        hasPersonalLayoutOverride={Boolean(activeState.hasPersonalLayoutOverride)}
+        onSaveSharedLayout={() => void handleSaveSharedLayout()}
+        onResetPersonalLayout={() => void handleResetPersonalLayout()}
         moreMenuOpen={moreMenuOpen}
         onMoreMenuOpenChange={setMoreMenuOpen}
         error={displayError}
       />
 
+      {isHistoryMode ? (
+        <TimelineBar
+          commits={historyList?.commits ?? []}
+          selectedSha={selectedHistorySha}
+          loading={timelineLoading}
+          error={timelineError}
+          {...(historyList?.warning !== undefined ? { warning: historyList.warning } : {})}
+          shallowBoundary={Boolean(historyList?.shallowBoundary)}
+          hasNewCommits={hasNewCommits}
+          diff={activeHistoryDiff ?? null}
+          onSelectSha={handleSelectHistorySha}
+          onExitHistory={handleExitTimeline}
+        />
+      ) : null}
+
       {modeBanner}
 
       <main ref={mainRef} className={`cx-main ${isPortrait ? "cx-main-portrait" : "cx-main-landscape"}`}>
-        {state.uninitialized || state.nodes.length === 0 ? (
+        {activeState.uninitialized || activeState.nodes.length === 0 ? (
           (() => {
-            const parseErrors = state.issues.filter((i) => i.severity === "error");
-            if (!state.uninitialized && parseErrors.length > 0) {
+            const parseErrors = activeState.issues.filter((i) => i.severity === "error");
+            if (!activeState.uninitialized && parseErrors.length > 0) {
               return (
                 <div className="cx-empty-workspace" role="alert" style={{ padding: 32, maxWidth: 560, margin: "48px auto" }}>
                   <h3>.cartex/ 架构意图图解析异常</h3>
                   <p className="cx-muted">
-                    工作区：<code>{state.repoRoot ?? "（未知）"}</code>
+                    工作区：<code>{activeState.repoRoot ?? "（未知）"}</code>
                   </p>
                   <p>检测到 {parseErrors.length} 处解析错误，请先修复 `.cartex/` 文件后再刷新画布：</p>
                   <ul className="cx-list">
@@ -1314,15 +1648,15 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
             }
             return (
               <div className="cx-empty-workspace" role="status" style={{ padding: 32, maxWidth: 520, margin: "48px auto" }}>
-                <h3>{state.uninitialized ? "当前工作区尚未初始化 Cartex 架构地图" : "架构地图暂无节点"}</h3>
+                <h3>{activeState.uninitialized ? "当前工作区尚未初始化 Cartex 架构地图" : "架构地图暂无节点"}</h3>
                 <p className="cx-muted">
-                  工作区：<code>{state.repoRoot ?? "（未知）"}</code>
+                  工作区：<code>{activeState.repoRoot ?? "（未知）"}</code>
                 </p>
                 <p>
                   请在对话中调用 <code>cartex_infer(action: &quot;prepare&quot;)</code> 提取确定性代码骨架，完成语义精化后调用{" "}
                   <code>cartex_infer(action: &quot;apply&quot;)</code> 落盘，画布将自动热重载并按默认折叠展示。
                 </p>
-                {state.uninitialized && caps.message ? (
+                {activeState.uninitialized && caps.message ? (
                   <div className="cx-actions" style={{ marginTop: 16 }}>
                     <button
                       type="button"
@@ -1347,6 +1681,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         <CanvasView
           view={view}
           mode={mode}
+          readOnly={isHistoryMode}
           focusNodeId={focusNodeId}
           focusSeq={focusSeq}
           direction={effectiveDirection}
@@ -1430,14 +1765,16 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                   <span className="cx-badge">{selectedMaturity}</span>
                 </div>
                 <div className="cx-peek-actions">
-                  <button
-                    type="button"
-                    className="cx-btn cx-btn-sm"
-                    title="给当前节点写批注"
-                    onClick={() => openNoteFor({ node: selectedNode.id })}
-                  >
-                    💬批注
-                  </button>
+                  {!isHistoryMode ? (
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-sm"
+                      title="给当前节点写批注"
+                      onClick={() => openNoteFor({ node: selectedNode.id })}
+                    >
+                      💬批注
+                    </button>
+                  ) : null}
                   {caps.updateModelContext ? (
                     <button
                       type="button"
@@ -1446,8 +1783,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                       onClick={() =>
                         void bridge
                           .updateModelContext(
-                            `[Cartex 节点] ${selectedNode.id}（${selectedNode.name}，${selectedMaturity ?? selectedNode.kind}）：${selectedNode.summary ?? ""}`,
-                            selectedFileUri,
+                            `${activeHistoryShortSha ? `[历史快照 @${activeHistoryShortSha}] ` : ""}[Cartex 节点] ${selectedNode.id}（${selectedNode.name}，${selectedMaturity ?? selectedNode.kind}）：${selectedNode.summary ?? ""}`,
+                            isHistoryMode ? undefined : selectedFileUri,
                           )
                           .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
                       }
@@ -1455,7 +1792,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                       📎
                     </button>
                   ) : null}
-                  {caps.message ? (
+                  {!isHistoryMode && caps.message ? (
                     <button
                       type="button"
                       className="cx-btn cx-btn-sm"
@@ -1500,14 +1837,16 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                   {selectedEdge.openNoteCount > 0 ? <span className="cx-badge">💬{selectedEdge.openNoteCount}</span> : null}
                 </div>
                 <div className="cx-peek-actions">
-                  <button
-                    type="button"
-                    className="cx-btn cx-btn-sm"
-                    title="给当前连线写批注"
-                    onClick={() => openNoteFor(fallbackNoteTarget)}
-                  >
-                    💬批注
-                  </button>
+                  {!isHistoryMode ? (
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-sm"
+                      title="给当前连线写批注"
+                      onClick={() => openNoteFor(fallbackNoteTarget)}
+                    >
+                      💬批注
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="cx-btn cx-btn-sm cx-btn-primary"
@@ -1564,7 +1903,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       {/* 节点快速搜索浮层（🔍 或 / 打开） */}
       {searchOpen ? (
         <NodeSearchPopover
-          nodes={state.nodes}
+          nodes={activeState.nodes}
           onSelect={handleSearchSelectNode}
           onClose={() => setSearchOpen(false)}
         />
@@ -1583,8 +1922,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         </div>
       ) : null}
 
-      {/* 面板划词即评浮动气泡 */}
-      {panelOpen ? (
+      {/* 面板划词即评浮动气泡（历史只读态卸载，杜绝隐蔽写入口） */}
+      {panelOpen && !isHistoryMode ? (
         <SelectionNotePopover
           containerRef={panelScrollRef}
           fallbackTarget={fallbackNoteTarget}

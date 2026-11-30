@@ -5,6 +5,7 @@ import type { HostBridge } from "../bridge/types.ts";
 export interface ProposalPanelProps {
   proposals: readonly Proposal[];
   bridge: HostBridge;
+  readOnly?: boolean;
   onRefresh: () => Promise<void>;
   onError: (msg: string) => void;
 }
@@ -46,10 +47,12 @@ function summarizeOp(op: ProposalOp): { title: string; detail?: string; danger?:
   }
 }
 
-export function ProposalPanel({ proposals, bridge, onRefresh, onError }: ProposalPanelProps) {
+export function ProposalPanel({ proposals, bridge, readOnly = false, onRefresh, onError }: ProposalPanelProps) {
   const [selectedOps, setSelectedOps] = useState<Record<string, number[]>>({});
   const [conflictIds, setConflictIds] = useState<Record<string, "approve" | "revert">>({});
+  const [autoNotifyAi, setAutoNotifyAi] = useState(true);
 
+  const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
   const active = proposals.filter((p) => p.status === "pending" || p.status === "applied");
   const history = proposals.filter((p) => p.status !== "pending" && p.status !== "applied").slice(0, 8);
 
@@ -61,7 +64,12 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
     });
   };
 
-  const run = async (fn: () => Promise<unknown>, proposalId?: string, kind?: "approve" | "revert") => {
+  const run = async (
+    fn: () => Promise<unknown>,
+    proposalId?: string,
+    kind?: "approve" | "revert",
+    notifyOnSuccess = false,
+  ) => {
     try {
       await fn();
       if (proposalId) {
@@ -72,6 +80,13 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
         });
       }
       await onRefresh();
+      if (notifyOnSuccess && proposalId && caps.message && autoNotifyAi) {
+        try {
+          await bridge.sendMessage(`我已在 Cartex 画布批准提议 ${proposalId}，请继续后续工作。`, "current");
+        } catch (notifyErr) {
+          onError(notifyErr instanceof Error ? notifyErr.message : String(notifyErr));
+        }
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (proposalId && kind && (msg.includes("冲突") || msg.includes("force"))) {
@@ -83,7 +98,20 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
 
   return (
     <div className="cx-proposals">
-      <h4>待审提议（{active.length}）</h4>
+      <div className="cx-inline-notes-head">
+        <h4>待审提议（{active.length}）</h4>
+        {!readOnly && caps.message ? (
+          <label className="cx-auto-notify-toggle" title="批准提议后自动向当前对话发送消息，通知 AI 继续后续工作">
+            <input
+              type="checkbox"
+              checked={autoNotifyAi}
+              onChange={(ev) => setAutoNotifyAi(ev.target.checked)}
+            />
+            <span>批准后自动通知 AI 继续</span>
+          </label>
+        ) : null}
+      </div>
+      {readOnly ? <p className="cx-muted">当前为历史只读快照，无法审阅或修改提议。</p> : null}
       {active.length === 0 ? <p className="cx-muted">当前没有待审或待阅提议。</p> : null}
       {active.map((p) => {
         const picked = selectedOps[p.id] ?? p.ops.map((_, i) => i);
@@ -101,7 +129,7 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
                 const info = summarizeOp(op);
                 return (
                   <li key={i} className={info.danger ? "cx-op-danger" : undefined}>
-                    {p.status === "pending" ? (
+                    {p.status === "pending" && !readOnly ? (
                       <label>
                         <input type="checkbox" checked={picked.includes(i)} onChange={() => toggleOp(p.id, i, p.ops.length)} />
                         <code>{info.title}</code>
@@ -114,59 +142,71 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
                 );
               })}
             </ul>
-            <div className="cx-actions">
-              <button
-                type="button"
-                className="cx-btn cx-btn-primary"
-                title="批准此提议中的全部变更操作"
-                onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "approve" }), p.id, "approve")}
-              >
-                全部批准
-              </button>
-              {p.status === "pending" && p.ops.length > 1 ? (
+            {!readOnly ? (
+              <div className="cx-actions">
                 <button
                   type="button"
-                  className="cx-btn"
-                  title="仅批准上方已勾选的操作子集"
-                  disabled={picked.length === 0}
-                  onClick={() =>
-                    run(() => bridge.reviewProposal({ proposalId: p.id, decision: "approve_partial", opIndices: picked }))
-                  }
+                  className="cx-btn cx-btn-primary"
+                  title="批准此提议中的全部变更操作"
+                  onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "approve" }), p.id, "approve", true)}
                 >
-                  部分批准({picked.length})
+                  全部批准
                 </button>
-              ) : null}
-              <button
-                type="button"
-                className="cx-btn cx-btn-danger"
-                title="驳回此提议，不采纳其变更"
-                onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "reject" }))}
-              >
-                驳回
-              </button>
-              {p.status === "applied" ? (
+                {p.status === "pending" && p.ops.length > 1 ? (
+                  <button
+                    type="button"
+                    className="cx-btn"
+                    title="仅批准上方已勾选的操作子集"
+                    disabled={picked.length === 0}
+                    onClick={() =>
+                      run(
+                        () => bridge.reviewProposal({ proposalId: p.id, decision: "approve_partial", opIndices: picked }),
+                        p.id,
+                        "approve",
+                        true,
+                      )
+                    }
+                  >
+                    部分批准({picked.length})
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="cx-btn cx-btn-danger"
-                  title="将 draft 区已先落盘的提议回滚至应用前快照"
-                  onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "revert" }), p.id, "revert")}
+                  title="驳回此提议，不采纳其变更"
+                  onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "reject" }))}
                 >
-                  一键撤回
+                  驳回
                 </button>
-              ) : null}
-              {conflict ? (
-                <button
-                  type="button"
-                  className="cx-btn cx-btn-danger"
-                  title="忽略文件哈希冲突强制执行该决策"
-                  onClick={() =>
-                    run(() => bridge.reviewProposal({ proposalId: p.id, decision: conflict, force: true }), p.id, conflict)
-                  }
-                >
-                  强制{conflict === "revert" ? "撤回" : "确认"}
-                </button>
-              ) : null}
-            </div>
+                {p.status === "applied" ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-danger"
+                    title="将 draft 区已先落盘的提议回滚至应用前快照"
+                    onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "revert" }), p.id, "revert")}
+                  >
+                    一键撤回
+                  </button>
+                ) : null}
+                {conflict ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-danger"
+                    title="忽略文件哈希冲突强制执行该决策"
+                    onClick={() =>
+                      run(
+                        () => bridge.reviewProposal({ proposalId: p.id, decision: conflict, force: true }),
+                        p.id,
+                        conflict,
+                        conflict === "approve",
+                      )
+                    }
+                  >
+                    强制{conflict === "revert" ? "撤回" : "确认"}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         );
       })}
