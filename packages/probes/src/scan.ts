@@ -15,9 +15,9 @@ import {
   type RealityGraph,
   type RealityPenetration,
 } from "@cartex/core";
-import { isDocFile, isSourceFile, listFiles } from "./files.ts";
+import { isDocFile, isSourceFile, isTestFile, listFiles } from "./files.ts";
 import { parseImports } from "./parse.ts";
-import { discoverWorkspacePackages, externalPackageMap, resolveSpecifier } from "./resolve.ts";
+import { createResolveContext, discoverWorkspacePackages, externalPackageMap, resolveSpecifier } from "./resolve.ts";
 
 export interface Claims {
   /** 文件 → 唯一的认领节点。 */
@@ -87,6 +87,7 @@ export function scanFileGraph(repoRoot: string, options: ScanOptions = {}): File
   const docFiles = all.filter(isDocFile).map((f) => scanDocFile(repoRoot, f));
   const workspace = discoverWorkspacePackages(repoRoot, all);
   const emptyExternals = new Map<string, NodeId>();
+  const resolveCtx = createResolveContext();
 
   const fileEdges: FileEdge[] = [];
   const packageImports: PackageImport[] = [];
@@ -94,7 +95,7 @@ export function scanFileGraph(repoRoot: string, options: ScanOptions = {}): File
   for (const file of sourceFiles) {
     const { imports } = parseImports(file, readFileSync(join(repoRoot, file), "utf8"));
     for (const imp of imports) {
-      const r = resolveSpecifier(repoRoot, file, imp.specifier, workspace, emptyExternals);
+      const r = resolveSpecifier(repoRoot, file, imp.specifier, workspace, emptyExternals, resolveCtx);
       if (r.type === "file") {
         fileEdges.push({ from: file, to: r.file, line: imp.line, specifier: imp.specifier, typeOnly: imp.typeOnly });
       } else if (r.type === "unmapped") {
@@ -142,6 +143,7 @@ export function scan(repoRoot: string, intent: IntentGraph, options: ScanOptions
   };
 
   for (const edge of fg.fileEdges) {
+    if (isTestFile(edge.from)) continue;
     const from = ownerOf(edge.from);
     if (!isModule(from)) continue;
     const to = ownerOf(edge.to);
@@ -153,6 +155,7 @@ export function scan(repoRoot: string, intent: IntentGraph, options: ScanOptions
   }
 
   for (const pkgImp of fg.packageImports) {
+    if (isTestFile(pkgImp.from)) continue;
     const from = ownerOf(pkgImp.from);
     if (!isModule(from)) continue;
     const extNode = externals.get(pkgImp.packageName);

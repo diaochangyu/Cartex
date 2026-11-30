@@ -5,11 +5,50 @@ import { join, relative, sep } from "node:path";
 
 export const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
 
+/** 构建与框架自动生成的产物目录：不参与源码认领与扫描（保留测试文件、脚本、配置文件与手写 .d.ts）。 */
+export const IGNORED_ARTIFACT_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "coverage",
+  ".next",
+  ".turbo",
+  ".nuxt",
+  ".output",
+  ".svelte-kit",
+  ".astro",
+  ".vercel",
+  "storybook-static",
+]);
+
+function isInIgnoredArtifactDir(file: string): boolean {
+  const parts = file.split("/");
+  // 最后一段是文件名，只检查目录段
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (IGNORED_ARTIFACT_DIRS.has(parts[i]!)) return true;
+  }
+  return false;
+}
+
+/** 识别测试文件：测试文件仍参与认领与覆盖率计算，但在汇总模块级依赖与穿透时跳过。 */
+export function isTestFile(file: string): boolean {
+  if (/(?:^|\/)(?:__tests__|tests?)\//.test(file)) return true;
+  if (/\.(?:test|spec)\.[^/]+$/i.test(file)) return true;
+  return false;
+}
+
 export const isSourceFile = (file: string) =>
-  !file.startsWith(".cartex/") && SOURCE_EXTENSIONS.some((ext) => file.endsWith(ext));
+  !file.startsWith(".cartex/") &&
+  !isInIgnoredArtifactDir(file) &&
+  !/(?:^|\/)next-env\.d\.ts$/.test(file) &&
+  SOURCE_EXTENSIONS.some((ext) => file.endsWith(ext));
 
 export const isDocFile = (file: string) =>
-  !file.startsWith(".cartex/") && !file.includes("/fixtures/") && /\.(?:md|mdx)$/i.test(file);
+  !file.startsWith(".cartex/") &&
+  !isInIgnoredArtifactDir(file) &&
+  !file.includes("/fixtures/") &&
+  /\.(?:md|mdx)$/i.test(file);
 
 const toPosix = (p: string) => p.split(sep).join("/");
 
@@ -29,7 +68,7 @@ function gitFiles(root: string): string[] | null {
 
 function walk(root: string, dir = root): string[] {
   return readdirSync(dir).flatMap((f) => {
-    if (f === "node_modules" || f === "dist" || f.startsWith(".")) return [];
+    if (IGNORED_ARTIFACT_DIRS.has(f) || f.startsWith(".")) return [];
     const p = join(dir, f);
     return statSync(p).isDirectory() ? walk(root, p) : [toPosix(relative(root, p))];
   });
