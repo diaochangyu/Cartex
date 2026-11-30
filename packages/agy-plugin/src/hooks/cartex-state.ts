@@ -141,26 +141,33 @@ export function fingerprintOf(content: string): string {
   return createHash("sha256").update(content.replace(/\r\n/g, "\n").trim()).digest("hex").slice(0, 12);
 }
 
-/** 与 @cartex/core/src/alignment.ts 完全一致的契约文件路径安全校验（必须位于 contracts/ 下）。 */
-function safeContractFile(cartexDir: string, contractPath: string): string | null {
-  if (isAbsolute(contractPath)) return null;
-  const norm = normalize(contractPath).replace(/\\/g, "/");
-  if (!norm.startsWith("contracts/") || norm.includes("..")) return null;
-  const rootAbs = resolve(cartexDir);
-  const full = resolve(rootAbs, norm);
-  const rel = relative(rootAbs, full).replace(/\\/g, "/");
-  if (!rel.startsWith("contracts/") || rel.startsWith("..")) return null;
-  return full;
+/** 与 @cartex/core/src/alignment.ts 完全一致的契约文件路径安全校验：优先 .cartex/contracts/...，未命中回退 repoRoot 下安全相对路径。 */
+function safeContractFile(cartexDir: string, repoRoot: string, contractPath: string): string | null {
+  if (!contractPath || isAbsolute(contractPath)) return null;
+  const norm = normalize(contractPath).replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!norm || norm === "." || norm.split("/").includes("..")) return null;
+  if (norm.startsWith("contracts/")) {
+    const cartexAbs = resolve(cartexDir);
+    const full = resolve(cartexAbs, norm);
+    const rel = relative(cartexAbs, full).replace(/\\/g, "/");
+    if (rel.startsWith("contracts/") && !rel.startsWith("..") && !isAbsolute(rel) && existsSync(full) && statSync(full).isFile()) {
+      return full;
+    }
+  }
+  const repoAbs = resolve(repoRoot);
+  const full = resolve(repoAbs, norm);
+  const rel = relative(repoAbs, full).replace(/\\/g, "/");
+  if (rel && !rel.startsWith("..") && !isAbsolute(rel) && existsSync(full) && statSync(full).isFile()) {
+    return full;
+  }
+  return null;
 }
 
-function computeInterfaceFingerprint(cartexDir: string, iface: HookInterfaceSummary): string {
+function computeInterfaceFingerprint(cartexDir: string, repoRoot: string, iface: HookInterfaceSummary): string {
   let basis = `summary:${iface.summary}`;
   if (iface.contract) {
-    const file = safeContractFile(cartexDir, iface.contract);
-    basis =
-      file && existsSync(file) && statSync(file).isFile()
-        ? `contract:${readFileSync(file, "utf8")}`
-        : `missing:${iface.contract}`;
+    const file = safeContractFile(cartexDir, repoRoot, iface.contract);
+    basis = file ? `contract:${readFileSync(file, "utf8")}` : `missing:${iface.contract}`;
   }
   return fingerprintOf(basis);
 }
@@ -304,7 +311,7 @@ export function countMisalignedEdges(snapshot: CartexHookSnapshot): number {
       const iface = provider && provider.kind !== "spike"
         ? provider.interfaces.find((i) => i.id === ifaceId)
         : undefined;
-      const currentFp = iface ? computeInterfaceFingerprint(snapshot.cartexDir, iface) : undefined;
+      const currentFp = iface ? computeInterfaceFingerprint(snapshot.cartexDir, snapshot.repoRoot, iface) : undefined;
       if (recorded !== currentFp) {
         misaligned = true;
         break;

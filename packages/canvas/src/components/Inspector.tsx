@@ -30,6 +30,14 @@ export function resolveRepoFilePath(repoRoot: string | undefined, relOrAbs: stri
   return `${repoRoot.replace(/\/+$/, "")}/${relOrAbs.replace(/^\/+/, "")}`;
 }
 
+export function resolveContractOpenPath(repoRoot: string | undefined, contractPath: string): string {
+  const norm = contractPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (norm.startsWith("contracts/")) {
+    return resolveRepoFilePath(repoRoot, `.cartex/${norm}`);
+  }
+  return resolveRepoFilePath(repoRoot, norm);
+}
+
 export function toFileUri(repoRoot: string | undefined, relPath: string): string | undefined {
   if (relPath.startsWith("file://")) return relPath;
   if (!repoRoot) return undefined;
@@ -487,7 +495,7 @@ export function Inspector({
                         disabled={readOnly}
                         title={readOnly ? "历史快照不支持直接打开工作区文件" : `打开 ${iface.contract}`}
                         onClick={() => {
-                          if (!readOnly) void run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, `.cartex/${iface.contract}`)));
+                          if (!readOnly) void run(() => bridge.openFile(resolveContractOpenPath(state.repoRoot, iface.contract!)));
                         }}
                       >
                         打开契约

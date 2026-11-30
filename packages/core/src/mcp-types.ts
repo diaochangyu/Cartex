@@ -231,10 +231,34 @@ export interface CanvasState {
 /** AI 可调用的 8 个 MCP 工具的纯类型 RPC 协议。 */
 export interface McpModelToolProtocol {
   cartex_overview: {
-    input: { milestone?: string; maturity?: Maturity; axis?: string };
+    input: {
+      milestone?: string;
+      maturity?: Maturity;
+      axis?: string;
+      parent?: NodeId;
+      expandAll?: boolean;
+    };
     output: {
       system: System;
-      nodes: { id: NodeId; kind: CartexNode["kind"]; name: string; maturity?: Maturity; axes?: Record<string, string>; reviewed: boolean }[];
+      compact: boolean;
+      totalNodes: number;
+      nodes: {
+        id: NodeId;
+        kind: CartexNode["kind"];
+        name: string;
+        maturity?: Maturity;
+        parent?: NodeId;
+        axes?: Record<string, string>;
+        reviewed: boolean;
+        childCount?: number;
+        subtreeSummary?: {
+          total: number;
+          byMaturity: Partial<Record<Maturity, number>>;
+          staleCount: number;
+          misalignedCount: number;
+          blockedCount: number;
+        };
+      }[];
       alignment: { misalignedCount: number; shouldBeStale: NodeId[]; misalignedDraft: NodeId[] };
       milestones: MilestoneProgress[];
       pendingProposals: number;

@@ -105,7 +105,7 @@ _Avoid_: 偏差、冲突、错误
 意图图中存在、现实图中还没有的依赖。
 
 **无法观测的依赖（Unobservable Dependency）**：
-意图图中存在、但 import 扫描无法确认的依赖：`via: data`，或者提供方是没有声明 `packages` 的外部节点。不算未落地、不阻止变绿，由验收测试提供证据。
+意图图中存在、但 import 扫描无法确认的依赖：`via: data` / `rpc` / `event`（构建产物、跨语言或跨进程 RPC/HTTP、事件订阅），或者提供方是没有声明 `packages` 的外部节点。不算未落地、不阻止变绿，由契约指纹对齐与验收测试提供证据。
 _Avoid_: 豁免依赖、隐式依赖
 
 **认领覆盖率（Ownership Coverage）**：

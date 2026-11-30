@@ -9,7 +9,9 @@ import {
   IntentStore,
   SCHEMA_VERSION,
   alignmentReport,
+  normalizeContractRelPath,
   reconcile,
+  resolveContractFile,
   validate,
   type AlignmentReport,
   type CanvasMode,
@@ -243,6 +245,44 @@ function collectDiskDigest(dir: string, relBase = "", parts: string[] = []): str
   return parts;
 }
 
+function collectExternalContractDigest(cartexDir: string, repoRoot: string, parts: string[]): void {
+  const nodesDir = join(cartexDir, "nodes");
+  if (!existsSync(nodesDir)) return;
+  const contractPaths = new Set<string>();
+  const re = /^\s*contract:\s*["']?([^"'\r\n#]+?)["']?\s*(?:#.*)?$/gm;
+  try {
+    for (const f of readdirSync(nodesDir).sort()) {
+      if (!f.endsWith(".yaml")) continue;
+      const text = readFileSync(join(nodesDir, f), "utf8");
+      for (const m of text.matchAll(re)) {
+        const raw = m[1]?.trim();
+        if (raw) {
+          const norm = normalizeContractRelPath(raw);
+          if (norm) contractPaths.add(norm);
+        }
+      }
+    }
+  } catch {
+    return;
+  }
+  const cartexPrefix = `${resolve(cartexDir)}/`;
+  for (const rel of [...contractPaths].sort()) {
+    const full = resolveContractFile(rel, cartexDir, repoRoot);
+    if (!full || full.startsWith(cartexPrefix)) continue;
+    try {
+      const st = statSync(full);
+      if (st.size <= 256 * 1024) {
+        const h = createHash("sha1").update(readFileSync(full)).digest("hex").slice(0, 12);
+        parts.push(`repo-contract:${rel}:${h}`);
+      } else {
+        parts.push(`repo-contract:${rel}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+      }
+    } catch {
+      // 忽略瞬时读取异常
+    }
+  }
+}
+
 export interface AutoRescanConfig {
   sampleIntervalMs?: number;
   debounceMs?: number;
@@ -425,6 +465,7 @@ export class CartexRuntime {
 
   private computeDiskDigest(): string {
     const parts = collectDiskDigest(this.cartexDir);
+    collectExternalContractDigest(this.cartexDir, this._repoRoot, parts);
     const headSha = readGitHeadSha(this._repoRoot);
     parts.push(`head:${headSha ?? ""}`);
     parts.push(`realityStale:${this._realityStale ? "1" : "0"}`);

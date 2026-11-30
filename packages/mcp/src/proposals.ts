@@ -471,7 +471,7 @@ function dryRunOps(cartexDir: string, repoRoot: string, baseGraph: IntentGraph, 
     }
   }
 
-  g.fingerprints = computeFingerprints(g.nodes.values(), cartexDir);
+  g.fingerprints = computeFingerprints(g.nodes.values(), cartexDir, undefined, repoRoot);
 
   // 校验整个意图图（若同时新建了契约文件，忽略这些即将写入的契约文件的"不存在"报错）
   const pendingContracts = new Set(contracts.map((c) => c.path));

@@ -2,7 +2,7 @@
 // 指纹与当前契约不一致即"未对齐"。成熟度只反映人的确认，对齐只反映契约是否最新。
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { dirname, isAbsolute, normalize, relative, resolve } from "node:path";
 import { CartexError } from "./issues.ts";
 import type { AccessesEdge, CartexEdge, CartexNode, DependsEdge, IntentGraph, NodeId } from "./schema.ts";
 
@@ -12,21 +12,44 @@ export function fingerprintOf(content: string): string {
 
 export const fingerprintKey = (node: NodeId, iface: string) => `${node}#${iface}`;
 
-function normalizeContractRelPath(contractPath: string): string | null {
-  if (isAbsolute(contractPath)) return null;
-  const norm = normalize(contractPath).replace(/\\/g, "/");
-  if (!norm.startsWith("contracts/") || norm.includes("..")) return null;
+/** 校验并规范化契约相对路径（拒绝绝对路径与 `..` 路径逃逸）。 */
+export function normalizeContractRelPath(contractPath: string): string | null {
+  if (!contractPath || isAbsolute(contractPath)) return null;
+  const norm = normalize(contractPath).replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!norm || norm === "." || norm.split("/").includes("..")) return null;
   return norm;
 }
 
-function safeContractFile(root: string, contractPath: string): string | null {
+/**
+ * 解析只读契约文件的磁盘绝对路径：
+ * 1. 优先尝试 `.cartex/contracts/...`（当路径以 `contracts/` 开头且提供 `cartexRoot`）；
+ * 2. 未命中时回退至 `repoRoot`（默认取 `dirname(cartexRoot)`）下的仓内相对协议路径（如 `api/openapi.yaml`、`proto/svc.proto`）。
+ */
+export function resolveContractFile(
+  contractPath: string,
+  cartexRoot?: string,
+  repoRoot?: string,
+): string | null {
   const norm = normalizeContractRelPath(contractPath);
   if (!norm) return null;
-  const rootAbs = resolve(root);
-  const full = resolve(rootAbs, norm);
-  const rel = relative(rootAbs, full).replace(/\\/g, "/");
-  if (!rel.startsWith("contracts/") || rel.startsWith("..")) return null;
-  return full;
+  if (cartexRoot && norm.startsWith("contracts/")) {
+    const cartexAbs = resolve(cartexRoot);
+    const full = resolve(cartexAbs, norm);
+    const rel = relative(cartexAbs, full).replace(/\\/g, "/");
+    if (rel.startsWith("contracts/") && !rel.startsWith("..") && !isAbsolute(rel) && existsSync(full) && statSync(full).isFile()) {
+      return full;
+    }
+  }
+  const effectiveRepoRoot = repoRoot ?? (cartexRoot ? dirname(resolve(cartexRoot)) : undefined);
+  if (effectiveRepoRoot) {
+    const repoAbs = resolve(effectiveRepoRoot);
+    const full = resolve(repoAbs, norm);
+    const rel = relative(repoAbs, full).replace(/\\/g, "/");
+    if (rel && !rel.startsWith("..") && !isAbsolute(rel) && existsSync(full) && statSync(full).isFile()) {
+      return full;
+    }
+  }
+  return null;
 }
 
 /**
@@ -38,6 +61,7 @@ export function computeFingerprints(
   nodes: Iterable<CartexNode>,
   root?: string,
   readContract?: (relPath: string) => string | undefined,
+  repoRoot?: string,
 ): Map<string, string> {
   const out = new Map<string, string>();
   for (const node of nodes) {
@@ -50,11 +74,8 @@ export function computeFingerprints(
           const content = rel ? readContract(rel) : undefined;
           basis = content !== undefined ? `contract:${content}` : `missing:${i.contract}`;
         } else {
-          const file = root ? safeContractFile(root, i.contract) : null;
-          basis =
-            file && existsSync(file) && statSync(file).isFile()
-              ? `contract:${readFileSync(file, "utf8")}`
-              : `missing:${i.contract}`;
+          const file = resolveContractFile(i.contract, root, repoRoot);
+          basis = file ? `contract:${readFileSync(file, "utf8")}` : `missing:${i.contract}`;
         }
       }
       out.set(fingerprintKey(node.id, i.id), fingerprintOf(basis));

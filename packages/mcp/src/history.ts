@@ -6,6 +6,7 @@ import {
   CartexError,
   alignmentReport,
   diffIntentGraphs,
+  normalizeContractRelPath,
   parseIntentGraphFromMemory,
   validate,
   type CanvasState,
@@ -282,6 +283,46 @@ function readCartexFilesAtCommit(gitRoot: string, relCartex: string, sha: string
     const content = batchOut.subarray(offset, offset + size).toString("utf8");
     files.set(entry.relPath, content);
     offset += size + 1; // 跳过对象尾部的 '\n'
+  }
+
+  // 补拉 nodes/*.yaml 中引用的仓内协议文件（不在 .cartex/ 内的只读契约，如 api/openapi.yaml）
+  const extraContracts = new Set<string>();
+  const contractRe = /^\s*contract:\s*["']?([^"'\r\n#]+?)["']?\s*(?:#.*)?$/gm;
+  for (const [relPath, text] of files) {
+    if (!relPath.startsWith("nodes/") || !relPath.endsWith(".yaml")) continue;
+    for (const m of text.matchAll(contractRe)) {
+      const raw = m[1]?.trim();
+      const norm = raw ? normalizeContractRelPath(raw) : null;
+      if (norm && !files.has(norm)) extraContracts.add(norm);
+    }
+  }
+  if (extraContracts.size > 0) {
+    const extraList = [...extraContracts].sort();
+    try {
+      const extraInput = `${extraList.map((p) => `${sha}:${p}`).join("\n")}\n`;
+      const extraOut = execFileSync("git", ["-C", gitRoot, "cat-file", "--batch"], {
+        input: extraInput,
+        stdio: ["pipe", "pipe", "pipe"],
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      let exOffset = 0;
+      for (const relPath of extraList) {
+        const nl = extraOut.indexOf(0x0a, exOffset);
+        if (nl === -1) break;
+        const header = extraOut.subarray(exOffset, nl).toString("utf8");
+        exOffset = nl + 1;
+        const parts = header.split(" ");
+        if (parts[1] === "missing" || parts.length < 3) continue;
+        const size = Number.parseInt(parts[2]!, 10);
+        if (!Number.isFinite(size) || size < 0) break;
+        if (parts[1] === "blob") {
+          files.set(relPath, extraOut.subarray(exOffset, exOffset + size).toString("utf8"));
+        }
+        exOffset += size + 1;
+      }
+    } catch {
+      // 忽略拉取仓内契约失败，保留 missing 指纹语义
+    }
   }
 
   return files;

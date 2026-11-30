@@ -23,7 +23,7 @@ export const InterfaceSchema = z.strictObject({
   id: LocalIdSchema,
   level: ContractLevelSchema,
   summary: z.string().min(1),
-  /** L2/L3 契约文件，相对 `.cartex/` 的路径，例如 `contracts/core/schema.ts`。 */
+  /** L2/L3 契约文件，优先相对 `.cartex/`（如 `contracts/core/schema.ts`），也可指向仓库内相对协议文件（如 `api/openapi.yaml`、`proto/svc.proto`）。 */
   contract: z.string().min(1).optional(),
 });
 
@@ -125,8 +125,8 @@ export const FingerprintSchema = z.string().regex(/^[0-9a-f]{12}$/, "契约指�
 const AlignedSchema = z.record(LocalIdSchema, FingerprintSchema);
 
 export const DependsEdgeFileSchema = z.strictObject({
-  /** call 普通调用；implements 插件实现扩展点；data 使用产物；event 订阅事件。 */
-  via: z.enum(["call", "implements", "data", "event"]).default("call"),
+  /** call 普通调用；implements 插件实现扩展点；data 使用产物；rpc 跨进程/跨语言 RPC/HTTP；event 订阅事件。 */
+  via: z.enum(["call", "implements", "data", "rpc", "event"]).default("call"),
   uses: z.array(LocalIdSchema).default([]),
   /** 数据实际流向（ADR-0001）：不写表示未说明。 */
   flow: z.enum(["to-consumer", "to-provider", "both"]).optional(),

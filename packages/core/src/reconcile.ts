@@ -53,11 +53,11 @@ export function isStrict(maturity: Maturity | undefined): boolean {
 }
 
 /**
- * 一条意图依赖能否被 import 扫描观测到：via 为 data（使用构建产物）的不能；
+ * 一条意图依赖能否被 import 扫描观测到：via 为 data / rpc / event 的不能（跨进程、事件或产物依赖）；
  * 提供方是模块的能；提供方是外部节点且声明了 packages 的能；其余不能。
  */
 export function isObservable(intent: IntentGraph, edge: DependsEdge): boolean {
-  if (edge.via === "data") return false;
+  if (edge.via === "data" || edge.via === "rpc" || edge.via === "event") return false;
   const provider = intent.nodes.get(edge.to);
   if (provider?.kind === "module") return true;
   return provider?.kind === "external" && provider.packages.length > 0;
@@ -137,6 +137,10 @@ export function reconcile(intent: IntentGraph, reality: RealityGraph): Reconcile
     else unobservable++;
     if (realized.has(`${e.from}->${e.to}`)) continue;
     if (!canObserve) {
+      const reason =
+        e.via === "data" || e.via === "rpc" || e.via === "event"
+          ? `via: ${e.via}`
+          : `${e.to} 没有声明 packages`;
       diffs.push({
         kind: "unobservable-dependency",
         severity: "info",
@@ -145,7 +149,7 @@ export function reconcile(intent: IntentGraph, reality: RealityGraph): Reconcile
         blocksVerified: false,
         proposable: false,
         edge: e.id,
-        message: `无法观测：${e.id} 不能由 import 扫描确认（${e.via === "data" ? "via: data" : `${e.to} 没有声明 packages`}），由验收测试提供证据`,
+        message: `无法观测：${e.id} 不能由 import 扫描确认（${reason}），由验收测试提供证据`,
       });
       continue;
     }
