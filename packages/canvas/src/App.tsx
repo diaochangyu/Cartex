@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CanvasMode, CanvasState, NodeId, NoteTarget } from "@cartex/core";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CanvasMode, CanvasState, LayoutData, NodeId, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "./bridge/types.ts";
 import { CanvasView } from "./components/CanvasView.tsx";
 import { EdgeInspector } from "./components/EdgeInspector.tsx";
 import { type NoteDraftSeed } from "./components/InlineNotesSection.tsx";
-import { Inspector, toFileUri } from "./components/Inspector.tsx";
+import { Inspector, resolveRepoFilePath, toFileUri } from "./components/Inspector.tsx";
+import { NodeSearchPopover } from "./components/NodeSearchPopover.tsx";
 import { NotePanel, parseEdgeEnds } from "./components/NotePanel.tsx";
 import { ProposalPanel } from "./components/ProposalPanel.tsx";
 import { SelectionNotePopover } from "./components/SelectionNotePopover.tsx";
@@ -20,6 +21,12 @@ export interface CartexCanvasAppProps {
 type PanelSnap = "closed" | "peek" | "open" | "full";
 type SideTab = "inspector" | "proposals" | "notes";
 type CanvasSelection = { kind: "node"; id: NodeId } | { kind: "edge"; id: string } | null;
+type ContextMenuState =
+  | { kind: "pane"; x: number; y: number }
+  | { kind: "node"; nodeId: NodeId; x: number; y: number }
+  | { kind: "edge"; edgeId: string; x: number; y: number };
+
+const MAX_LAYOUT_HISTORY = 30;
 
 /**
  * 统一纵横态判定：仅依据 `width < height * 1.15`（带 1.12 / 1.18 小幅滞回防止临界拖拽抖动）。
@@ -37,6 +44,28 @@ function readCollapsedFromLayout(layout: Record<string, unknown>): Set<NodeId> {
   const raw = layout.collapsed;
   if (!Array.isArray(raw)) return new Set();
   return new Set(raw.filter((x): x is string => typeof x === "string"));
+}
+
+function cloneLayout(layout: LayoutData): LayoutData {
+  if (typeof structuredClone === "function") {
+    return structuredClone(layout);
+  }
+  return JSON.parse(JSON.stringify(layout)) as LayoutData;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return target.closest("[contenteditable='true']") !== null;
+}
+
+function formatShortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function collectAncestors(state: CanvasState, nodeId: NodeId): NodeId[] {
@@ -59,6 +88,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [focusNodeId, setFocusNodeId] = useState<NodeId | null>(null);
   const [focusSeq, setFocusSeq] = useState(0);
   const [fitTrigger, setFitTrigger] = useState(0);
+  const [recenterSeq, setRecenterSeq] = useState(0);
   const [collapsedIds, setCollapsedIds] = useState<Set<NodeId>>(new Set());
   const [sideTab, setSideTab] = useState<SideTab>("inspector");
   const [panelSnap, setPanelSnap] = useState<PanelSnap>("open");
@@ -71,7 +101,17 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [isPortrait, setIsPortrait] = useState(false);
   const [draftSeed, setDraftSeed] = useState<NoteDraftSeed | null>(null);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [showAllEdgeLabels, setShowAllEdgeLabels] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [selectionPopoverOpen, setSelectionPopoverOpen] = useState(false);
+  const [selectionDismissSeq, setSelectionDismissSeq] = useState(0);
+  const [layoutHistory, setLayoutHistory] = useState<{ past: LayoutData[]; future: LayoutData[] }>({
+    past: [],
+    future: [],
+  });
   const [pollError, setPollError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -87,6 +127,9 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   selectionRef.current = selection;
   const stateRef = useRef(state);
   stateRef.current = state;
+  const latestLayoutRef = useRef<LayoutData>({});
+  const layoutHistoryRef = useRef(layoutHistory);
+  layoutHistoryRef.current = layoutHistory;
   const draftSeqRef = useRef(0);
   const versionRef = useRef<number | undefined>(undefined);
   const prevRepoRootRef = useRef<string | undefined>(undefined);
@@ -163,26 +206,28 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [contextMenu]);
 
-  // Esc：优先关闭右键菜单，其次仅在未固定浮层态时收起面板
-  useEffect(() => {
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key !== "Escape") return;
-      if (contextMenu) {
-        setContextMenu(null);
-        return;
-      }
-      if (!isPinned && panelSnap !== "closed") {
-        setPanelSnap("closed");
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [contextMenu, isPinned, panelSnap]);
+  // 右键菜单渲染后按真实宽高动态 clamp 到视口内，防止右下角截断
+  useLayoutEffect(() => {
+    if (!contextMenu) return;
+    const menuEl = contextMenuRef.current;
+    const rootEl = rootRef.current;
+    if (!menuEl || !rootEl) return;
+    const rootRect = rootEl.getBoundingClientRect();
+    const menuW = menuEl.offsetWidth;
+    const menuH = menuEl.offsetHeight;
+    if (rootRect.width <= 0 || rootRect.height <= 0 || menuW <= 0 || menuH <= 0) return;
+    const clampedX = Math.max(8, Math.min(Math.max(8, rootRect.width - menuW - 8), contextMenu.x));
+    const clampedY = Math.max(8, Math.min(Math.max(8, rootRect.height - menuH - 8), contextMenu.y));
+    if (clampedX !== contextMenu.x || clampedY !== contextMenu.y) {
+      setContextMenu((prev) => (prev ? { ...prev, x: clampedX, y: clampedY } : prev));
+    }
+  }, [contextMenu]);
 
   const applyIncomingState = useCallback((next: CanvasState) => {
     const repoChanged = prevRepoRootRef.current !== undefined && next.repoRoot !== prevRepoRootRef.current;
     prevRepoRootRef.current = next.repoRoot;
     versionRef.current = next.version;
+    latestLayoutRef.current = cloneLayout(next.layout);
     setState(next);
     if (!initializedCollapsedRef.current || repoChanged) {
       initializedCollapsedRef.current = true;
@@ -195,6 +240,10 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       setAxisFilter("");
       setActionError(null);
       setContextMenu(null);
+      setSearchOpen(false);
+      setLegendOpen(false);
+      setMoreMenuOpen(false);
+      setLayoutHistory({ past: [], future: [] });
       if (portraitRef.current) setPanelSnap("closed");
       setFitTrigger((t) => t + 1);
     }
@@ -319,15 +368,143 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     };
   }, [state, collapsedIds, effectiveDirection]);
 
+  const persistLayout = useCallback(
+    async (nextLayout: LayoutData) => {
+      latestLayoutRef.current = cloneLayout(nextLayout);
+      setState((prev) => (prev ? { ...prev, layout: nextLayout } : prev));
+      try {
+        const res = await bridge.saveLayout(nextLayout);
+        versionRef.current = res.version;
+        setActionError(null);
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [bridge],
+  );
+
+  const pushLayoutUndoSnapshot = useCallback(() => {
+    const snap = cloneLayout(latestLayoutRef.current);
+    setLayoutHistory((prev) => ({
+      past: [...prev.past.slice(-(MAX_LAYOUT_HISTORY - 1)), snap],
+      future: [],
+    }));
+  }, []);
+
+  const handleUndoLayout = useCallback(async () => {
+    const hist = layoutHistoryRef.current;
+    if (hist.past.length === 0 || !stateRef.current) return;
+    const targetLayout = hist.past[hist.past.length - 1]!;
+    const currentSnap = cloneLayout(latestLayoutRef.current);
+    setLayoutHistory({
+      past: hist.past.slice(0, -1),
+      future: [currentSnap, ...hist.future].slice(0, MAX_LAYOUT_HISTORY),
+    });
+    setCollapsedIds(readCollapsedFromLayout(targetLayout));
+    await persistLayout(cloneLayout(targetLayout));
+  }, [persistLayout]);
+
+  const handleRedoLayout = useCallback(async () => {
+    const hist = layoutHistoryRef.current;
+    if (hist.future.length === 0 || !stateRef.current) return;
+    const targetLayout = hist.future[0]!;
+    const currentSnap = cloneLayout(latestLayoutRef.current);
+    setLayoutHistory({
+      past: [...hist.past, currentSnap].slice(-MAX_LAYOUT_HISTORY),
+      future: hist.future.slice(1),
+    });
+    setCollapsedIds(readCollapsedFromLayout(targetLayout));
+    await persistLayout(cloneLayout(targetLayout));
+  }, [persistLayout]);
+
+  // 单一全局键盘协调：Esc（严格优先级，单次只关最顶层一层）、/ 快搜、Cmd/Ctrl+Z 撤销与重做
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        if (searchOpen) {
+          ev.preventDefault();
+          setSearchOpen(false);
+          return;
+        }
+        if (legendOpen) {
+          ev.preventDefault();
+          setLegendOpen(false);
+          return;
+        }
+        if (contextMenu) {
+          ev.preventDefault();
+          setContextMenu(null);
+          return;
+        }
+        if (moreMenuOpen) {
+          ev.preventDefault();
+          setMoreMenuOpen(false);
+          return;
+        }
+        if (selectionPopoverOpen) {
+          ev.preventDefault();
+          setSelectionDismissSeq((s) => s + 1);
+          return;
+        }
+        if (!isPinned && panelSnap !== "closed") {
+          ev.preventDefault();
+          setPanelSnap("closed");
+        }
+        return;
+      }
+
+      if (isEditableTarget(ev.target)) return;
+
+      // `/` 打开节点快搜（排除组合键与输入法合成）
+      if (ev.key === "/" && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.isComposing) {
+        ev.preventDefault();
+        setContextMenu(null);
+        setSearchOpen(true);
+        return;
+      }
+
+      // 布局撤销 / 重做（排除 altKey）
+      if ((ev.metaKey || ev.ctrlKey) && !ev.altKey) {
+        const lower = ev.key.toLowerCase();
+        if (lower === "z" && !ev.shiftKey) {
+          if (layoutHistoryRef.current.past.length > 0) {
+            ev.preventDefault();
+            void handleUndoLayout();
+          }
+          return;
+        }
+        if ((lower === "z" && ev.shiftKey) || (ev.ctrlKey && !ev.metaKey && lower === "y")) {
+          if (layoutHistoryRef.current.future.length > 0) {
+            ev.preventDefault();
+            void handleRedoLayout();
+          }
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    searchOpen,
+    legendOpen,
+    contextMenu,
+    moreMenuOpen,
+    selectionPopoverOpen,
+    isPinned,
+    panelSnap,
+    handleUndoLayout,
+    handleRedoLayout,
+  ]);
+
   const handleAutoLayout = useCallback(async () => {
     if (!state) return;
     try {
-      const res = await computeElkLayout(state.nodes, state.edges, state.layout, collapsedIds, true, {
+      const res = await computeElkLayout(state.nodes, state.edges, latestLayoutRef.current, collapsedIds, true, {
         direction: effectiveDirection,
       });
       setLayoutResult(res);
+      pushLayoutUndoSnapshot();
       const bucket = layoutBucketKey(effectiveDirection);
-      const rawExisting = (state.layout as Record<string, unknown>)[bucket];
+      const rawExisting = latestLayoutRef.current[bucket];
       const existingNodes =
         rawExisting && typeof rawExisting === "object" && !Array.isArray(rawExisting)
           ? ({ ...(rawExisting as Record<string, unknown>) } as Record<string, unknown>)
@@ -335,16 +512,13 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       for (const [id, box] of Object.entries(res.positions)) {
         existingNodes[id] = { x: box.x, y: box.y };
       }
-      const nextLayout = { ...state.layout, [bucket]: existingNodes, collapsed: [...collapsedIds].sort() };
-      setState((prev) => (prev ? { ...prev, layout: nextLayout } : prev));
+      const nextLayout = { ...latestLayoutRef.current, [bucket]: existingNodes, collapsed: [...collapsedIds].sort() };
       setFitTrigger((t) => t + 1);
-      await bridge.saveLayout(nextLayout);
-      setActionError(null);
-      await refreshNow();
+      await persistLayout(nextLayout);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
     }
-  }, [state, collapsedIds, effectiveDirection, bridge, refreshNow]);
+  }, [state, collapsedIds, effectiveDirection, pushLayoutUndoSnapshot, persistLayout]);
 
   const handleToggleCollapse = useCallback(
     (id: NodeId) => {
@@ -352,39 +526,38 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         const next = new Set(prev);
         if (next.has(id)) next.delete(id);
         else next.add(id);
-        if (state) {
-          const nextLayout = { ...state.layout, collapsed: [...next].sort() };
-          void bridge.saveLayout(nextLayout).catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+        if (stateRef.current) {
+          const nextLayout = { ...latestLayoutRef.current, collapsed: [...next].sort() };
+          void persistLayout(nextLayout);
         }
         return next;
       });
     },
-    [state, bridge],
+    [persistLayout],
   );
 
   const handleNodePositionCommit = useCallback(
     async (id: NodeId, pos: { x: number; y: number }) => {
-      if (!state) return;
+      if (!stateRef.current) return;
       const bucket = layoutBucketKey(effectiveDirection);
-      const rawExisting = (state.layout as Record<string, unknown>)[bucket];
+      const rawExisting = latestLayoutRef.current[bucket];
       const existingNodes =
         rawExisting && typeof rawExisting === "object" && !Array.isArray(rawExisting)
           ? (rawExisting as Record<string, unknown>)
           : {};
+      const prevEntry = existingNodes[id] as { x?: unknown; y?: unknown } | undefined;
+      if (prevEntry && prevEntry.x === pos.x && prevEntry.y === pos.y) {
+        return;
+      }
+      pushLayoutUndoSnapshot();
       const nextLayout = {
-        ...state.layout,
+        ...latestLayoutRef.current,
         [bucket]: { ...existingNodes, [id]: pos },
         collapsed: [...collapsedIds].sort(),
       };
-      setState((prev) => (prev ? { ...prev, layout: nextLayout } : prev));
-      try {
-        await bridge.saveLayout(nextLayout);
-        setActionError(null);
-      } catch (e) {
-        setActionError(e instanceof Error ? e.message : String(e));
-      }
+      await persistLayout(nextLayout);
     },
-    [state, collapsedIds, effectiveDirection, bridge],
+    [collapsedIds, effectiveDirection, pushLayoutUndoSnapshot, persistLayout],
   );
 
   // 竖屏上下分屏抓手拖拽调高（25%～82%）
@@ -449,27 +622,31 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   );
 
   const openNoteFor = useCallback(
-    (target: NoteTarget, quote?: string) => {
+    (target: NoteTarget, quote?: string, keepEdgeId?: string) => {
       setContextMenu(null);
-      const stayOnSelectedEdge =
-        selectedEdge !== null &&
-        ((selectedEdge.underlyingEdges.length > 0 &&
-          target.edge !== undefined &&
-          selectedEdge.underlyingEdges.some((e) => e.id === target.edge)) ||
-          (selectedEdge.diff !== undefined &&
-            (selectedEdge.diff.consumer
-              ? target.node === selectedEdge.diff.consumer && !target.interface && !target.criterion
-              : target.system === true)));
-      if (!stayOnSelectedEdge) {
-        if (target.system === true) {
-          setSelection(null);
-        } else if (target.node) {
-          expandAncestorsFor([target.node]);
-          setSelection({ kind: "node", id: target.node });
-        } else if (target.edge) {
-          const parsed = parseEdgeEnds(target.edge);
-          if (parsed) expandAncestorsFor([parsed.from, parsed.to]);
-          setSelection({ kind: "edge", id: target.edge });
+      if (keepEdgeId) {
+        setSelection({ kind: "edge", id: keepEdgeId });
+      } else {
+        const stayOnSelectedEdge =
+          selectedEdge !== null &&
+          ((selectedEdge.underlyingEdges.length > 0 &&
+            target.edge !== undefined &&
+            selectedEdge.underlyingEdges.some((e) => e.id === target.edge)) ||
+            (selectedEdge.diff !== undefined &&
+              (selectedEdge.diff.consumer
+                ? target.node === selectedEdge.diff.consumer && !target.interface && !target.criterion
+                : target.system === true)));
+        if (!stayOnSelectedEdge) {
+          if (target.system === true) {
+            setSelection(null);
+          } else if (target.node) {
+            expandAncestorsFor([target.node]);
+            setSelection({ kind: "node", id: target.node });
+          } else if (target.edge) {
+            const parsed = parseEdgeEnds(target.edge);
+            if (parsed) expandAncestorsFor([parsed.from, parsed.to]);
+            setSelection({ kind: "edge", id: target.edge });
+          }
         }
       }
       setSideTab("inspector");
@@ -525,6 +702,20 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     [expandAncestorsFor, state],
   );
 
+  const handleSearchSelectNode = useCallback(
+    (id: NodeId) => {
+      setContextMenu(null);
+      setDraftSeed(null);
+      expandAncestorsFor([id]);
+      setSelection({ kind: "node", id });
+      setFocusNodeId(id);
+      setFocusSeq((s) => s + 1);
+      setSideTab("inspector");
+      setPanelSnap((prev) => (prev === "closed" ? (portraitRef.current ? "peek" : "open") : prev));
+    },
+    [expandAncestorsFor],
+  );
+
   const fallbackNoteTarget: NoteTarget = useMemo(() => {
     if (selectedNode) return { node: selectedNode.id };
     if (selectedEdge) {
@@ -550,6 +741,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
   const panelOpen = panelSnap === "open" || panelSnap === "full";
   const bottomOverlayOpen = isPortrait && panelOpen && !isPinned;
+  const peekVisible = isPortrait && panelSnap === "peek" && (selectedNode !== null || selectedEdge !== null);
 
   const togglePin = () => {
     const key = isPortrait ? "portrait" : "landscape";
@@ -560,6 +752,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       }
       return { ...prev, [key]: nextVal };
     });
+    setRecenterSeq((s) => s + 1);
   };
 
   const handleModeChange = (nextMode: CanvasMode) => {
@@ -576,17 +769,109 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
   };
 
-  const handlePaneContextMenu = (pos: { x: number; y: number }) => {
+  const toMenuCoords = (pos: { x: number; y: number }) => {
     const rootRect = rootRef.current?.getBoundingClientRect();
-    const maxX = (rootRect?.width ?? 360) - 150;
-    const maxY = (rootRect?.height ?? 600) - 48;
     const relX = pos.x - (rootRect?.left ?? 0);
     const relY = pos.y - (rootRect?.top ?? 0);
-    setContextMenu({
-      x: Math.max(8, Math.min(maxX, relX)),
-      y: Math.max(8, Math.min(maxY, relY)),
-    });
+    return { x: Math.max(8, relX), y: Math.max(8, relY) };
   };
+
+  const handlePaneContextMenu = (pos: { x: number; y: number }) => {
+    const coords = toMenuCoords(pos);
+    setContextMenu({ kind: "pane", ...coords });
+  };
+
+  const handleNodeContextMenu = (nodeId: NodeId, pos: { x: number; y: number }) => {
+    const coords = toMenuCoords(pos);
+    setContextMenu({ kind: "node", nodeId, ...coords });
+  };
+
+  const handleEdgeContextMenu = (edgeId: string, pos: { x: number; y: number }) => {
+    const coords = toMenuCoords(pos);
+    setContextMenu({ kind: "edge", edgeId, ...coords });
+  };
+
+  // 三模式顶部语境横幅内容（overview 不显示）
+  const modeBanner = (() => {
+    if (mode === "overview") return null;
+    if (mode === "diff") {
+      if (!state.reconcile) {
+        return (
+          <div className="cx-mode-banner cx-mode-banner-diff" role="status">
+            <strong>对账（意图 ⇄ 现实）</strong>
+            <span>
+              尚未扫描代码现实图，请运行 <code>cartex scan</code> 或调用 <code>cartex_verify</code> 生成对账结果。
+            </span>
+          </div>
+        );
+      }
+      const unrealized = state.reconcile.diffs.filter((d) => d.kind === "unrealized-dependency").length;
+      const { observable, unobservable } = state.reconcile.observability;
+      const realized = Math.max(0, observable - unrealized);
+      const ownedPct = Math.round(state.reconcile.coverage.ownedRatio * 100);
+      return (
+        <div className="cx-mode-banner cx-mode-banner-diff" role="status">
+          <strong>对账（意图 ⇄ 现实）</strong>
+          <span>
+            代码实证 {realized}/{observable}
+            {unobservable > 0 ? ` · 无法观测 ${unobservable}` : ""}
+            {` · 违规 ${state.reconcile.counts.violation}`}
+            {` · 认领覆盖 ${ownedPct}%`}
+            {state.realityUpdatedAt ? ` · 扫描于 ${formatShortTime(state.realityUpdatedAt)}` : ""}
+          </span>
+          <span className="cx-mode-legend">
+            <span>━━ 代码已实证</span>
+            <span>╌╌ 无法观测/未落地</span>
+            <span>🔴 现实多出/违规</span>
+          </span>
+        </div>
+      );
+    }
+    if (mode === "impact") {
+      if (!view.impactSummary) {
+        return (
+          <div className="cx-mode-banner cx-mode-banner-impact" role="status">
+            <strong>影响分析</strong>
+            <span>点击画布中的任意节点，高亮其下游直接过期、直接未对齐与间接波及的模块。</span>
+          </div>
+        );
+      }
+      return (
+        <div className="cx-mode-banner cx-mode-banner-impact" role="status">
+          <strong>影响范围 [{view.impactSummary.target}]</strong>
+          <span>
+            直接过期 {view.impactSummary.directStale.length} · 直接未对齐 {view.impactSummary.directMisaligned.length} · 间接波及{" "}
+            {view.impactSummary.mayBeAffected.length}
+          </span>
+        </div>
+      );
+    }
+    // proposals
+    if (activeProposals === 0) {
+      return (
+        <div className="cx-mode-banner cx-mode-banner-proposals" role="status">
+          <strong>提议审阅</strong>
+          <span>
+            当前无待审提议；AI 可调用 <code>cartex_propose</code> 提交意图图变更。
+          </span>
+        </div>
+      );
+    }
+    return (
+      <div className="cx-mode-banner cx-mode-banner-proposals" role="status">
+        <strong>提议审阅</strong>
+        <span>当前有 {activeProposals} 条活跃提议（画布已高亮受影响模块与连线）</span>
+        <button
+          type="button"
+          className="cx-btn cx-btn-sm cx-btn-primary"
+          title="打开提议审阅面板查看并批准或驳回提议"
+          onClick={() => handleOpenSideTab("proposals")}
+        >
+          打开提议面板
+        </button>
+      </div>
+    );
+  })();
 
   const panelBody =
     sideTab === "inspector" ? (
@@ -654,12 +939,18 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const panelChrome = (
     <div className="cx-panel-chrome">
       <div className="cx-panel-tabs">
-        <button type="button" className={`cx-tab ${sideTab === "inspector" ? "active" : ""}`} onClick={() => setSideTab("inspector")}>
+        <button
+          type="button"
+          className={`cx-tab ${sideTab === "inspector" ? "active" : ""}`}
+          title="查看当前选中节点、连线或系统全局详情"
+          onClick={() => setSideTab("inspector")}
+        >
           {selectedEdge ? "连线详情" : "详情"}
         </button>
         <button
           type="button"
           className={`cx-tab ${sideTab === "proposals" ? "active" : ""}`}
+          title="查看并审阅 AI 提交的意图图修改提议"
           onClick={() => {
             setDraftSeed(null);
             setSideTab("proposals");
@@ -670,6 +961,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         <button
           type="button"
           className={`cx-tab ${sideTab === "notes" ? "active" : ""}`}
+          title="查看并管理所有架构批注"
           onClick={() => {
             setDraftSeed(null);
             setSideTab("notes");
@@ -682,7 +974,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         <button
           type="button"
           className={`cx-btn cx-btn-sm ${isPinned ? "active" : ""}`}
-          title={isPinned ? "已固定为分屏（点击取消固定为浮层）" : "当前为浮层（点击固定为分屏）"}
+          title={isPinned ? "已固定为分屏（点击取消固定为浮层并重新居中画布）" : "当前为浮层（点击固定为分屏并重新居中画布）"}
           onClick={togglePin}
         >
           📌
@@ -691,8 +983,11 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           <button
             type="button"
             className="cx-btn cx-btn-sm"
-            title={panelSnap === "full" ? "还原分屏高度" : "展开至 82%"}
-            onClick={() => setPanelSnap(panelSnap === "full" ? "open" : "full")}
+            title={panelSnap === "full" ? "还原分屏高度并重新居中画布" : "展开至 82% 高度并重新居中画布"}
+            onClick={() => {
+              setPanelSnap(panelSnap === "full" ? "open" : "full");
+              setRecenterSeq((s) => s + 1);
+            }}
           >
             {panelSnap === "full" ? "▼" : "▲"}
           </button>
@@ -701,14 +996,176 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           type="button"
           className="cx-btn cx-btn-sm"
           aria-label="收起面板回到全幅画布"
-          title="收起面板回到全幅画布"
-          onClick={() => setPanelSnap("closed")}
+          title="收起面板回到全幅画布并重新居中"
+          onClick={() => {
+            setPanelSnap("closed");
+            setRecenterSeq((s) => s + 1);
+          }}
         >
           ×
         </button>
       </div>
     </div>
   );
+
+  // 渲染全对象右键菜单内容
+  const renderContextMenu = () => {
+    if (!contextMenu) return null;
+    if (contextMenu.kind === "pane") {
+      return (
+        <>
+          <button
+            type="button"
+            className="cx-context-item"
+            title="新建系统级全局批注"
+            onClick={() => openNoteFor({ system: true })}
+          >
+            💬 添加全局批注
+          </button>
+          <button
+            type="button"
+            className="cx-context-item"
+            title="使用 ELK 自动重排节点位置（支持撤销）"
+            onClick={() => {
+              setContextMenu(null);
+              void handleAutoLayout();
+            }}
+          >
+            ⊞ 自动布局
+          </button>
+          <button
+            type="button"
+            className="cx-context-item"
+            title="缩放并居中显示全部节点"
+            onClick={() => {
+              setContextMenu(null);
+              setFitTrigger((t) => t + 1);
+            }}
+          >
+            ⊙ 居中全图
+          </button>
+        </>
+      );
+    }
+
+    if (contextMenu.kind === "node") {
+      const targetNode = state.nodes.find((n) => n.id === contextMenu.nodeId);
+      if (!targetNode) return null;
+      const targetMat = targetNode.kind === "module" ? targetNode.maturity : targetNode.kind;
+      const targetFileUri = toFileUri(state.repoRoot, `.cartex/nodes/${targetNode.id}.yaml`);
+      return (
+        <>
+          <button
+            type="button"
+            className="cx-context-item"
+            title={`为节点 ${targetNode.id} 添加批注`}
+            onClick={() => openNoteFor({ node: targetNode.id })}
+          >
+            💬 批注此节点
+          </button>
+          <button
+            type="button"
+            className="cx-context-item"
+            title="切换到影响模式并高亮下游受影响模块"
+            onClick={() => {
+              setContextMenu(null);
+              setMode("impact");
+              setSelection({ kind: "node", id: targetNode.id });
+              setSideTab("inspector");
+            }}
+          >
+            🔍 查看影响范围
+          </button>
+          {caps.updateModelContext ? (
+            <button
+              type="button"
+              className="cx-context-item"
+              title="将此节点信息附为 AI 对话上下文胶囊"
+              onClick={() => {
+                setContextMenu(null);
+                void bridge
+                  .updateModelContext(
+                    `[Cartex 节点] ${targetNode.id}（${targetNode.name}，${targetMat}）：${targetNode.summary ?? ""}`,
+                    targetFileUri,
+                  )
+                  .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+              }}
+            >
+              📎 附为上下文胶囊
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="cx-context-item"
+            title={`在编辑器中打开 .cartex/nodes/${targetNode.id}.yaml`}
+            onClick={() => {
+              setContextMenu(null);
+              void bridge
+                .openFile(resolveRepoFilePath(state.repoRoot, `.cartex/nodes/${targetNode.id}.yaml`))
+                .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+            }}
+          >
+            📄 打开定义文件
+          </button>
+        </>
+      );
+    }
+
+    // contextMenu.kind === "edge"
+    const targetEdge = view.edges.find((e) => e.id === contextMenu.edgeId);
+    if (!targetEdge) return null;
+    const isDiffVirtual = targetEdge.underlyingEdges.length === 0;
+    const unreviewedReal = targetEdge.underlyingEdges.filter((e) => !e.reviewed);
+
+    return (
+      <>
+        <button
+          type="button"
+          className="cx-context-item"
+          title={
+            isDiffVirtual
+              ? "对账虚拟边不存在于 .cartex/edges/，批注将挂载到使用方节点或全局"
+              : `为依赖 ${targetEdge.underlyingEdges[0]!.id} 添加批注`
+          }
+          onClick={() => {
+            if (isDiffVirtual) {
+              const fallback: NoteTarget = targetEdge.diff?.consumer
+                ? { node: targetEdge.diff.consumer }
+                : { system: true };
+              openNoteFor(fallback, undefined, targetEdge.id);
+            } else {
+              openNoteFor({ edge: targetEdge.underlyingEdges[0]!.id }, undefined, targetEdge.id);
+            }
+          }}
+        >
+          💬 批注此依赖
+        </button>
+        {!isDiffVirtual && unreviewedReal.length > 0 ? (
+          <button
+            type="button"
+            className="cx-context-item"
+            title="将此连线对应的未阅意图依赖标为已阅"
+            onClick={() => {
+              setContextMenu(null);
+              void (async () => {
+                try {
+                  for (const realEdge of unreviewedReal) {
+                    await bridge.markReviewed({ entityKind: "edge", id: realEdge.id, reviewed: true });
+                  }
+                  setActionError(null);
+                  await refreshNow();
+                } catch (e) {
+                  setActionError(e instanceof Error ? e.message : String(e));
+                }
+              })();
+            }}
+          >
+            {unreviewedReal.length > 1 ? `✓ 全部标为已阅 (${unreviewedReal.length})` : "✓ 标记已阅"}
+          </button>
+        ) : null}
+      </>
+    );
+  };
 
   return (
     <div ref={rootRef} className={`cx-root ${isPortrait ? "cx-vp-portrait" : "cx-vp-landscape"}`}>
@@ -725,21 +1182,44 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         direction={effectiveDirection}
         onToggleDirection={() => setDirectionOverride(effectiveDirection === "DOWN" ? "RIGHT" : "DOWN")}
         onOpenGlobalNote={() => openNoteFor({ system: true })}
+        onOpenSearch={() => {
+          setContextMenu(null);
+          setSearchOpen((prev) => !prev);
+        }}
+        moreMenuOpen={moreMenuOpen}
+        onMoreMenuOpenChange={setMoreMenuOpen}
         error={displayError}
       />
+
+      {modeBanner}
 
       <main ref={mainRef} className={`cx-main ${isPortrait ? "cx-main-portrait" : "cx-main-landscape"}`}>
         <CanvasView
           view={view}
+          mode={mode}
           focusNodeId={focusNodeId}
           focusSeq={focusSeq}
           direction={effectiveDirection}
           compact={isPortrait}
           fitTrigger={fitTrigger}
+          recenterSeq={recenterSeq}
           selectedNodeId={selectedNodeId}
           selectedEdgeId={selectedEdgeId}
+          isPinned={isPinned}
+          panelOpen={panelOpen}
+          isPortrait={isPortrait}
+          peekOffset={peekVisible}
           bottomOverlayOpen={bottomOverlayOpen}
           bottomOverlayRatio={bottomOverlayOpen ? (panelSnap === "full" ? 0.82 : splitPercent / 100) : 0}
+          showAllEdgeLabels={showAllEdgeLabels}
+          onToggleEdgeLabels={() => setShowAllEdgeLabels((v) => !v)}
+          canUndo={layoutHistory.past.length > 0}
+          canRedo={layoutHistory.future.length > 0}
+          onUndo={() => void handleUndoLayout()}
+          onRedo={() => void handleRedoLayout()}
+          legendOpen={legendOpen}
+          onToggleLegend={() => setLegendOpen((v) => !v)}
+          onCloseLegend={() => setLegendOpen(false)}
           onSelectNode={(id) => {
             setContextMenu(null);
             setFocusNodeId(null);
@@ -779,14 +1259,17 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
             setSideTab("inspector");
             setPanelSnap("open");
           }}
+          onNodeContextMenu={handleNodeContextMenu}
+          onEdgeContextMenu={handleEdgeContextMenu}
           onPaneContextMenu={handlePaneContextMenu}
+          onNodeDragStart={() => setContextMenu(null)}
           onMoveStart={() => setContextMenu(null)}
           onToggleCollapse={handleToggleCollapse}
           onNodePositionCommit={(id, pos) => void handleNodePositionCommit(id, pos)}
         />
 
         {/* 竖屏 peek 快捷条（支持节点与连线） */}
-        {isPortrait && panelSnap === "peek" && (selectedNode || selectedEdge) ? (
+        {peekVisible ? (
           <div className="cx-peek-bar">
             {selectedNode ? (
               <>
@@ -808,7 +1291,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                     <button
                       type="button"
                       className="cx-btn cx-btn-sm"
-                      title="附为上下文胶囊"
+                      title="将当前节点附为上下文胶囊"
                       onClick={() =>
                         void bridge
                           .updateModelContext(
@@ -825,7 +1308,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                     <button
                       type="button"
                       className="cx-btn cx-btn-sm"
-                      title="发送到本会话"
+                      title="发送此节点上下文到当前 AI 会话"
                       onClick={() =>
                         void bridge
                           .sendMessage(`请使用 cartex_slice("${selectedNode.id}") 查看模块 ${selectedNode.id} 的上下文并协助处理。`, "current")
@@ -835,13 +1318,19 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                       ➤
                     </button>
                   ) : null}
-                  <button type="button" className="cx-btn cx-btn-sm cx-btn-primary" onClick={() => setPanelSnap("open")}>
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm cx-btn-primary"
+                    title="展开完整详情面板"
+                    onClick={() => setPanelSnap("open")}
+                  >
                     ▲详情
                   </button>
                   <button
                     type="button"
                     className="cx-btn cx-btn-sm"
                     aria-label="收起快捷条"
+                    title="收起底部快捷条"
                     onClick={() => {
                       setPanelSnap("closed");
                       setSelection(null);
@@ -863,17 +1352,24 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                   <button
                     type="button"
                     className="cx-btn cx-btn-sm"
+                    title="给当前连线写批注"
                     onClick={() => openNoteFor(fallbackNoteTarget)}
                   >
                     💬批注
                   </button>
-                  <button type="button" className="cx-btn cx-btn-sm cx-btn-primary" onClick={() => setPanelSnap("open")}>
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm cx-btn-primary"
+                    title="展开完整连线详情面板"
+                    onClick={() => setPanelSnap("open")}
+                  >
                     ▲详情
                   </button>
                   <button
                     type="button"
                     className="cx-btn cx-btn-sm"
                     aria-label="收起快捷条"
+                    title="收起底部快捷条"
                     onClick={() => {
                       setPanelSnap("closed");
                       setSelection(null);
@@ -914,21 +1410,25 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         ) : null}
       </main>
 
-      {/* 画布空白处右键菜单 */}
+      {/* 节点快速搜索浮层（🔍 或 / 打开） */}
+      {searchOpen ? (
+        <NodeSearchPopover
+          nodes={state.nodes}
+          onSelect={handleSearchSelectNode}
+          onClose={() => setSearchOpen(false)}
+        />
+      ) : null}
+
+      {/* 画布全对象右键上下文菜单 */}
       {contextMenu ? (
         <div
           ref={contextMenuRef}
           className="cx-context-menu"
+          role="menu"
           style={{ left: contextMenu.x, top: contextMenu.y }}
           data-no-selection-note="true"
         >
-          <button
-            type="button"
-            className="cx-btn cx-btn-sm"
-            onClick={() => openNoteFor({ system: true })}
-          >
-            💬 添加全局批注
-          </button>
+          {renderContextMenu()}
         </div>
       ) : null}
 
@@ -938,6 +1438,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           containerRef={panelScrollRef}
           fallbackTarget={fallbackNoteTarget}
           onAnnotateSelection={(target, quote) => openNoteFor(target, quote)}
+          onOpenChange={setSelectionPopoverOpen}
+          dismissSeq={selectionDismissSeq}
         />
       ) : null}
     </div>

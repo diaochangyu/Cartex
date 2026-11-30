@@ -15,14 +15,17 @@ export interface ToolbarProps {
   direction?: LayoutDirection;
   onToggleDirection?: () => void;
   onOpenGlobalNote?: () => void;
+  onOpenSearch?: () => void;
+  moreMenuOpen?: boolean;
+  onMoreMenuOpenChange?: (open: boolean) => void;
   error?: string | null;
 }
 
-const MODES: { id: CanvasMode; label: string }[] = [
-  { id: "overview", label: "概览" },
-  { id: "impact", label: "影响" },
-  { id: "diff", label: "对账" },
-  { id: "proposals", label: "提议" },
+const MODES: { id: CanvasMode; label: string; title: string }[] = [
+  { id: "overview", label: "概览", title: "概览模式：查看意图图全局模块、成熟度与依赖关系" },
+  { id: "impact", label: "影响", title: "影响模式：点击任意节点高亮下游受影响模块（直接过期/未对齐/间接波及）" },
+  { id: "diff", label: "对账", title: "对账模式（意图 ⇄ 现实）：比对意图图与代码现实图，标出未落地、无法观测与违规依赖" },
+  { id: "proposals", label: "提议", title: "提议模式：高亮 AI 待审提议涉及的模块与依赖" },
 ];
 
 export function Toolbar({
@@ -38,30 +41,51 @@ export function Toolbar({
   direction = "RIGHT",
   onToggleDirection,
   onOpenGlobalNote,
+  onOpenSearch,
+  moreMenuOpen,
+  onMoreMenuOpenChange,
   error,
 }: ToolbarProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [internalMenuOpen, setInternalMenuOpen] = useState(false);
   const compactHeaderRef = useRef<HTMLElement | null>(null);
+  const isControlledMenu = moreMenuOpen !== undefined && onMoreMenuOpenChange !== undefined;
+  const menuOpen = isControlledMenu ? moreMenuOpen : internalMenuOpen;
+  const setMenuOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const val = typeof next === "function" ? next(menuOpen) : next;
+    if (isControlledMenu) {
+      onMoreMenuOpenChange(val);
+    } else {
+      setInternalMenuOpen(val);
+    }
+  };
 
   useEffect(() => {
     if (!menuOpen) return;
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as Node | null;
       if (target && compactHeaderRef.current?.contains(target)) return;
-      setMenuOpen(false);
+      if (isControlledMenu) {
+        onMoreMenuOpenChange(false);
+      } else {
+        setInternalMenuOpen(false);
+      }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        setMenuOpen(false);
+      if (ev.key === "Escape" && !isControlledMenu) {
+        setInternalMenuOpen(false);
       }
     };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    if (!isControlledMenu) {
+      window.addEventListener("keydown", onKeyDown);
+    }
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      if (!isControlledMenu) {
+        window.removeEventListener("keydown", onKeyDown);
+      }
     };
-  }, [menuOpen]);
+  }, [menuOpen, isControlledMenu, onMoreMenuOpenChange]);
 
   const activeProposals = state.proposals.filter((p) => p.status === "pending" || p.status === "applied").length;
   const openNotes = state.notes.filter((n) => n.status === "open" || n.status === "addressed").length;
@@ -82,19 +106,42 @@ export function Toolbar({
                 key={m.id}
                 type="button"
                 className={`cx-tab ${mode === m.id ? "active" : ""}`}
+                title={m.title}
                 onClick={() => {
                   setMenuOpen(false);
                   onModeChange(m.id);
                 }}
               >
                 {m.label}
-                {m.id === "diff" && violations > 0 ? <span className="cx-pill cx-pill-danger">{violations}</span> : null}
-                {m.id === "proposals" && activeProposals > 0 ? <span className="cx-pill">{activeProposals}</span> : null}
+                {m.id === "diff" && violations > 0 ? (
+                  <span className="cx-pill cx-pill-danger" title={`存在 ${violations} 项对账违规`}>
+                    {violations}
+                  </span>
+                ) : null}
+                {m.id === "proposals" && activeProposals > 0 ? (
+                  <span className="cx-pill" title={`存在 ${activeProposals} 条待审或待阅提议`}>
+                    {activeProposals}
+                  </span>
+                ) : null}
               </button>
             ))}
           </nav>
 
           <div className="cx-toolbar-right">
+            {onOpenSearch ? (
+              <button
+                type="button"
+                className="cx-btn cx-btn-icon"
+                aria-label="快速定位节点"
+                title="快速定位节点（支持折叠子模块，快捷键 /）"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenSearch();
+                }}
+              >
+                🔍
+              </button>
+            ) : null}
             {onToggleDirection ? (
               <button
                 type="button"
@@ -109,7 +156,7 @@ export function Toolbar({
               type="button"
               className={`cx-btn cx-btn-icon ${menuOpen || axisFilter || openNotes > 0 ? "cx-btn-has-dot" : ""}`}
               aria-label="更多操作与系统信息"
-              title="筛选、布局、批注与系统信息"
+              title="展开维度筛选、自动布局、批注与系统信息"
               onClick={() => setMenuOpen((o) => !o)}
             >
               ⋯
@@ -118,7 +165,7 @@ export function Toolbar({
         </div>
 
         {menuOpen ? (
-          <div className="cx-more-menu">
+          <div className="cx-more-menu" data-no-selection-note="true">
             <div className="cx-more-row">
               <strong>{state.system.name}</strong>
               <span className="cx-muted">
@@ -134,6 +181,7 @@ export function Toolbar({
               <select
                 className="cx-select"
                 aria-label="按维度筛选"
+                title="按节点类型或自定义轴筛选高亮节点"
                 value={axisFilter}
                 onChange={(e) => onAxisFilterChange(e.target.value)}
               >
@@ -147,6 +195,7 @@ export function Toolbar({
               <button
                 type="button"
                 className="cx-btn"
+                title="使用 ELK 自动重排当前视图中的节点位置（支持撤销）"
                 onClick={() => {
                   onAutoLayout();
                   setMenuOpen(false);
@@ -159,6 +208,7 @@ export function Toolbar({
               <button
                 type="button"
                 className={`cx-btn ${sideTab === "inspector" ? "active" : ""}`}
+                title="打开详情检查器（查看节点、连线或系统信息）"
                 onClick={() => {
                   onToggleSideTab("inspector");
                   setMenuOpen(false);
@@ -169,6 +219,7 @@ export function Toolbar({
               <button
                 type="button"
                 className={`cx-btn ${sideTab === "proposals" ? "active" : ""}`}
+                title="打开 AI 提议审阅面板"
                 onClick={() => {
                   onToggleSideTab("proposals");
                   setMenuOpen(false);
@@ -179,6 +230,7 @@ export function Toolbar({
               <button
                 type="button"
                 className={`cx-btn ${sideTab === "notes" ? "active" : ""}`}
+                title="打开全部批注收件箱"
                 onClick={() => {
                   onToggleSideTab("notes");
                   setMenuOpen(false);
@@ -190,6 +242,7 @@ export function Toolbar({
                 <button
                   type="button"
                   className="cx-btn"
+                  title="添加系统级全局批注（不绑定特定节点或连线）"
                   onClick={() => {
                     onOpenGlobalNote();
                     setMenuOpen(false);
@@ -202,7 +255,11 @@ export function Toolbar({
             {state.milestones.length > 0 ? (
               <div className="cx-more-milestones">
                 {state.milestones.map((m) => (
-                  <span key={m.id} className="cx-milestone">
+                  <span
+                    key={m.id}
+                    className="cx-milestone"
+                    title={`里程碑 ${m.name}：已达成 ${m.reached}/${m.total} 个目标节点`}
+                  >
                     {m.name} {m.reached}/{m.total}
                   </span>
                 ))}
@@ -231,18 +288,29 @@ export function Toolbar({
   return (
     <header className="cx-toolbar">
       <div className="cx-toolbar-row">
-        <strong className="cx-brand">{state.system.name}</strong>
+        <strong className="cx-brand" title={state.system.summary ?? state.system.name}>
+          {state.system.name}
+        </strong>
         <nav className="cx-tabs" aria-label="视图模式">
           {MODES.map((m) => (
             <button
               key={m.id}
               type="button"
               className={`cx-tab ${mode === m.id ? "active" : ""}`}
+              title={m.title}
               onClick={() => onModeChange(m.id)}
             >
               {m.label}
-              {m.id === "diff" && violations > 0 ? <span className="cx-pill cx-pill-danger">{violations}</span> : null}
-              {m.id === "proposals" && activeProposals > 0 ? <span className="cx-pill">{activeProposals}</span> : null}
+              {m.id === "diff" && violations > 0 ? (
+                <span className="cx-pill cx-pill-danger" title={`存在 ${violations} 项对账违规`}>
+                  {violations}
+                </span>
+              ) : null}
+              {m.id === "proposals" && activeProposals > 0 ? (
+                <span className="cx-pill" title={`存在 ${activeProposals} 条待审或待阅提议`}>
+                  {activeProposals}
+                </span>
+              ) : null}
             </button>
           ))}
         </nav>
@@ -250,6 +318,7 @@ export function Toolbar({
         <select
           className="cx-select"
           aria-label="按维度筛选"
+          title="按节点类型或自定义轴筛选高亮节点"
           value={axisFilter}
           onChange={(e) => onAxisFilterChange(e.target.value)}
         >
@@ -261,23 +330,45 @@ export function Toolbar({
           ))}
         </select>
 
+        {onOpenSearch ? (
+          <button
+            type="button"
+            className="cx-btn cx-btn-icon"
+            aria-label="快速定位节点"
+            title="快速定位节点（支持折叠子模块，快捷键 /）"
+            onClick={onOpenSearch}
+          >
+            🔍
+          </button>
+        ) : null}
+
         {onToggleDirection ? (
           <button
             type="button"
             className="cx-btn"
-            title="切换纵向 / 横向布局"
+            title={direction === "DOWN" ? "当前为纵向布局，点击切换为横向布局" : "当前为横向布局，点击切换为纵向布局"}
             onClick={onToggleDirection}
           >
             {direction === "DOWN" ? "↓ 纵向" : "→ 横向"}
           </button>
         ) : null}
 
-        <button type="button" className="cx-btn" onClick={onAutoLayout}>
+        <button
+          type="button"
+          className="cx-btn"
+          title="使用 ELK 自动重排节点位置（支持 Cmd/Ctrl+Z 撤销）"
+          onClick={onAutoLayout}
+        >
           自动布局
         </button>
 
         {onOpenGlobalNote ? (
-          <button type="button" className="cx-btn" onClick={onOpenGlobalNote}>
+          <button
+            type="button"
+            className="cx-btn"
+            title="添加系统级全局批注（不绑定特定节点或连线）"
+            onClick={onOpenGlobalNote}
+          >
             💬 全局批注
           </button>
         ) : null}
@@ -286,6 +377,7 @@ export function Toolbar({
           <button
             type="button"
             className={`cx-btn ${sideTab === "inspector" ? "active" : ""}`}
+            title="切换至详情面板（节点 / 连线 / 系统）"
             onClick={() => onToggleSideTab("inspector")}
           >
             详情
@@ -293,6 +385,7 @@ export function Toolbar({
           <button
             type="button"
             className={`cx-btn ${sideTab === "proposals" ? "active" : ""}`}
+            title="切换至 AI 提议审阅面板"
             onClick={() => onToggleSideTab("proposals")}
           >
             提议({activeProposals})
@@ -300,6 +393,7 @@ export function Toolbar({
           <button
             type="button"
             className={`cx-btn ${sideTab === "notes" ? "active" : ""}`}
+            title="切换至全部批注收件箱"
             onClick={() => onToggleSideTab("notes")}
           >
             批注({openNotes})
@@ -308,16 +402,20 @@ export function Toolbar({
       </div>
 
       <div className="cx-toolbar-meta">
-        <span>v{state.version}</span>
-        <span>节点 {state.nodes.length}</span>
-        <span>依赖 {state.edges.length}</span>
+        <span title="当前画布状态快照版本号">v{state.version}</span>
+        <span title="意图图中的节点总数">节点 {state.nodes.length}</span>
+        <span title="意图图中的声明依赖总数">依赖 {state.edges.length}</span>
         {state.reconcile ? (
-          <span>
+          <span title="意图图与代码现实图的对账摘要">
             对账 违规:{state.reconcile.counts.violation} 覆盖:{Math.round(state.reconcile.coverage.ownedRatio * 100)}%
           </span>
         ) : null}
         {state.milestones.map((m) => (
-          <span key={m.id} className="cx-milestone">
+          <span
+            key={m.id}
+            className="cx-milestone"
+            title={`里程碑 ${m.name}：已达成 ${m.reached}/${m.total} 个目标节点`}
+          >
             {m.name} {m.reached}/{m.total}
           </span>
         ))}

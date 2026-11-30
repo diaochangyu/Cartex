@@ -140,6 +140,7 @@ export function EdgeInspector({
               <button
                 type="button"
                 className="cx-btn cx-btn-primary cx-btn-sm"
+                title="确认已人工审阅此依赖边"
                 disabled={busy}
                 onClick={() => run(() => bridge.markReviewed({ entityKind: "edge", id: singleReal.id, reviewed: true }))}
               >
@@ -150,6 +151,7 @@ export function EdgeInspector({
               <button
                 type="button"
                 className="cx-btn cx-btn-sm"
+                title="将此依赖边附为 AI 对话的上下文胶囊"
                 disabled={busy}
                 onClick={() =>
                   run(() =>

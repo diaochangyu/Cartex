@@ -128,6 +128,8 @@ export interface CanvasState {
   notes: Note[];
   alignment: AlignmentReport;
   reality?: RealityGraph;
+  /** `.cartex/.runtime/reality.json` 最近一次扫描落盘时间（ISO 8601），未扫描时省略。 */
+  realityUpdatedAt?: string;
   reconcile?: ReconcileResult;
   coverage: Record<NodeId, CoverageMatrix>;
   proposals: Proposal[];

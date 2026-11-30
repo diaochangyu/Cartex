@@ -6,6 +6,9 @@ export interface SelectionNotePopoverProps {
   containerRef: React.RefObject<HTMLElement | null>;
   fallbackTarget: NoteTarget;
   onAnnotateSelection: (target: NoteTarget, quote: string) => void;
+  /** 由外部统一协调 Esc 优先级时传入：同步气泡开关状态并响应外部关闭信号。 */
+  onOpenChange?: (open: boolean) => void;
+  dismissSeq?: number;
 }
 
 interface PopoverState {
@@ -29,9 +32,20 @@ export function SelectionNotePopover({
   containerRef,
   fallbackTarget,
   onAnnotateSelection,
+  onOpenChange,
+  dismissSeq = 0,
 }: SelectionNotePopoverProps) {
   const [pop, setPop] = useState<PopoverState | null>(null);
   const fallbackKey = serializeNoteTarget(fallbackTarget);
+  const externallyCoordinated = onOpenChange !== undefined;
+
+  useEffect(() => {
+    onOpenChange?.(pop !== null);
+  }, [pop, onOpenChange]);
+
+  useEffect(() => {
+    if (dismissSeq > 0) setPop(null);
+  }, [dismissSeq]);
 
   useEffect(() => {
     setPop(null);
@@ -120,7 +134,9 @@ export function SelectionNotePopover({
     document.addEventListener("keyup", captureSelection);
     document.addEventListener("selectionchange", onSelectionChange);
     window.addEventListener("scroll", dismiss, true);
-    window.addEventListener("keydown", onKeyDown);
+    if (!externallyCoordinated) {
+      window.addEventListener("keydown", onKeyDown);
+    }
 
     return () => {
       clearSelectionTimer();
@@ -128,9 +144,11 @@ export function SelectionNotePopover({
       document.removeEventListener("keyup", captureSelection);
       document.removeEventListener("selectionchange", onSelectionChange);
       window.removeEventListener("scroll", dismiss, true);
-      window.removeEventListener("keydown", onKeyDown);
+      if (!externallyCoordinated) {
+        window.removeEventListener("keydown", onKeyDown);
+      }
     };
-  }, [containerRef, fallbackTarget]);
+  }, [containerRef, fallbackTarget, externallyCoordinated]);
 
   if (!pop) return null;
 

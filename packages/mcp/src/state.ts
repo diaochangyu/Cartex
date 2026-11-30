@@ -417,6 +417,14 @@ export class CartexRuntime {
     const version = this.getVersion();
     const valIssues = validate(graph, { root: this.cartexDir, repoRoot: this.repoRoot });
     const reality = this.readReality();
+    let realityUpdatedAt: string | undefined;
+    if (reality && existsSync(this.realityPath)) {
+      try {
+        realityUpdatedAt = statSync(this.realityPath).mtime.toISOString();
+      } catch {
+        realityUpdatedAt = undefined;
+      }
+    }
     const rec: ReconcileResult | undefined = reality ? reconcile(graph, reality) : undefined;
     return {
       version,
@@ -428,6 +436,7 @@ export class CartexRuntime {
       notes: [...graph.notes.values()].sort((a, b) => a.id.localeCompare(b.id)),
       alignment,
       ...(reality ? { reality } : {}),
+      ...(realityUpdatedAt !== undefined ? { realityUpdatedAt } : {}),
       ...(rec ? { reconcile: rec } : {}),
       coverage: this.readCoverageAll(),
       proposals: this.listProposals(),

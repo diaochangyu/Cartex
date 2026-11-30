@@ -136,6 +136,7 @@ export function Inspector({
             <button
               type="button"
               className="cx-btn"
+              title="确认已人工审阅此节点（清除待审徽章）"
               onClick={() => run(() => bridge.markReviewed({ entityKind: "node", id: node.id, reviewed: true }))}
             >
               标记已阅
@@ -149,12 +150,22 @@ export function Inspector({
           <h4>成熟度治理（人权）</h4>
           <div className="cx-actions">
             {node.maturity === "draft" ? (
-              <button type="button" className="cx-btn cx-btn-primary" onClick={() => run(() => bridge.setMaturity({ nodeId: node.id, action: "lock" }))}>
+              <button
+                type="button"
+                className="cx-btn cx-btn-primary"
+                title="锁定模块边界：后续 AI 修改需先审后生效，并记录契约对齐基线"
+                onClick={() => run(() => bridge.setMaturity({ nodeId: node.id, action: "lock" }))}
+              >
                 锁定
               </button>
             ) : null}
             {node.maturity === "locked" || node.maturity === "verified" || node.maturity === "stale" ? (
-              <button type="button" className="cx-btn" onClick={() => run(() => bridge.setMaturity({ nodeId: node.id, action: "unlock" }))}>
+              <button
+                type="button"
+                className="cx-btn"
+                title="解冻回退至 draft 草稿态，允许快速迭代"
+                onClick={() => run(() => bridge.setMaturity({ nodeId: node.id, action: "unlock" }))}
+              >
                 解冻
               </button>
             ) : null}
@@ -162,13 +173,19 @@ export function Inspector({
               <button
                 type="button"
                 className="cx-btn cx-btn-primary"
+                title="确认上游变更不影响本模块，更新对齐指纹并恢复 locked"
                 onClick={() => run(() => bridge.setMaturity({ nodeId: node.id, action: "confirm_no_impact" }))}
               >
                 确认无影响（恢复锁定）
               </button>
             ) : null}
             {node.maturity !== "deprecated" ? (
-              <button type="button" className="cx-btn cx-btn-danger" onClick={() => run(() => bridge.setMaturity({ nodeId: node.id, action: "deprecate" }))}>
+              <button
+                type="button"
+                className="cx-btn cx-btn-danger"
+                title="标记模块为已废弃，阻断其他模块继续依赖"
+                onClick={() => run(() => bridge.setMaturity({ nodeId: node.id, action: "deprecate" }))}
+              >
                 废弃
               </button>
             ) : null}
@@ -219,6 +236,7 @@ export function Inspector({
                 <button
                   type="button"
                   className="cx-btn"
+                  title="将当前节点信息附为 AI 对话的上下文胶囊"
                   onClick={() =>
                     run(() =>
                       bridge.updateModelContext(
@@ -236,6 +254,7 @@ export function Inspector({
                   <button
                     type="button"
                     className="cx-btn"
+                    title="向当前 AI 会话发送指令，请其加载此模块上下文"
                     onClick={() =>
                       run(() =>
                         bridge.sendMessage(`请使用 cartex_slice("${node.id}") 查看模块 ${node.id} 的上下文并协助处理。`, "current"),
@@ -247,6 +266,7 @@ export function Inspector({
                   <button
                     type="button"
                     className="cx-btn"
+                    title="派发一个新的独立 AI 会话专门处理此模块"
                     onClick={() =>
                       run(() => bridge.sendMessage(`[Cartex 派发] 请负责模块 ${node.id}，先调用 cartex_slice("${node.id}")。`, "new"))
                     }

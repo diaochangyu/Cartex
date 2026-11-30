@@ -164,6 +164,7 @@ export function NotePanel({
               <button
                 type="button"
                 className="cx-btn"
+                title="向此批注追加一条回复"
                 disabled={!(replyText[n.id] ?? "").trim()}
                 onClick={() => void handleReply(n.id)}
               >
@@ -173,6 +174,7 @@ export function NotePanel({
                 <button
                   type="button"
                   className="cx-btn"
+                  title="将此批注内容附为 AI 对话的上下文胶囊"
                   onClick={() => run(() => bridge.updateModelContext(`[Cartex 批注 ${n.id}] ${n.body.trim()}`, noteUri))}
                 >
                   附为胶囊
@@ -180,15 +182,30 @@ export function NotePanel({
               ) : null}
               {n.status === "open" || n.status === "addressed" ? (
                 <>
-                  <button type="button" className="cx-btn" onClick={() => run(() => bridge.updateNote({ action: "close", id: n.id }))}>
+                  <button
+                    type="button"
+                    className="cx-btn"
+                    title="标记此批注已解决并关闭"
+                    onClick={() => run(() => bridge.updateNote({ action: "close", id: n.id }))}
+                  >
                     关闭
                   </button>
-                  <button type="button" className="cx-btn" onClick={() => run(() => bridge.updateNote({ action: "wontfix", id: n.id }))}>
+                  <button
+                    type="button"
+                    className="cx-btn"
+                    title="标记此批注暂不处理 (wontfix)"
+                    onClick={() => run(() => bridge.updateNote({ action: "wontfix", id: n.id }))}
+                  >
                     Wontfix
                   </button>
                 </>
               ) : (
-                <button type="button" className="cx-btn" onClick={() => run(() => bridge.updateNote({ action: "reopen", id: n.id }))}>
+                <button
+                  type="button"
+                  className="cx-btn"
+                  title="重新打开已关闭的批注"
+                  onClick={() => run(() => bridge.updateNote({ action: "reopen", id: n.id }))}
+                >
                   重开
                 </button>
               )}

@@ -118,6 +118,7 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
               <button
                 type="button"
                 className="cx-btn cx-btn-primary"
+                title="批准此提议中的全部变更操作"
                 onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "approve" }), p.id, "approve")}
               >
                 全部批准
@@ -126,6 +127,7 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
                 <button
                   type="button"
                   className="cx-btn"
+                  title="仅批准上方已勾选的操作子集"
                   disabled={picked.length === 0}
                   onClick={() =>
                     run(() => bridge.reviewProposal({ proposalId: p.id, decision: "approve_partial", opIndices: picked }))
@@ -137,6 +139,7 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
               <button
                 type="button"
                 className="cx-btn cx-btn-danger"
+                title="驳回此提议，不采纳其变更"
                 onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "reject" }))}
               >
                 驳回
@@ -145,6 +148,7 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
                 <button
                   type="button"
                   className="cx-btn cx-btn-danger"
+                  title="将 draft 区已先落盘的提议回滚至应用前快照"
                   onClick={() => run(() => bridge.reviewProposal({ proposalId: p.id, decision: "revert" }), p.id, "revert")}
                 >
                   一键撤回
@@ -154,6 +158,7 @@ export function ProposalPanel({ proposals, bridge, onRefresh, onError }: Proposa
                 <button
                   type="button"
                   className="cx-btn cx-btn-danger"
+                  title="忽略文件哈希冲突强制执行该决策"
                   onClick={() =>
                     run(() => bridge.reviewProposal({ proposalId: p.id, decision: conflict, force: true }), p.id, conflict)
                   }

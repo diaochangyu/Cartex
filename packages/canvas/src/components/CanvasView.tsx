@@ -10,12 +10,15 @@ import {
   useNodesState,
   useReactFlow,
   type Edge,
+  type FitViewOptions,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import type { NodeId } from "@cartex/core";
-import type { TransformedView, ViewNodeModel } from "../graph/transform.ts";
+import type { CanvasMode, NodeId } from "@cartex/core";
+import type { TransformedView, ViewEdgeModel, ViewNodeModel } from "../graph/transform.ts";
 import type { LayoutDirection } from "../layout/elk.ts";
+import { CanvasLegend } from "./CanvasLegend.tsx";
+import { NodeStatusIcon } from "./NodeStatusIcon.tsx";
 
 interface CartexFlowNodeData extends Record<string, unknown> {
   model: ViewNodeModel;
@@ -25,17 +28,6 @@ interface CartexFlowNodeData extends Record<string, unknown> {
 }
 
 type CartexFlowNode = Node<CartexFlowNodeData, "cartex">;
-
-const SHORT_MATURITY: Record<string, string> = {
-  draft: "草",
-  locked: "锁",
-  verified: "验",
-  stale: "滞",
-  deprecated: "弃",
-  data: "数",
-  external: "外",
-  spike: "探",
-};
 
 function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
   const { model, direction, compact, onToggleCollapse } = data;
@@ -56,11 +48,9 @@ function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
         <span className="cx-node-title" title={n.name}>
           {n.name}
         </span>
-        <span className={`cx-badge cx-badge-mat-${maturity}`} title={maturity}>
-          {compact ? (SHORT_MATURITY[maturity] ?? maturity) : maturity}
-        </span>
+        <NodeStatusIcon status={maturity} />
         {!n.reviewed ? (
-          <span className="cx-badge cx-badge-warn" title="待人审阅">
+          <span className="cx-badge cx-badge-warn" title="待人审阅：由 AI 创建或修改，尚未人工确认">
             {compact ? "审" : "待审"}
           </span>
         ) : null}
@@ -82,7 +72,7 @@ function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
       {model.misalignedCount > 0 || model.openNoteCount > 0 || model.pendingProposalCount > 0 ? (
         <div className="cx-node-foot">
           {model.misalignedCount > 0 ? (
-            <span className="cx-tag cx-tag-stale" title={`未对齐依赖 ${model.misalignedCount} 条`}>
+            <span className="cx-tag cx-tag-stale" title={`未对齐依赖 ${model.misalignedCount} 条：上游契约已变更，待确认`}>
               {compact ? `!${model.misalignedCount}` : `未对齐:${model.misalignedCount}`}
             </span>
           ) : null}
@@ -109,7 +99,14 @@ function FocusController({
   focusNodeId,
   focusSeq,
   fitTrigger,
+  recenterSeq,
   direction,
+  selectedNodeId,
+  selectedEdgeId,
+  viewEdges,
+  isPinned,
+  panelOpen,
+  isPortrait,
   bottomOverlayOpen,
   bottomOverlayRatio,
   wrapRef,
@@ -118,7 +115,14 @@ function FocusController({
   focusNodeId: NodeId | null;
   focusSeq: number;
   fitTrigger: number;
+  recenterSeq: number;
   direction: LayoutDirection;
+  selectedNodeId: NodeId | null;
+  selectedEdgeId: string | null;
+  viewEdges: readonly ViewEdgeModel[];
+  isPinned: boolean;
+  panelOpen: boolean;
+  isPortrait: boolean;
   bottomOverlayOpen: boolean;
   bottomOverlayRatio: number;
   wrapRef: React.RefObject<HTMLDivElement | null>;
@@ -126,8 +130,28 @@ function FocusController({
 }) {
   const rf = useReactFlow();
   const lastHandledSeqRef = useRef(0);
-  const overlayRef = useRef({ open: bottomOverlayOpen, ratio: bottomOverlayRatio });
-  overlayRef.current = { open: bottomOverlayOpen, ratio: bottomOverlayRatio };
+  const latestRef = useRef({
+    direction,
+    selectedNodeId,
+    selectedEdgeId,
+    viewEdges,
+    isPinned,
+    panelOpen,
+    isPortrait,
+    bottomOverlayOpen,
+    bottomOverlayRatio,
+  });
+  latestRef.current = {
+    direction,
+    selectedNodeId,
+    selectedEdgeId,
+    viewEdges,
+    isPinned,
+    panelOpen,
+    isPortrait,
+    bottomOverlayOpen,
+    bottomOverlayRatio,
+  };
 
   useEffect(() => {
     if (!focusNodeId || focusSeq === 0 || focusSeq <= lastHandledSeqRef.current) return;
@@ -135,7 +159,7 @@ function FocusController({
     // 目标节点尚在异步布局/展开折叠祖先途中，暂不消费 focusSeq，待 rfNodes 更新后重跑
     if (!node) return;
     lastHandledSeqRef.current = focusSeq;
-    const { open, ratio } = overlayRef.current;
+    const { bottomOverlayOpen: open, bottomOverlayRatio: ratio } = latestRef.current;
     if (open && ratio > 0) {
       // 底部浮层覆盖下半屏时，取绝对世界坐标并按容器高度与浮层占比动态补偿上移量
       const internal = rf.getInternalNode?.(focusNodeId);
@@ -159,24 +183,89 @@ function FocusController({
     return () => clearTimeout(timer);
   }, [fitTrigger, direction, rf]);
 
+  // 仅在显式点击固定/取消固定、关闭面板或竖屏全高切换递增 recenterSeq 时重新居中
+  useEffect(() => {
+    if (recenterSeq === 0) return;
+    const timer = setTimeout(() => {
+      const cur = latestRef.current;
+      const hasOverlay = !cur.isPinned && cur.panelOpen;
+      const asymPadding: FitViewOptions["padding"] | undefined = hasOverlay
+        ? cur.isPortrait
+          ? {
+              top: "10%",
+              right: "10%",
+              bottom: `${Math.round(Math.max(0.25, cur.bottomOverlayRatio || 0.45) * 100 + 6)}%` as `${number}%`,
+              left: "10%",
+            }
+          : { top: "10%", right: "38%", bottom: "10%", left: "10%" }
+        : undefined;
+
+      if (cur.selectedNodeId) {
+        rf.fitView({
+          nodes: [{ id: cur.selectedNodeId }],
+          duration: 220,
+          padding: asymPadding ?? 0.35,
+          maxZoom: 1.35,
+        });
+        return;
+      }
+      if (cur.selectedEdgeId) {
+        const edge = cur.viewEdges.find((e) => e.id === cur.selectedEdgeId);
+        if (edge) {
+          rf.fitView({
+            nodes: [{ id: edge.from }, { id: edge.to }],
+            duration: 220,
+            padding: asymPadding ?? 0.28,
+            maxZoom: 1.35,
+          });
+          return;
+        }
+      }
+      rf.fitView({
+        duration: 220,
+        padding: asymPadding ?? 0.14,
+        minZoom: cur.direction === "DOWN" ? 0.55 : 0.2,
+      });
+    }, 32);
+    return () => clearTimeout(timer);
+  }, [recenterSeq, rf]);
+
   return null;
 }
 
 export interface CanvasViewProps {
   view: TransformedView;
+  mode: CanvasMode;
   focusNodeId: NodeId | null;
   focusSeq: number;
   direction?: LayoutDirection;
   compact?: boolean;
   fitTrigger?: number;
+  recenterSeq?: number;
   selectedNodeId?: NodeId | null;
   selectedEdgeId?: string | null;
+  isPinned?: boolean;
+  panelOpen?: boolean;
+  isPortrait?: boolean;
+  peekOffset?: boolean;
   bottomOverlayOpen?: boolean;
   bottomOverlayRatio?: number;
+  showAllEdgeLabels?: boolean;
+  onToggleEdgeLabels?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  legendOpen?: boolean;
+  onToggleLegend?: () => void;
+  onCloseLegend?: () => void;
   onSelectNode: (id: NodeId | null) => void;
   onSelectEdge?: (id: string) => void;
   onNodeDoubleClick?: (id: NodeId) => void;
+  onNodeContextMenu?: (nodeId: NodeId, pos: { x: number; y: number }) => void;
+  onEdgeContextMenu?: (edgeId: string, pos: { x: number; y: number }) => void;
   onPaneContextMenu?: (pos: { x: number; y: number }) => void;
+  onNodeDragStart?: () => void;
   onMoveStart?: () => void;
   onToggleCollapse: (id: NodeId) => void;
   onNodePositionCommit: (id: NodeId, pos: { x: number; y: number }) => void;
@@ -206,19 +295,37 @@ function truncateEdgeLabel(label: string | undefined): string | undefined {
 
 export function CanvasView({
   view,
+  mode,
   focusNodeId,
   focusSeq,
   direction = "RIGHT",
   compact = false,
   fitTrigger = 0,
+  recenterSeq = 0,
   selectedNodeId = null,
   selectedEdgeId = null,
+  isPinned = true,
+  panelOpen = false,
+  isPortrait = false,
+  peekOffset = false,
   bottomOverlayOpen = false,
   bottomOverlayRatio,
+  showAllEdgeLabels = false,
+  onToggleEdgeLabels,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  legendOpen = false,
+  onToggleLegend,
+  onCloseLegend,
   onSelectNode,
   onSelectEdge,
   onNodeDoubleClick,
+  onNodeContextMenu,
+  onEdgeContextMenu,
   onPaneContextMenu,
+  onNodeDragStart,
   onMoveStart,
   onToggleCollapse,
   onNodePositionCommit,
@@ -241,7 +348,9 @@ export function CanvasView({
         const touchesSelected = selectedNodeId !== null && (e.from === selectedNodeId || e.to === selectedNodeId);
         const isDiffEdge = e.kind.startsWith("diff-");
         const hasOpenNotes = e.openNoteCount > 0;
-        const showLabel = isSelectedEdge || isHovered || touchesSelected || e.highlighted || isDiffEdge || hasOpenNotes;
+        const isDiffDashedDepends = mode === "diff" && e.dashed && e.kind === "depends";
+        const alwaysVisible = isDiffEdge || e.misaligned || hasOpenNotes || isDiffDashedDepends;
+        const showLabel = showAllEdgeLabels || isSelectedEdge || isHovered || alwaysVisible;
         const stroke =
           e.kind === "diff-violation" || e.kind === "diff-penetration"
             ? "#ef4444"
@@ -255,7 +364,7 @@ export function CanvasView({
         if (showLabel) {
           if (isSelectedEdge) {
             displayLabel = [e.label, noteTag].filter(Boolean).join(" ");
-          } else if (isHovered || touchesSelected || e.highlighted || isDiffEdge) {
+          } else if (showAllEdgeLabels || isHovered || isDiffEdge || e.misaligned || isDiffDashedDepends) {
             displayLabel = [truncateEdgeLabel(e.label), noteTag].filter(Boolean).join(" ");
           } else if (hasOpenNotes) {
             displayLabel = noteTag;
@@ -286,16 +395,21 @@ export function CanvasView({
           },
         };
       }),
-    [view.edges, hoveredEdgeId, selectedNodeId, selectedEdgeId],
+    [view.edges, mode, hoveredEdgeId, selectedNodeId, selectedEdgeId, showAllEdgeLabels],
   );
 
   return (
-    <div ref={wrapRef} className="cx-canvas-wrap">
+    <div
+      ref={wrapRef}
+      className={`cx-canvas-wrap ${peekOffset ? "cx-canvas-peek-offset" : ""}`}
+      onContextMenu={(ev) => ev.preventDefault()}
+    >
       <ReactFlow
         nodes={rfNodes}
         edges={rfEdges}
         nodeTypes={NODE_TYPES}
         onNodesChange={onNodesChange}
+        nodeDragThreshold={8}
         fitView
         fitViewOptions={{ padding: 0.14, minZoom: direction === "DOWN" ? 0.55 : 0.2 }}
         minZoom={0.2}
@@ -303,18 +417,29 @@ export function CanvasView({
         {...(compact ? { proOptions: { hideAttribution: true } } : {})}
         onNodeClick={(_ev, node) => onSelectNode(node.id)}
         onNodeDoubleClick={(_ev, node) => onNodeDoubleClick?.(node.id)}
+        onNodeContextMenu={(ev, node) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onNodeContextMenu?.(node.id, { x: ev.clientX, y: ev.clientY });
+        }}
         onEdgeClick={(ev, edge) => {
           ev.stopPropagation();
           onSelectEdge?.(edge.id);
+        }}
+        onEdgeContextMenu={(ev, edge) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onEdgeContextMenu?.(edge.id, { x: ev.clientX, y: ev.clientY });
         }}
         onEdgeMouseEnter={(_ev, edge) => setHoveredEdgeId(edge.id)}
         onEdgeMouseLeave={() => setHoveredEdgeId(null)}
         onPaneClick={() => onSelectNode(null)}
         onPaneContextMenu={(ev) => {
-          if (!onPaneContextMenu) return;
           ev.preventDefault();
-          onPaneContextMenu({ x: ev.clientX, y: ev.clientY });
+          ev.stopPropagation();
+          onPaneContextMenu?.({ x: ev.clientX, y: ev.clientY });
         }}
+        onNodeDragStart={() => onNodeDragStart?.()}
         onMoveStart={() => onMoveStart?.()}
         onNodeDragStop={(_ev, node) =>
           onNodePositionCommit(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) })
@@ -335,13 +460,78 @@ export function CanvasView({
           focusNodeId={focusNodeId}
           focusSeq={focusSeq}
           fitTrigger={fitTrigger}
+          recenterSeq={recenterSeq}
           direction={direction}
+          selectedNodeId={selectedNodeId}
+          selectedEdgeId={selectedEdgeId}
+          viewEdges={view.edges}
+          isPinned={isPinned}
+          panelOpen={panelOpen}
+          isPortrait={isPortrait}
           bottomOverlayOpen={bottomOverlayOpen}
           bottomOverlayRatio={bottomOverlayRatio ?? (bottomOverlayOpen ? 0.45 : 0)}
           wrapRef={wrapRef}
           rfNodes={rfNodes}
         />
       </ReactFlow>
+
+      {/* 画布左下角工具条：撤销/重做、Aa 连线标签开关、图例 */}
+      <div className="cx-canvas-tools" data-no-selection-note="true">
+        {onUndo ? (
+          <button
+            type="button"
+            className="cx-btn cx-btn-sm cx-canvas-tool-btn"
+            disabled={!canUndo}
+            title="撤销上一步布局修改 (Cmd/Ctrl+Z)"
+            aria-label="撤销布局"
+            onClick={onUndo}
+          >
+            ↶
+          </button>
+        ) : null}
+        {onRedo ? (
+          <button
+            type="button"
+            className="cx-btn cx-btn-sm cx-canvas-tool-btn"
+            disabled={!canRedo}
+            title="重做布局修改 (Cmd/Ctrl+Shift+Z)"
+            aria-label="重做布局"
+            onClick={onRedo}
+          >
+            ↷
+          </button>
+        ) : null}
+        {onToggleEdgeLabels ? (
+          <button
+            type="button"
+            className={`cx-btn cx-btn-sm cx-canvas-tool-btn ${showAllEdgeLabels ? "active" : ""}`}
+            title={
+              showAllEdgeLabels
+                ? "当前显示全部连线标签，点击切回精简模式（仅悬停/选中或异常边显示）"
+                : "当前为精简连线标签，点击显示全部连线标签"
+            }
+            aria-label="切换连线标签显示"
+            aria-pressed={showAllEdgeLabels}
+            onClick={onToggleEdgeLabels}
+          >
+            Aa
+          </button>
+        ) : null}
+        {onToggleLegend ? (
+          <button
+            type="button"
+            className={`cx-btn cx-btn-sm cx-canvas-tool-btn ${legendOpen ? "active" : ""}`}
+            title="显示或隐藏画布图例（成熟度图标、节点形状与连线语义）"
+            aria-label="画布图例"
+            aria-pressed={legendOpen}
+            onClick={onToggleLegend}
+          >
+            ?
+          </button>
+        ) : null}
+      </div>
+
+      {legendOpen && onCloseLegend ? <CanvasLegend onClose={onCloseLegend} /> : null}
     </div>
   );
 }
