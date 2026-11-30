@@ -76,7 +76,6 @@ export function buildHeuristicRefinement(task: InferTask): InferRefinement {
       name: u.suggestedName,
       summary,
       unitIds: [u.unitId],
-      public: u.publicEntries,
       ...(docs.length ? { docs } : {}),
       interfaces: [
         {

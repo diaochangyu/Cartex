@@ -290,10 +290,35 @@ export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, o
       if (hitsInside && !leaksOutside) explicitPub.push(cleanPat);
     }
 
-    // 2. 推导默认 public：优先 subDirs/shallowDirs 直属 index.* → 单元 publicEntries（排除测试文件）→ 被外部非测试源码实际引用的多入口文件
+    // 2. 推导默认 public：多语言公开入口（Go 正向浅层 *.go 跳过 internal、Python __init__.py、Rust src/lib.rs|main.rs、TS/JS index.*）
     let pub = explicitPub;
     if (!pub.length) {
-      const INDEX_NAMES = ["index.ts", "index.tsx", "index.mts", "index.cts", "index.js", "index.jsx", "index.mjs", "index.cjs"];
+      // Go 模块：按包级正向浅层边界推导（跳过含 internal 的包目录；严禁在 picomatch 数组中使用 "!..."）
+      if (nonTestMatched.length > 0 && nonTestMatched.every((f) => f.endsWith(".go"))) {
+        const goDirs = [...new Set(nonTestMatched.map((f) => dirname(f)))]
+          .filter((d) => !d.split("/").includes("internal"))
+          .sort();
+        if (goDirs.length > 0) {
+          pub = goDirs.map((d) => (d === "." ? "*.go" : `${d}/*.go`));
+        }
+      }
+    }
+    if (!pub.length) {
+      const INDEX_NAMES = [
+        "index.ts",
+        "index.tsx",
+        "index.mts",
+        "index.cts",
+        "index.js",
+        "index.jsx",
+        "index.mjs",
+        "index.cjs",
+        "__init__.py",
+        "src/lib.rs",
+        "src/main.rs",
+        "lib.rs",
+        "main.rs",
+      ];
       const dirIndexEntries: string[] = [];
       for (const d of [...(m.subDirs ?? []), ...(m.shallowDirs ?? [])]) {
         const cleanD = normalize(d).replace(/\\/g, "/").replace(/\/+$/, "");

@@ -114,14 +114,17 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     "cartex_overview",
     {
       title: "Cartex 架构概览",
-      description: "获取项目意图图全局概览：原则与规则、节点成熟度与契约等级、未对齐依赖、里程碑进度、待审提议、未关闭批注与最近对账摘要。",
+      description:
+        "获取项目意图图全局概览：原则与规则、节点成熟度与契约等级、未对齐依赖、里程碑进度、待审提议、未关闭批注与最近对账摘要。大仓（>30 节点）默认启用紧凑渐进披露模式，可用 parent 下钻或 expandAll 展开全部。",
       inputSchema: {
         milestone: z.string().optional().describe("按里程碑 ID 筛选节点"),
         maturity: z.enum(["draft", "locked", "verified", "stale", "deprecated"]).optional().describe("按模块成熟度筛选"),
         axis: z.string().optional().describe("按维度筛选，如 layer:foundation"),
+        parent: NodeIdSchema.optional().describe("下钻查看指定父容器模块的直接子模块"),
+        expandAll: z.boolean().optional().describe("大仓（>30 节点）时强制展开全部节点"),
       },
     },
-    async ({ milestone, maturity, axis }) => {
+    async ({ milestone, maturity, axis, parent, expandAll }) => {
       try {
         await runtime.waitForReady();
         if (!runtime.isInitialized()) {
@@ -145,6 +148,8 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
           ].join("\n");
           const structured = {
             system: emptySystem,
+            compact: false,
+            totalNodes: 0,
             nodes: [],
             alignment: { misalignedCount: 0, shouldBeStale: [], misalignedDraft: [] },
             milestones: [],
@@ -164,7 +169,93 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
         const reality = runtime.readReality();
         const rec = reality ? reconcile(graph, reality) : undefined;
 
+        // 预计算父子层级与风险节点集合（供容器摘要与大仓紧凑模式使用）
+        const childrenByParent = new Map<string, string[]>();
+        for (const n of graph.nodes.values()) {
+          if (n.kind === "module" && n.parent) {
+            const arr = childrenByParent.get(n.parent) ?? [];
+            arr.push(n.id);
+            childrenByParent.set(n.parent, arr);
+          }
+        }
+        const descendantsOf = (rootId: string): string[] => {
+          const out: string[] = [];
+          const stack = [...(childrenByParent.get(rootId) ?? [])];
+          const seen = new Set<string>([rootId]);
+          while (stack.length > 0) {
+            const id = stack.pop()!;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            out.push(id);
+            for (const c of childrenByParent.get(id) ?? []) stack.push(c);
+          }
+          return out;
+        };
+
+        const misalignedConsumers = new Set(alignment.misaligned.map((e) => e.consumer));
+        const shouldBeStaleSet = new Set(alignment.shouldBeStale);
+        const blockedSet = new Set(rec?.blockedFromVerified ?? []);
+        const violationConsumers = new Set(
+          (rec?.diffs ?? []).filter((d) => d.severity === "violation" && d.consumer).map((d) => d.consumer!),
+        );
+        const proposalTouchedNodes = new Set<string>();
+        const activeProposals = [...pendingProposals, ...appliedProposals];
+        for (const n of graph.nodes.values()) {
+          const contracts = new Set(
+            n.kind !== "spike"
+              ? n.interfaces.map((i) => i.contract).filter((c): c is string => typeof c === "string")
+              : [],
+          );
+          if (activeProposals.some((p) => p.ops.some((op) => proposalTouchesNode(op, n.id, contracts)))) {
+            proposalTouchedNodes.add(n.id);
+          }
+        }
+
+        const isRiskNode = (id: string): boolean => {
+          const n = graph.nodes.get(id);
+          if (n?.kind === "module" && n.maturity === "stale") return true;
+          if (shouldBeStaleSet.has(id)) return true;
+          if (misalignedConsumers.has(id)) return true;
+          if (blockedSet.has(id) || violationConsumers.has(id)) return true;
+          if (proposalTouchedNodes.has(id)) return true;
+          return false;
+        };
+
+        const buildSubtreeSummary = (containerId: string) => {
+          const desc = descendantsOf(containerId);
+          if (desc.length === 0) return undefined;
+          const byMaturity: Partial<Record<"draft" | "locked" | "verified" | "stale" | "deprecated", number>> = {};
+          let staleCount = 0;
+          let misalignedCount = 0;
+          let blockedCount = 0;
+          for (const id of desc) {
+            const dn = graph.nodes.get(id);
+            if (dn?.kind === "module") {
+              byMaturity[dn.maturity] = (byMaturity[dn.maturity] ?? 0) + 1;
+              if (dn.maturity === "stale" || shouldBeStaleSet.has(id)) staleCount++;
+            }
+            if (misalignedConsumers.has(id)) misalignedCount++;
+            if (blockedSet.has(id) || violationConsumers.has(id)) blockedCount++;
+          }
+          return {
+            childCount: desc.length,
+            subtreeSummary: {
+              total: desc.length,
+              byMaturity,
+              staleCount,
+              misalignedCount,
+              blockedCount,
+            },
+          };
+        };
+
         let nodes = [...graph.nodes.values()].sort((a, b) => a.id.localeCompare(b.id));
+        if (parent) {
+          if (!graph.nodes.has(parent)) {
+            return errResult(new CartexError("not-found", `父容器节点 ${parent} 不存在`));
+          }
+          nodes = nodes.filter((n) => n.kind === "module" && n.parent === parent);
+        }
         if (milestone) {
           const m = graph.milestones.get(milestone);
           if (!m) return errResult(new CartexError("not-found", `里程碑 ${milestone} 不存在`));
@@ -183,6 +274,15 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
           });
         }
 
+        const hasFilter = Boolean(milestone || maturity || axis || parent);
+        const compact = !hasFilter && !expandAll && graph.nodes.size > 30;
+        if (compact) {
+          nodes = nodes.filter((n) => {
+            const isTopLevel = n.kind !== "module" || !n.parent;
+            return isTopLevel || isRiskNode(n.id);
+          });
+        }
+
         const lines: string[] = [
           `# ${graph.system.name}`,
           graph.system.summary,
@@ -195,7 +295,9 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
             ? graph.system.rules.map((r) => `- ${r.id}${r.summary ? `：${r.summary}` : ""}`)
             : ["- （无）"]),
           "",
-          `## 节点（${nodes.length} / ${graph.nodes.size}）`,
+          compact
+            ? `## 节点（紧凑模式：展示 ${nodes.length} / 共 ${graph.nodes.size} 个；仅展开顶层与风险节点，传 parent="<容器ID>" 下钻或 expandAll=true 展开全部）`
+            : `## 节点（${nodes.length} / ${graph.nodes.size}）`,
           ...nodes.map((n) => {
             const m = n.kind === "module" ? n.maturity : n.kind;
             const ifaces =
@@ -204,7 +306,9 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
                 : n.interfaces.length
                   ? ` [${n.interfaces.map((i) => `${i.id}:${i.level}`).join(", ")}]`
                   : "";
-            return `- **${n.id}** (${m})：${n.name}${ifaces}`;
+            const sub = buildSubtreeSummary(n.id);
+            const subLabel = sub ? ` (含 ${sub.childCount} 个子模块)` : "";
+            return `- **${n.id}** (${m})：${n.name}${ifaces}${subLabel}`;
           }),
           "",
           "## 治理状态",
@@ -231,13 +335,20 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
 
         const structured = {
           system: graph.system,
-          nodes: nodes.map((n) => ({
-            id: n.id,
-            kind: n.kind,
-            name: n.name,
-            ...(n.kind === "module" ? { maturity: n.maturity, axes: n.axes } : {}),
-            reviewed: n.reviewed,
-          })),
+          compact,
+          totalNodes: graph.nodes.size,
+          nodes: nodes.map((n) => {
+            const sub = buildSubtreeSummary(n.id);
+            return {
+              id: n.id,
+              kind: n.kind,
+              name: n.name,
+              ...(n.kind === "module" ? { maturity: n.maturity, axes: n.axes } : {}),
+              ...(n.kind === "module" && n.parent !== undefined ? { parent: n.parent } : {}),
+              reviewed: n.reviewed,
+              ...(sub ? { childCount: sub.childCount, subtreeSummary: sub.subtreeSummary } : {}),
+            };
+          }),
           alignment: {
             misalignedCount: alignment.misaligned.length,
             shouldBeStale: alignment.shouldBeStale,

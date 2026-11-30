@@ -85,8 +85,28 @@ function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
         ) : null}
       </div>
       {showId ? <div className="cx-node-id">{n.id}</div> : null}
-      {model.misalignedCount > 0 || model.openNoteCount > 0 || model.pendingProposalCount > 0 ? (
+      {model.misalignedCount > 0 ||
+      model.staleCount > 0 ||
+      model.subtreeViolationCount > 0 ||
+      model.openNoteCount > 0 ||
+      model.pendingProposalCount > 0 ? (
         <div className="cx-node-foot">
+          {model.subtreeViolationCount > 0 ? (
+            <span
+              className="cx-tag cx-tag-violation"
+              title={`折叠子树内存在 ${model.subtreeViolationCount} 处对账违规（规则违规/穿透/未声明依赖），展开查看详情`}
+            >
+              {compact ? `V${model.subtreeViolationCount}` : `违规:${model.subtreeViolationCount}`}
+            </span>
+          ) : null}
+          {model.staleCount > 0 ? (
+            <span
+              className="cx-tag cx-tag-stale"
+              title={`折叠子树内有 ${model.staleCount} 个待重对齐（stale）模块，展开查看详情`}
+            >
+              {compact ? `S${model.staleCount}` : `待对齐:${model.staleCount}`}
+            </span>
+          ) : null}
           {model.misalignedCount > 0 ? (
             <span className="cx-tag cx-tag-stale" title={`未对齐依赖 ${model.misalignedCount} 条：上游契约已变更，待确认`}>
               {compact ? `!${model.misalignedCount}` : `未对齐:${model.misalignedCount}`}

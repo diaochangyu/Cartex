@@ -7,7 +7,19 @@ import { applyInferRefinement, prepareInferTask } from "@cartex/infer";
 import { scan, writeRealitySnapshot } from "@cartex/probes";
 import type { CartexRuntime } from "./state.ts";
 
-const PROJECT_MARKERS = [".git", "package.json", "tsconfig.json", "jsconfig.json", "pnpm-workspace.yaml"] as const;
+const PROJECT_MARKERS = [
+  ".git",
+  "package.json",
+  "tsconfig.json",
+  "jsconfig.json",
+  "pnpm-workspace.yaml",
+  "pyproject.toml",
+  "setup.py",
+  "setup.cfg",
+  "go.mod",
+  "go.work",
+  "Cargo.toml",
+] as const;
 
 function canonicalDir(dir: string): string {
   const abs = resolve(dir);

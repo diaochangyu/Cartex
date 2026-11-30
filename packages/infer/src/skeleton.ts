@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import picomatch from "picomatch";
 import type { CandidateExternal, CandidateUnit, CandidateUnitEdge, FileGraph, InferTask, NodeId } from "@cartex/core";
-import { parseImports, scanFileGraph } from "@cartex/probes";
+import { isTestFile, parseImports, scanFileGraph } from "@cartex/probes";
 
 /** 把包名或目录名规范化为合法的节点 ID（小写字母、数字、单连字符）。 */
 export function toNodeId(raw: string): NodeId {
@@ -37,7 +37,21 @@ function titleCase(id: string): string {
     .join(" ");
 }
 
-const SKIP_TOP_DIRS = new Set(["test", "tests", "__tests__", "fixtures", "examples", "example", "bench", "benches", "benchmarks", "e2e", "cypress", "playwright"]);
+const SKIP_TOP_DIRS = new Set([
+  "test",
+  "tests",
+  "__tests__",
+  "fixtures",
+  "examples",
+  "example",
+  "docs_src",
+  "bench",
+  "benches",
+  "benchmarks",
+  "e2e",
+  "cypress",
+  "playwright",
+]);
 
 /** 即使存在 workspace 包，仍需为根部未归属源码补建候选单元的常见顶层应用目录。 */
 const APP_TOP_DIRS = new Set([
@@ -76,35 +90,105 @@ interface RawUnit {
   description?: string;
 }
 
+/** 为包含嵌套子目录的父包计算互不重叠的精确路径前缀（如根 Cargo [package]+[workspace] 收缩为 crates/core/** + build.rs）。 */
+function computeNonOverlappingPaths(
+  wsDir: string,
+  matched: readonly string[],
+  nestedDirs: readonly string[],
+): string[] {
+  const out = new Set<string>();
+  const hasNestedUnder = (prefix: string) =>
+    nestedDirs.some((nd) => nd === prefix || nd.startsWith(`${prefix}/`));
+
+  for (const f of matched) {
+    const rel = wsDir === "." ? f : f.slice(wsDir.length + 1);
+    const segs = rel.split("/");
+    if (segs.length === 1) {
+      out.add(f);
+      continue;
+    }
+    let chosen: string | null = null;
+    for (let len = 1; len < segs.length; len++) {
+      const sub = segs.slice(0, len).join("/");
+      const fullPrefix = wsDir === "." ? sub : `${wsDir}/${sub}`;
+      if (!hasNestedUnder(fullPrefix)) {
+        chosen = `${fullPrefix}/**`;
+        break;
+      }
+    }
+    out.add(chosen ?? f);
+  }
+  return [...out].sort();
+}
+
+function attachOrCreateTestUnits(units: RawUnit[], sources: readonly string[], claimedFiles: Set<string>): void {
+  const testDirs = ["tests", "test"] as const;
+  for (const td of testDirs) {
+    const unclaimed = sources.filter((f) => !claimedFiles.has(f) && f.startsWith(`${td}/`));
+    if (unclaimed.length === 0) continue;
+    for (const f of unclaimed) claimedFiles.add(f);
+    if (units.length === 1) {
+      units[0]!.paths = [...new Set([...units[0]!.paths, `${td}/**`])];
+    } else {
+      const rootUnit = units.find((u) => u.baseDir === ".");
+      if (rootUnit) {
+        rootUnit.paths = [...new Set([...rootUnit.paths, `${td}/**`])];
+      } else {
+        units.push({
+          unitId: `dir:${td}`,
+          rawName: td,
+          baseDir: td,
+          paths: [`${td}/**`],
+        });
+      }
+    }
+  }
+}
+
 function discoverRawUnits(fg: FileGraph): RawUnit[] {
   const sources = fg.sourceFiles;
   if (!sources.length) return [];
 
-  // 1. 优先使用包含源码文件的 workspace 包（按目录长度降序避免嵌套包冲突）
+  const wsMatches = (wsDir: string, f: string) => (wsDir === "." ? true : f.startsWith(`${wsDir}/`));
+
+  // 1. 优先使用包含源码文件的 workspace 包（按目录长度降序，且根包 `.` 放最后避免嵌套包冲突）
   const wsWithSources = fg.workspacePackages
-    .filter((ws) => !ws.dir.startsWith("spikes/") && sources.some((f) => f.startsWith(`${ws.dir}/`)))
-    .sort((a, b) => b.dir.length - a.dir.length);
+    .filter((ws) => !ws.dir.startsWith("spikes/") && sources.some((f) => wsMatches(ws.dir, f)))
+    .sort((a, b) => {
+      if (a.dir === "." && b.dir !== ".") return 1;
+      if (b.dir === "." && a.dir !== ".") return -1;
+      return b.dir.length - a.dir.length || a.dir.localeCompare(b.dir);
+    });
 
   if (wsWithSources.length >= 2) {
-    // 排除被更深层 workspace 包覆盖的子目录
     const units: RawUnit[] = [];
     const claimedFiles = new Set<string>();
     for (const ws of wsWithSources) {
-      const matched = sources.filter((f) => f.startsWith(`${ws.dir}/`) && !claimedFiles.has(f));
+      const matched = sources.filter((f) => wsMatches(ws.dir, f) && !claimedFiles.has(f));
       if (!matched.length) continue;
-      for (const f of matched) claimedFiles.add(f);
-      // 检查是否有嵌套的已认领包位于 ws.dir 内
-      const nestedDirs = units.filter((u) => u.baseDir.startsWith(`${ws.dir}/`)).map((u) => u.baseDir);
+      // 根混合包跳过 examples/bench/docs_src 等非核心顶层目录（保留 tests/）
+      const filteredMatched =
+        ws.dir === "."
+          ? matched.filter((f) => {
+              const slash = f.indexOf("/");
+              if (slash <= 0) return true;
+              const top = f.slice(0, slash);
+              return top === "tests" || top === "test" || (!SKIP_TOP_DIRS.has(top) && top !== "spikes");
+            })
+          : matched;
+      if (!filteredMatched.length) continue;
+      for (const f of filteredMatched) claimedFiles.add(f);
+
+      const nestedDirs = units
+        .filter((u) => (ws.dir === "." ? u.baseDir !== "." : u.baseDir.startsWith(`${ws.dir}/`)))
+        .map((u) => u.baseDir);
       const paths =
-        nestedDirs.length === 0
+        nestedDirs.length === 0 && ws.dir !== "."
           ? [`${ws.dir}/**`]
-          : [...new Set(matched.map((f) => {
-              const rel = f.slice(ws.dir.length + 1);
-              const first = rel.split("/")[0]!;
-              return rel.includes("/") ? `${ws.dir}/${first}/**` : `${ws.dir}/${first}`;
-            }))];
+          : computeNonOverlappingPaths(ws.dir, filteredMatched, nestedDirs);
+
       units.push({
-        unitId: `pkg:${ws.dir}`,
+        unitId: ws.dir === "." ? `pkg:${ws.name}` : `pkg:${ws.dir}`,
         rawName: ws.name,
         baseDir: ws.dir,
         paths,
@@ -132,6 +216,7 @@ function discoverRawUnits(fg: FileGraph): RawUnit[] {
         paths: [`${top}/**`],
       });
     }
+    attachOrCreateTestUnits(units, sources, claimedFiles);
     return units.sort((a, b) => a.baseDir.localeCompare(b.baseDir));
   }
 
@@ -165,14 +250,27 @@ function discoverRawUnits(fg: FileGraph): RawUnit[] {
           paths: ["src/*.*"],
         });
       }
+      const claimed = new Set(sources.filter((f) => f.startsWith("src/")));
+      attachOrCreateTestUnits(units, sources, claimed);
       return units;
     }
     const paths = ["src/**"];
     if (sources.some((f) => f.startsWith("test/"))) paths.push("test/**");
-    return [{ unitId: "dir:src", rawName: fg.workspacePackages[0]?.name ?? "core", baseDir: "src", paths }];
+    if (sources.some((f) => f.startsWith("tests/"))) paths.push("tests/**");
+    const ws0 = fg.workspacePackages[0];
+    return [
+      {
+        unitId: "dir:src",
+        rawName: ws0?.name ?? "core",
+        baseDir: "src",
+        paths,
+        ...(ws0?.entry ? { entry: ws0.entry } : {}),
+        ...(ws0?.description ? { description: ws0.description } : {}),
+      },
+    ];
   }
 
-  // 3. 没有 src/ 的仓库：按顶层目录划分
+  // 3. 没有 src/ 的仓库：按顶层目录划分，并保留根包文件（dir:root）与顶层 tests/ 归属
   const topDirs = new Set<string>();
   const rootFiles: string[] = [];
   for (const f of sources) {
@@ -185,14 +283,35 @@ function discoverRawUnits(fg: FileGraph): RawUnit[] {
     }
   }
   if (topDirs.size >= 1) {
-    return [...topDirs].sort().map((top) => ({
-      unitId: `dir:${top}`,
-      rawName: top,
-      baseDir: top,
-      paths: [`${top}/**`],
-    }));
+    const wsByDir = new Map(fg.workspacePackages.map((w) => [w.dir, w]));
+    const units: RawUnit[] = [...topDirs].sort().map((top) => {
+      const ws = wsByDir.get(top);
+      return {
+        unitId: `dir:${top}`,
+        rawName: ws?.name ?? top,
+        baseDir: top,
+        paths: [`${top}/**`],
+        ...(ws?.entry ? { entry: ws.entry } : {}),
+        ...(ws?.description ? { description: ws.description } : {}),
+      };
+    });
+    if (rootFiles.length > 0) {
+      units.unshift({
+        unitId: "dir:root",
+        rawName: "root",
+        baseDir: ".",
+        paths: ["*.*"],
+      });
+    }
+    const claimed = new Set<string>();
+    for (const u of units) {
+      const m = picomatch(u.paths, { dot: true });
+      for (const f of sources) if (m(f)) claimed.add(f);
+    }
+    attachOrCreateTestUnits(units, sources, claimed);
+    return units;
   }
-  return [{ unitId: "dir:root", rawName: "app", baseDir: ".", paths: rootFiles }];
+  return [{ unitId: "dir:root", rawName: "app", baseDir: ".", paths: ["*.*"] }];
 }
 
 function findPublicEntries(unit: RawUnit, matchedFiles: string[]): string[] {
@@ -209,10 +328,26 @@ function findPublicEntries(unit: RawUnit, matchedFiles: string[]): string[] {
     `${base}index.mts`,
     `${base}index.js`,
     `${base}index.mjs`,
+    `${base}__init__.py`,
+    `${base}src/__init__.py`,
+    `${base}src/lib.rs`,
+    `${base}src/main.rs`,
+    `${base}lib.rs`,
+    `${base}main.rs`,
   ];
   const found = candidates.filter((c) => matchedFiles.includes(c));
   if (found.length) return [found[0]!];
-  const nonTest = matchedFiles.filter((f) => !/(?:^|\/)(?:test|tests|__tests__)\/|\.(?:test|spec)\./.test(f));
+  const nonTest = matchedFiles.filter((f) => !isTestFile(f));
+  // Go 包：优先取目录同名 .go 或 doc.go 作为导出符号提取入口
+  if (nonTest.length > 0 && nonTest.every((f) => f.endsWith(".go"))) {
+    const dirName = unit.baseDir === "." ? "" : basename(unit.baseDir);
+    const preferred = dirName ? `${base}${dirName}.go` : undefined;
+    const hit =
+      (preferred && nonTest.includes(preferred) ? preferred : undefined) ??
+      (nonTest.includes(`${base}doc.go`) ? `${base}doc.go` : undefined) ??
+      nonTest[0]!;
+    return [hit];
+  }
   return nonTest.length <= 3 ? nonTest : nonTest.slice(0, 1);
 }
 
@@ -325,9 +460,10 @@ export function prepareInferTask(repoRoot: string, fg: FileGraph = scanFileGraph
     });
   }
 
-  // 汇总单元间引用计数
+  // 汇总单元间引用计数（跳过测试文件发起的引用）
   const edgeCounts = new Map<string, number>();
   for (const e of fg.fileEdges) {
+    if (isTestFile(e.from)) continue;
     const fromU = fileOwner.get(e.from);
     const toU = fileOwner.get(e.to);
     if (!fromU || !toU || fromU === toU) continue;
@@ -341,12 +477,14 @@ export function prepareInferTask(repoRoot: string, fg: FileGraph = scanFileGraph
     })
     .sort((a, b) => a.fromUnit.localeCompare(b.fromUnit) || a.toUnit.localeCompare(b.toUnit));
 
-  // 汇总第三方包（跳过纯测试文件发起的测试框架引用如 vitest）
+  // 汇总第三方包（跳过测试文件发起的测试框架引用，如 vitest / pytest / testify）
+  const TEST_LIB_RE =
+    /^(?:vitest|jest|@testing-library\/|chai|mocha|pytest|_pytest|unittest|hypothesis|stretchr\/testify|github\.com\/stretchr\/testify|proptest|quickcheck|criterion|rstest)/;
   const extByPkg = new Map<string, { units: Set<string>; count: number }>();
   for (const p of fg.packageImports) {
     const fromU = fileOwner.get(p.from);
     if (!fromU) continue;
-    if (/(?:^|\/)(?:test|tests|__tests__)\/|\.(?:test|spec)\./.test(p.from) && /^(vitest|jest|@testing-library\/|chai|mocha)/.test(p.packageName)) {
+    if (isTestFile(p.from) && TEST_LIB_RE.test(p.packageName)) {
       continue;
     }
     const rec = extByPkg.get(p.packageName) ?? { units: new Set<string>(), count: 0 };

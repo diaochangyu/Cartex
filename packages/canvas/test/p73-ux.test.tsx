@@ -409,6 +409,8 @@ describe("P7.3 UX enhancements", () => {
           isCollapsed: false,
           highlight: "none",
           misalignedCount: 0,
+          staleCount: 0,
+          subtreeViolationCount: 0,
           openNoteCount: 0,
           pendingProposalCount: 0,
         },

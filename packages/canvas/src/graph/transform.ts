@@ -35,6 +35,8 @@ export interface ViewNodeModel {
   isCollapsed: boolean;
   highlight: NodeHighlight;
   misalignedCount: number;
+  staleCount: number;
+  subtreeViolationCount: number;
   openNoteCount: number;
   pendingProposalCount: number;
   historyDiff?: GraphNodeDiff;
@@ -222,6 +224,31 @@ export function transformCanvasView(
     misalignedByRep.set(r, (misalignedByRep.get(r) ?? 0) + 1);
   }
 
+  // 折叠容器补齐唯一后代 stale / shouldBeStale 模块计数（含零未对齐但待确认的 stale）
+  const shouldBeStaleSet = new Set(state.alignment.shouldBeStale);
+  const staleDescendantsByRep = new Map<NodeId, Set<NodeId>>();
+  for (const n of state.nodes) {
+    if (n.kind !== "module") continue;
+    if (n.maturity !== "stale" && !shouldBeStaleSet.has(n.id)) continue;
+    const r = repOf(n.id);
+    if (r !== n.id) {
+      const set = staleDescendantsByRep.get(r) ?? new Set<NodeId>();
+      set.add(n.id);
+      staleDescendantsByRep.set(r, set);
+    }
+  }
+
+  // 折叠容器汇总被折叠隐藏的子树违规（rule-violation / penetration / undeclared / deprecated-provider）
+  const subtreeViolationsByRep = new Map<NodeId, number>();
+  for (const d of state.reconcile?.diffs ?? []) {
+    if (d.severity !== "violation" || !d.consumer) continue;
+    const rc = repOf(d.consumer);
+    const rp = d.provider ? repOf(d.provider) : undefined;
+    if (rc !== d.consumer || (rp !== undefined && rc === rp && d.provider !== d.consumer)) {
+      subtreeViolationsByRep.set(rc, (subtreeViolationsByRep.get(rc) ?? 0) + 1);
+    }
+  }
+
   const edgeById = new Map(state.edges.map((e) => [e.id, e]));
   const openNotesByRep = new Map<NodeId, number>();
   const openNotesByEdge = new Map<string, number>();
@@ -251,8 +278,16 @@ export function transformCanvasView(
   for (const p of activeProposals) {
     const touchedReps = new Set<NodeId>();
     for (const op of p.ops) {
-      if (op.op === "create_node") touchedReps.add(repOf(op.node.id));
-      else if (op.op === "update_node" || op.op === "delete_node") touchedReps.add(repOf(op.id));
+      if (op.op === "create_node") {
+        // pending 提议中的新建节点尚未落盘，representativeOf 中无记录，回退取其 parent 的代表节点冒泡
+        const targetRep =
+          op.node.id in layoutResult.representativeOf
+            ? repOf(op.node.id)
+            : op.node.kind === "module" && op.node.parent
+              ? repOf(op.node.parent)
+              : repOf(op.node.id);
+        touchedReps.add(targetRep);
+      } else if (op.op === "update_node" || op.op === "delete_node") touchedReps.add(repOf(op.id));
       else if (op.op === "create_edge") {
         proposalEdges.add(op.edge.id);
         touchedReps.add(repOf(op.edge.from));
@@ -328,6 +363,8 @@ export function transformCanvasView(
       isCollapsed: collapsedIds.has(n.id),
       highlight,
       misalignedCount: misalignedByRep.get(n.id) ?? 0,
+      staleCount: staleDescendantsByRep.get(n.id)?.size ?? 0,
+      subtreeViolationCount: subtreeViolationsByRep.get(n.id) ?? 0,
       openNoteCount: openNotesByRep.get(n.id) ?? 0,
       pendingProposalCount: proposalCountByRep.get(n.id) ?? 0,
       ...(nodeHistDiff ? { historyDiff: nodeHistDiff } : {}),
