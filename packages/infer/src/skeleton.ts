@@ -39,6 +39,34 @@ function titleCase(id: string): string {
 
 const SKIP_TOP_DIRS = new Set(["test", "tests", "__tests__", "fixtures", "examples", "example", "bench", "benches", "benchmarks", "e2e", "cypress", "playwright"]);
 
+/** 即使存在 workspace 包，仍需为根部未归属源码补建候选单元的常见顶层应用目录。 */
+const APP_TOP_DIRS = new Set([
+  "src",
+  "app",
+  "pages",
+  "components",
+  "lib",
+  "server",
+  "client",
+  "api",
+  "hooks",
+  "utils",
+  "styles",
+  "config",
+  "types",
+  "actions",
+  "routes",
+  "features",
+  "modules",
+  "services",
+  "store",
+  "state",
+  "shared",
+  "common",
+]);
+
+const MAX_CANDIDATE_EXTERNALS = 40;
+
 interface RawUnit {
   unitId: string;
   rawName: string;
@@ -82,6 +110,26 @@ function discoverRawUnits(fg: FileGraph): RawUnit[] {
         paths,
         ...(ws.entry ? { entry: ws.entry } : {}),
         ...(ws.description ? { description: ws.description } : {}),
+      });
+    }
+    // 补建未归属的根 src/ 或顶层应用目录（app/、pages/、components/、lib/ 等）
+    const unclaimedTopDirs = new Set<string>();
+    for (const f of sources) {
+      if (claimedFiles.has(f)) continue;
+      const slash = f.indexOf("/");
+      if (slash <= 0) continue;
+      const top = f.slice(0, slash);
+      if (APP_TOP_DIRS.has(top)) unclaimedTopDirs.add(top);
+    }
+    for (const top of [...unclaimedTopDirs].sort()) {
+      const topFiles = sources.filter((f) => !claimedFiles.has(f) && f.startsWith(`${top}/`));
+      if (!topFiles.length) continue;
+      for (const f of topFiles) claimedFiles.add(f);
+      units.push({
+        unitId: `dir:${top}`,
+        rawName: top,
+        baseDir: top,
+        paths: [`${top}/**`],
       });
     }
     return units.sort((a, b) => a.baseDir.localeCompare(b.baseDir));
@@ -188,10 +236,40 @@ function computeSubDirs(baseDir: string, matchedFiles: string[]): { dir: string;
     .slice(0, 12);
 }
 
+function computeSubDirSummary(
+  baseDir: string,
+  matchedFiles: string[],
+): { dir: string; fileCount: number; children?: { dir: string; fileCount: number }[] }[] | undefined {
+  if (matchedFiles.length < 12) return undefined;
+  const topDirs = computeSubDirs(baseDir, matchedFiles);
+  if (!topDirs.length) return undefined;
+  return topDirs.map(({ dir, fileCount }) => {
+    if (fileCount < 4) return { dir, fileCount };
+    const prefix = `${dir}/`;
+    const childCounts = new Map<string, number>();
+    for (const f of matchedFiles) {
+      if (!f.startsWith(prefix)) continue;
+      const rest = f.slice(prefix.length);
+      const slash = rest.indexOf("/");
+      if (slash <= 0) continue;
+      const child = `${prefix}${rest.slice(0, slash)}`;
+      childCounts.set(child, (childCounts.get(child) ?? 0) + 1);
+    }
+    const children = [...childCounts.entries()]
+      .map(([cDir, cCount]) => ({ dir: cDir, fileCount: cCount }))
+      .sort((a, b) => b.fileCount - a.fileCount || a.dir.localeCompare(b.dir))
+      .slice(0, 8);
+    return children.length > 0 ? { dir, fileCount, children } : { dir, fileCount };
+  });
+}
+
 export const INFER_TASK_INSTRUCTIONS = [
   "请基于上述确定性代码骨架产出 JSON 格式的 InferRefinement（严禁输出任何连线 edges，所有连线将由 probes.scan 从真实代码确定性生成）：",
   "1. generatorId：填写当前代理与模型标识（如 'agy-subagent:pro'），用于后续盲评独立性校验。",
-  "2. modules：每个模块通过 unitIds 引用一个或多个候选单元（合并），或对单个大型单元用 subDirs 拆分；所有 ID 必须匹配 ^[a-z0-9]+(-[a-z0-9]+)*$，不得使两个模块认领重叠目录。",
+  "2. modules：支持任意深度的自然语义嵌套（通过 parent 指定父容器模块 ID，构成无环 DAG）：",
+  "   - 所有被引用为 parent 的父模块必须是纯容器：unitIds 必须为空（[] 或省略），且不得填 subDirs / shallowDirs（落盘后 paths 为空）。",
+  "   - 所有叶子模块必须通过 unitIds 引用一个或多个候选单元（合并），或对大型单元使用 subDirs（递归子目录）和/或 shallowDirs（非递归顶层文件，如 shallowDirs: ['src/jsx'] 认领 src/jsx/*.*，避免拆分单元时同级入口文件沦为 unowned）；所有 ID 必须匹配 ^[a-z0-9]+(-[a-z0-9]+)*$，不得使两个叶子模块认领重叠文件。",
+  "   - 叶子模块若省略某个维度（axes），将自动继承最近祖先父容器的对应维度值。",
   "3. docs：只能引用任务包 docs 列表中真实存在的 path 与 anchor，不要凭空编造路径或标题锚点。",
   "4. externals：只保留具有架构边界意义的第三方能力（如宿主 SDK、数据库客户端、AI SDK、核心渲染引擎），忽略通用小工具库与测试开发依赖。",
   "5. system.axes 与 system.rules：如有清晰分层（如 foundation / analysis / interface 或 base / editor / ui），用维度与 forbid/only 规则表达。",
@@ -231,6 +309,7 @@ export function prepareInferTask(repoRoot: string, fg: FileGraph = scanFileGraph
     const leadFromReadme = fg.docFiles.find((d) => dirname(d.path) === raw.baseDir && /^readme\.md$/i.test(basename(d.path)))?.lead;
     const description = raw.description ?? leadFromReadme;
 
+    const subDirSummary = computeSubDirSummary(raw.baseDir, matched);
     units.push({
       unitId: raw.unitId,
       suggestedId,
@@ -239,6 +318,7 @@ export function prepareInferTask(repoRoot: string, fg: FileGraph = scanFileGraph
       publicEntries,
       exportedSymbols: [...exported].slice(0, 25),
       subDirs: computeSubDirs(raw.baseDir, matched),
+      ...(subDirSummary ? { subDirSummary } : {}),
       fileCount: matched.length,
       ...(description ? { description } : {}),
       relatedDocs,
@@ -276,7 +356,8 @@ export function prepareInferTask(repoRoot: string, fg: FileGraph = scanFileGraph
   }
   const candidateExternals: CandidateExternal[] = [...extByPkg.entries()]
     .map(([packageName, v]) => ({ packageName, importedByUnits: [...v.units].sort(), importCount: v.count }))
-    .sort((a, b) => b.importedByUnits.length - a.importedByUnits.length || b.importCount - a.importCount || a.packageName.localeCompare(b.packageName));
+    .sort((a, b) => b.importedByUnits.length - a.importedByUnits.length || b.importCount - a.importCount || a.packageName.localeCompare(b.packageName))
+    .slice(0, MAX_CANDIDATE_EXTERNALS);
 
   // 控制任务包体积：文档最多保留前 40 份核心文档（根文档、docs/、各包 README），每份最多 20 个标题
   const prioritizedDocs = [...fg.docFiles]

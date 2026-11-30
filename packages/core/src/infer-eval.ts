@@ -76,6 +76,8 @@ export interface CandidateUnit {
   exportedSymbols: string[];
   /** 单元内的直接子目录（供拆分大型单元时参考）。 */
   subDirs: { dir: string; fileCount: number }[];
+  /** 大型单元的二级子目录摘要（便于自主组织任意深度纯容器 parent）。 */
+  subDirSummary?: { dir: string; fileCount: number; children?: { dir: string; fileCount: number }[] }[];
   fileCount: number;
   description?: string;
   relatedDocs: string[];
@@ -108,10 +110,14 @@ export interface RefinedModule {
   id: NodeId;
   name: string;
   summary: string;
-  /** 由哪些候选单元合并或拆分而来。 */
-  unitIds: string[];
+  /** 可选：所属父容器模块 ID（纯容器嵌套，支持任意深度无环 DAG）。 */
+  parent?: NodeId;
+  /** 由哪些候选单元合并或拆分而来；纯容器父模块必须为空（或省略）。 */
+  unitIds?: string[];
   /** 拆分单元时限定在该单元内的子目录前缀（如 `packages/monolith/src/auth`），省略则继承 unitIds 全部 paths。 */
   subDirs?: string[];
+  /** 非递归认领目录顶层文件（如 `src/jsx` 转为 `src/jsx/*.*`），避免拆分单元时同级入口文件沦为 unowned。 */
+  shallowDirs?: string[];
   public?: string[];
   axes?: Record<string, string>;
   docs?: DocLink[];

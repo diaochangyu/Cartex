@@ -1,6 +1,7 @@
 // MCP Server、Canvas 与 agy-plugin 共享的跨包数据结构（提议、画布状态、布局、验真结果与工具 RPC 协议）。
 import type { AlignmentReport } from "./alignment.ts";
 import type { ImpactResult } from "./impact.ts";
+import type { InferRefinement, InferResult, InferTask } from "./infer-eval.ts";
 import type { Issue } from "./issues.ts";
 import type { CoverageMatrix, RealityGraph } from "./reality.ts";
 import type { ReconcileResult } from "./reconcile.ts";
@@ -121,6 +122,8 @@ export interface CanvasState {
   version: number;
   /** 仓库绝对路径，供画布构造合法 `file:///...` URI 打开源码与契约文件。 */
   repoRoot?: string;
+  /** 目标仓库尚无 `.cartex/system.yaml` 时为 true，供画布展示冷启动引导态。 */
+  uninitialized?: boolean;
   system: System;
   nodes: CartexNode[];
   edges: CartexEdge[];
@@ -138,7 +141,7 @@ export interface CanvasState {
   focusRequest?: FocusRequest;
 }
 
-/** AI 可调用的 7 个 MCP 工具的纯类型 RPC 协议。 */
+/** AI 可调用的 8 个 MCP 工具的纯类型 RPC 协议。 */
 export interface McpModelToolProtocol {
   cartex_overview: {
     input: { milestone?: string; maturity?: Maturity; axis?: string };
@@ -184,6 +187,30 @@ export interface McpModelToolProtocol {
       pendingProposals?: number;
       state?: CanvasState;
     };
+  };
+  cartex_infer: {
+    input: {
+      action: "prepare" | "apply";
+      repoRoot?: string;
+      refinement?: InferRefinement;
+      force?: boolean;
+    };
+    output:
+      | {
+          action: "prepare";
+          repoRoot: string;
+          hasProtectedCartex: boolean;
+          protectedReasons?: string[];
+          task: InferTask;
+          message: string;
+        }
+      | {
+          action: "apply";
+          repoRoot: string;
+          result: InferResult;
+          reality: { totalFiles: number; unownedFiles: number; dependencyCount: number };
+          message: string;
+        };
   };
 }
 

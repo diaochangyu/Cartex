@@ -1,6 +1,7 @@
-// applyInferRefinement 与 inferRepo：校验精化方案、通过 probes.scan 确定性生成全部边、处理冲突规则并写入 .cartex/。
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, normalize, resolve } from "node:path";
+// applyInferRefinement 与 inferRepo：校验精化方案、通过 probes.scan 确定性生成全部边、处理冲突规则并原子写入 .cartex/。
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, normalize, resolve } from "node:path";
 import picomatch from "picomatch";
 import {
   CartexError,
@@ -27,6 +28,7 @@ import {
   type IntentGraph,
   type LlmCompleter,
   type ModuleNode,
+  type NodeId,
   type Note,
   type Rule,
   type System,
@@ -62,14 +64,38 @@ function sanitizeDocLinks(
         valid.push({ path: clean, anchor: slug || rawAnchor, ...(d.summary ? { summary: d.summary } : {}) });
       } else {
         dropped.push({ owner, path: clean, anchor: d.anchor, reason: "Markdown 标题锚点不存在" });
-        // 文件本身存在时保留不带锚点的文件链接？不，宁可剔除失真锚点并记录，或降级为文件级链接？
-        // 直接剔除该失真链接，严格遵守"不留幻觉链接"。
       }
       continue;
     }
     valid.push({ path: clean, ...(d.anchor ? { anchor: d.anchor } : {}), ...(d.summary ? { summary: d.summary } : {}) });
   }
   return valid;
+}
+
+/** 计算节点在父子层级中的深度（顶层节点为 1，子节点为 2，以此类推）。 */
+function computeDepth(id: NodeId, parentOf: Map<NodeId, NodeId | undefined>): number {
+  let depth = 1;
+  let cur = parentOf.get(id);
+  const seen = new Set<NodeId>([id]);
+  while (cur) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    depth++;
+    cur = parentOf.get(cur);
+  }
+  return depth;
+}
+
+/** 仅替换意图图本体（system.yaml、nodes/、edges/、notes/），完整保留 .runtime/、contracts/、milestones/ 等。 */
+function replaceIntentEntities(stageDir: string, outDir: string): void {
+  mkdirSync(outDir, { recursive: true });
+  const targets = ["system.yaml", "nodes", "edges", "notes"] as const;
+  for (const name of targets) {
+    const dest = join(outDir, name);
+    if (existsSync(dest)) rmSync(dest, { recursive: true, force: true });
+    const src = join(stageDir, name);
+    if (existsSync(src)) cpSync(src, dest, { recursive: true });
+  }
 }
 
 export interface ApplyInferOptions {
@@ -81,12 +107,16 @@ export interface ApplyInferOptions {
 }
 
 /**
- * 将精化方案应用到仓库：校验模块领地不重叠、过滤失真文档链接、用 probes.scan 确定性推导全部依赖边，
- * 将与现有代码冲突的候选规则降级为 open 批注，写入 `.cartex/` 并建立契约指纹基线。
+ * 将精化方案应用到仓库：校验纯容器层级 DAG、模块领地不重叠、过滤失真文档链接、用 probes.scan 确定性推导全部依赖边，
+ * 将与现有代码冲突的候选规则降级为 open 批注，先在临时目录校验通过后再原子替换写入 `.cartex/`。
  */
 export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, options: ApplyInferOptions = {}): InferResult {
   const root = resolve(repoRoot);
   const outDir = resolve(options.outDir ?? join(root, ".cartex"));
+  if (outDir === root) {
+    throw new CartexError("unsafe-outdir", `输出目录 outDir 不能与仓库根目录相同：${outDir}`);
+  }
+
   const parsed = InferRefinementSchema.safeParse(rawRefinement);
   if (!parsed.success) {
     const detail = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
@@ -104,31 +134,136 @@ export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, o
     seenIds.add(item.id);
   }
 
+  // 校验 parent 存在性、无环 DAG，并识别纯容器父模块集合
+  const rawModuleById = new Map(refinement.modules.map((m) => [m.id, m]));
+  const parentIds = new Set<NodeId>();
+  const parentOf = new Map<NodeId, NodeId | undefined>();
+  for (const m of refinement.modules) {
+    parentOf.set(m.id, m.parent);
+    if (m.parent !== undefined) {
+      if (!rawModuleById.has(m.parent)) {
+        throw new CartexError("invalid-parent", `模块 ${m.id} 的父模块 ${m.parent} 不存在或不是模块`);
+      }
+      parentIds.add(m.parent);
+    }
+  }
+  for (const m of refinement.modules) {
+    const visiting = new Set<NodeId>([m.id]);
+    let cur = m.parent;
+    while (cur !== undefined) {
+      if (visiting.has(cur)) {
+        throw new CartexError("parent-cycle", `模块 ${m.id} 的 parent 链存在循环引用（经过 ${cur}）`);
+      }
+      visiting.add(cur);
+      cur = rawModuleById.get(cur)?.parent;
+    }
+  }
+
+  // 预计算每个模块的显式有效 axes，并沿祖先链继承缺省 axes
+  const declaredAxes = new Map<NodeId, Record<string, string>>();
+  for (const m of refinement.modules) {
+    const axes: Record<string, string> = {};
+    for (const [axis, val] of Object.entries(m.axes ?? {})) {
+      if (refinement.system.axes?.[axis]?.values.includes(val)) axes[axis] = val;
+    }
+    declaredAxes.set(m.id, axes);
+  }
+  const resolveInheritedAxes = (id: NodeId): Record<string, string> => {
+    const merged: Record<string, string> = {};
+    const chain: NodeId[] = [];
+    let cur: NodeId | undefined = id;
+    while (cur !== undefined) {
+      chain.push(cur);
+      cur = parentOf.get(cur);
+    }
+    // 从最顶层祖先向当前节点覆盖，最近祖先优先、自身声明最高优先
+    for (let i = chain.length - 1; i >= 0; i--) {
+      Object.assign(merged, declaredAxes.get(chain[i]!) ?? {});
+    }
+    return merged;
+  };
+
   const droppedDocLinks: DroppedDocLink[] = [];
   const systemDocs = sanitizeDocLinks(root, "system", refinement.system.docs, droppedDocLinks);
 
-  // 组装模块节点，严格从候选单元推导 paths
+  // 组装模块节点：严格区分纯容器父模块与叶子模块
   const nodes = new Map<string, CartexNode>();
+  let leafCount = 0;
   for (const m of refinement.modules) {
-    const chosenUnits = m.unitIds.map((uid) => {
+    const isContainer = parentIds.has(m.id);
+    const unitIds = m.unitIds ?? [];
+
+    if (isContainer) {
+      if (unitIds.length > 0 || (m.subDirs?.length ?? 0) > 0 || (m.shallowDirs?.length ?? 0) > 0) {
+        throw new CartexError(
+          "container-has-paths",
+          `父容器模块 ${m.id} 含有子模块，必须是纯容器（unitIds 须为空，且不得设置 subDirs / shallowDirs）`,
+        );
+      }
+      const mod: ModuleNode = {
+        id: m.id,
+        kind: "module",
+        name: m.name,
+        summary: m.summary,
+        ...(m.parent ? { parent: m.parent } : {}),
+        maturity: "draft",
+        origin: "inferred",
+        reviewed: false,
+        axes: resolveInheritedAxes(m.id),
+        paths: [],
+        public: [],
+        docs: sanitizeDocLinks(root, m.id, m.docs, droppedDocLinks),
+        interfaces: [],
+        criteria: [],
+      };
+      nodes.set(mod.id, mod);
+      continue;
+    }
+
+    // 叶子模块：必须有非空 unitIds 且匹配 >= 1 个源码文件
+    if (unitIds.length === 0) {
+      throw new CartexError("empty-leaf", `叶子模块 ${m.id} 没有子模块，必须通过 unitIds 认领至少一个候选单元`);
+    }
+    leafCount++;
+
+    const chosenUnits = unitIds.map((uid) => {
       const u = unitsById.get(uid);
       if (!u) throw new CartexError("unknown-unit", `模块 ${m.id} 引用了不存在的候选单元 ${uid}`);
       return u;
     });
 
+    const hasSubDirs = Boolean(m.subDirs?.length);
+    const hasShallowDirs = Boolean(m.shallowDirs?.length);
     let paths: string[];
-    if (m.subDirs?.length) {
-      for (const sd of m.subDirs) {
+
+    if (hasSubDirs || hasShallowDirs) {
+      const derived: string[] = [];
+      for (const sd of m.subDirs ?? []) {
         const cleanSd = normalize(sd).replace(/\\/g, "/").replace(/\/+$/, "");
         const insideUnit = chosenUnits.some((u) => {
           const matcher = picomatch(u.paths, { dot: true });
           return fg.sourceFiles.some((f) => f.startsWith(`${cleanSd}/`) && matcher(f));
         });
         if (!insideUnit) {
-          throw new CartexError("invalid-subdir", `模块 ${m.id} 的拆分目录 ${sd} 不在所选单元 ${m.unitIds.join(",")} 的源码范围内`);
+          throw new CartexError("invalid-subdir", `模块 ${m.id} 的拆分目录 ${sd} 不在所选单元 ${unitIds.join(",")} 的源码范围内`);
         }
+        derived.push(`${cleanSd}/**`);
       }
-      paths = m.subDirs.map((sd) => `${normalize(sd).replace(/\\/g, "/").replace(/\/+$/, "")}/**`);
+      for (const sh of m.shallowDirs ?? []) {
+        const cleanSh = normalize(sh).replace(/\\/g, "/").replace(/\/+$/, "");
+        const insideUnit = chosenUnits.some((u) => {
+          const matcher = picomatch(u.paths, { dot: true });
+          return fg.sourceFiles.some((f) => {
+            const d = dirname(f);
+            return (cleanSh === "." ? d === "." : d === cleanSh) && matcher(f);
+          });
+        });
+        if (!insideUnit) {
+          throw new CartexError("invalid-subdir", `模块 ${m.id} 的非递归目录 ${sh} 在所选单元 ${unitIds.join(",")} 中没有直接源码文件`);
+        }
+        derived.push(cleanSh === "." ? "*.*" : `${cleanSh}/*.*`);
+      }
+      paths = [...new Set(derived)];
     } else {
       paths = [...new Set(chosenUnits.flatMap((u) => u.paths))];
     }
@@ -147,20 +282,16 @@ export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, o
       summary: i.summary,
     }));
 
-    const axes: Record<string, string> = {};
-    for (const [axis, val] of Object.entries(m.axes ?? {})) {
-      if (refinement.system.axes?.[axis]?.values.includes(val)) axes[axis] = val;
-    }
-
     const mod: ModuleNode = {
       id: m.id,
       kind: "module",
       name: m.name,
       summary: m.summary,
+      ...(m.parent ? { parent: m.parent } : {}),
       maturity: "draft",
       origin: "inferred",
       reviewed: false,
-      axes,
+      axes: resolveInheritedAxes(m.id),
       paths,
       public: pub.length ? pub : matchedFiles.slice(0, 1),
       docs: sanitizeDocLinks(root, m.id, m.docs, droppedDocLinks),
@@ -285,23 +416,50 @@ export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, o
   draftGraph.system = { ...baseSystem, rules: acceptedRules };
   draftGraph.notes = notes;
 
-  // 清理目标目录中旧的生成产物，按一实体一文件写回
-  rmSync(outDir, { recursive: true, force: true });
-  mkdirSync(outDir, { recursive: true });
-  const store = new IntentStore(outDir);
-  store.saveSystem(draftGraph.system);
-  for (const node of draftGraph.nodes.values()) store.createNode(node);
-  for (const edge of draftGraph.edges.values()) store.createEdge(edge);
-  for (const note of draftGraph.notes.values()) store.saveNote(note);
-  store.align("all-edges", "missing");
+  // 安全先验后换原子落盘：先写入临时目录并通过 validateDir，再精细替换 system.yaml/nodes/edges/notes（保留 .runtime 等）
+  const stageDir = mkdtempSync(join(tmpdir(), "cartex-infer-stage-"));
+  try {
+    const store = new IntentStore(stageDir);
+    store.saveSystem(draftGraph.system);
+    for (const node of draftGraph.nodes.values()) store.createNode(node);
+    for (const edge of draftGraph.edges.values()) store.createEdge(edge);
+    for (const note of draftGraph.notes.values()) store.saveNote(note);
+    store.align("all-edges", "missing");
 
-  const validation = validateDir(outDir, { repoRoot: root });
-  if (!validation.ok) {
-    const msg = validation.issues
-      .filter((i) => i.severity === "error")
-      .map((i) => i.message)
-      .join("；");
-    throw new CartexError("infer-invalid", `反向生成结果未通过自检：${msg}`);
+    const validation = validateDir(stageDir, { repoRoot: root });
+    if (!validation.ok) {
+      const msg = validation.issues
+        .filter((i) => i.severity === "error")
+        .map((i) => i.message)
+        .join("；");
+      throw new CartexError("infer-invalid", `反向生成结果未通过自检：${msg}`);
+    }
+
+    replaceIntentEntities(stageDir, outDir);
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+
+  // 当嵌套深度 > 2 或叶子节点数 > 20 时，冷启动写入默认折叠的 layout.json，保持首屏清爽
+  const maxDepth = refinement.modules.reduce((acc, m) => Math.max(acc, computeDepth(m.id, parentOf)), 1);
+  if (parentIds.size > 0 && (maxDepth > 2 || leafCount > 20)) {
+    const defaultCollapsed =
+      maxDepth > 2
+        ? [...parentIds].filter((id) => computeDepth(id, parentOf) >= 2).sort()
+        : [...parentIds].sort();
+    if (defaultCollapsed.length > 0) {
+      const layoutPath = join(outDir, "layout.json");
+      let existing: Record<string, unknown> = {};
+      if (existsSync(layoutPath)) {
+        try {
+          const raw = JSON.parse(readFileSync(layoutPath, "utf8")) as unknown;
+          if (raw && typeof raw === "object" && !Array.isArray(raw)) existing = raw as Record<string, unknown>;
+        } catch {
+          existing = {};
+        }
+      }
+      writeFileSync(layoutPath, `${JSON.stringify({ ...existing, collapsed: defaultCollapsed }, null, 2)}\n`);
+    }
   }
 
   const mode = options.mode ?? "refined";
