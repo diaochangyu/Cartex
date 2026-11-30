@@ -12,10 +12,16 @@ export function fingerprintOf(content: string): string {
 
 export const fingerprintKey = (node: NodeId, iface: string) => `${node}#${iface}`;
 
-function safeContractFile(root: string, contractPath: string): string | null {
+function normalizeContractRelPath(contractPath: string): string | null {
   if (isAbsolute(contractPath)) return null;
   const norm = normalize(contractPath).replace(/\\/g, "/");
   if (!norm.startsWith("contracts/") || norm.includes("..")) return null;
+  return norm;
+}
+
+function safeContractFile(root: string, contractPath: string): string | null {
+  const norm = normalizeContractRelPath(contractPath);
+  if (!norm) return null;
   const rootAbs = resolve(root);
   const full = resolve(rootAbs, norm);
   const rel = relative(rootAbs, full).replace(/\\/g, "/");
@@ -26,19 +32,30 @@ function safeContractFile(root: string, contractPath: string): string | null {
 /**
  * 计算每个接口的契约指纹：声明了契约文件的取文件内容（L1 YAML、L2/L3 类型或 schema），
  * 否则取 summary 文本（L0）。契约文件缺失或非法路径时以缺失路径计算，文件出现后指纹随之变化。
+ * 可选提供 `readContract` 内存回调（如从 Git 历史树直接读取），避免访问工作区磁盘。
  */
-export function computeFingerprints(nodes: Iterable<CartexNode>, root?: string): Map<string, string> {
+export function computeFingerprints(
+  nodes: Iterable<CartexNode>,
+  root?: string,
+  readContract?: (relPath: string) => string | undefined,
+): Map<string, string> {
   const out = new Map<string, string>();
   for (const node of nodes) {
     if (node.kind === "spike") continue;
     for (const i of node.interfaces) {
       let basis = `summary:${i.summary}`;
       if (i.contract) {
-        const file = root ? safeContractFile(root, i.contract) : null;
-        basis =
-          file && existsSync(file) && statSync(file).isFile()
-            ? `contract:${readFileSync(file, "utf8")}`
-            : `missing:${i.contract}`;
+        if (readContract) {
+          const rel = normalizeContractRelPath(i.contract);
+          const content = rel ? readContract(rel) : undefined;
+          basis = content !== undefined ? `contract:${content}` : `missing:${i.contract}`;
+        } else {
+          const file = root ? safeContractFile(root, i.contract) : null;
+          basis =
+            file && existsSync(file) && statSync(file).isFile()
+              ? `contract:${readFileSync(file, "utf8")}`
+              : `missing:${i.contract}`;
+        }
       }
       out.set(fingerprintKey(node.id, i.id), fingerprintOf(basis));
     }

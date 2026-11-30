@@ -519,6 +519,10 @@ export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, o
     }
   }
 
+  // 清理旧的个人布局覆盖，避免冷启动生成的新默认折叠被过期 ui-state.json 遮蔽
+  const uiStatePath = join(outDir, ".runtime", "ui-state.json");
+  if (existsSync(uiStatePath)) rmSync(uiStatePath, { force: true });
+
   const mode = options.mode ?? "refined";
   const result: InferResult = {
     outDir,

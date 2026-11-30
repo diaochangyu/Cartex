@@ -5,7 +5,7 @@ export * from "./schema.ts";
 export { CartexError, formatIssue, hasErrors, type Issue, type IssueCode, type Severity } from "./issues.ts";
 
 // store
-export { IntentStore, readIntentGraph, splitFrontmatter, type ReadResult } from "./store.ts";
+export { IntentStore, parseIntentGraphFromMemory, readIntentGraph, splitFrontmatter, type ReadResult } from "./store.ts";
 
 // graph
 export { validate, validateDir, RELATION_ENDS, type ValidateOptions, type ValidateDirResult } from "./validate.ts";
@@ -74,6 +74,7 @@ export type {
   UnmappedPackage,
 } from "./reality.ts";
 export { detectRenames, type RenameSuspect } from "./renames.ts";
+export { diffIntentGraphs } from "./history-diff.ts";
 export { extractMarkdownHeadings, markdownHasAnchor, slugifyHeading, type MarkdownHeading } from "./docs-anchor.ts";
 export type * from "./infer-eval.ts";
 export type * from "./mcp-types.ts";

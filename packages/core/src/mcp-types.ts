@@ -5,6 +5,7 @@ import type { InferRefinement, InferResult, InferTask } from "./infer-eval.ts";
 import type { Issue } from "./issues.ts";
 import type { CoverageMatrix, RealityGraph } from "./reality.ts";
 import type { ReconcileResult } from "./reconcile.ts";
+import type { RenameSuspect } from "./renames.ts";
 import type { CartexEdge, CartexNode, Maturity, NodeId, Note, NoteTarget, System } from "./schema.ts";
 import type { ContextSlice } from "./slice.ts";
 
@@ -53,6 +54,85 @@ export interface Proposal {
 
 /** `.cartex/layout.json` 中保存的纯视觉布局信息。 */
 export type LayoutData = Record<string, unknown>;
+
+/** 布局保存作用域：personal 写入 `.cartex/.runtime/ui-state.json`，shared 写入 `.cartex/layout.json`。 */
+export type LayoutSaveScope = "personal" | "shared";
+
+/** Git 历史中的一次 `.cartex/` 架构提交记录。 */
+export interface HistoryCommit {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  author: string;
+  date: string;
+  changedFiles?: string[];
+}
+
+export interface HistoryListResult {
+  commits: HistoryCommit[];
+  /** 超过 limit 时额外读取的一条前驱提交 SHA，供第 limit 帧计算真实 diff。 */
+  oldestPrevSha?: string;
+  /** 是否触及浅克隆历史边界。 */
+  shallowBoundary?: boolean;
+  /** 当前工作区 Git HEAD SHA（40 位）。 */
+  headSha?: string;
+  /** 非 Git 仓库或无提交历史时的提示信息。 */
+  warning?: string;
+}
+
+export type GraphNodeDiffKind = "added" | "removed" | "modified";
+
+export interface GraphNodeDiff {
+  id: NodeId;
+  name: string;
+  kind: GraphNodeDiffKind;
+  previousMaturity?: Maturity;
+  nextMaturity?: Maturity;
+  changedFields: string[];
+}
+
+export interface GraphEdgeDiff {
+  id: string;
+  from: NodeId;
+  to: NodeId;
+  edgeKind: CartexEdge["kind"];
+  kind: GraphNodeDiffKind;
+  changedFields: string[];
+}
+
+export interface IntentGraphDiff {
+  fromSha: string | null;
+  toSha: string;
+  nodes: GraphNodeDiff[];
+  edges: GraphEdgeDiff[];
+  rulesChanged: boolean;
+  renames: RenameSuspect[];
+  summary: {
+    addedNodes: number;
+    removedNodes: number;
+    modifiedNodes: number;
+    addedEdges: number;
+    removedEdges: number;
+    modifiedEdges: number;
+  };
+}
+
+export type HistorySnapshotResult =
+  | {
+      ok: true;
+      commit: HistoryCommit;
+      prevSha: string | null;
+      state: CanvasState;
+      diff: IntentGraphDiff;
+      /** 历史帧存在未命中该帧 layout.json 的可见节点时为 true，触发 ELK 统一重排。 */
+      needsAutoLayout?: boolean;
+    }
+  | {
+      ok: false;
+      commit: HistoryCommit;
+      prevSha: string | null;
+      error: string;
+    };
 
 export type CanvasMode = "overview" | "impact" | "diff" | "proposals";
 
@@ -139,6 +219,12 @@ export interface CanvasState {
   layout: LayoutData;
   issues: Issue[];
   focusRequest?: FocusRequest;
+  /** 当前工作区 Git HEAD SHA（40 位），非 Git 仓库时省略。 */
+  headSha?: string;
+  /** 源码已变更但因大仓阈值未自动重扫时为 true，供画布提示按需重扫。 */
+  realityStale?: boolean;
+  /** 当前是否存在个人覆盖布局 `.cartex/.runtime/ui-state.json`。 */
+  hasPersonalLayoutOverride?: boolean;
 }
 
 /** AI 可调用的 8 个 MCP 工具的纯类型 RPC 协议。 */
@@ -214,7 +300,7 @@ export interface McpModelToolProtocol {
   };
 }
 
-/** 仅画布可调用的 7 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
+/** 仅画布可调用的 10 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
 export interface McpAppToolProtocol {
   cartex_app_get_state: {
     input: { sinceVersion?: number };
@@ -237,11 +323,30 @@ export interface McpAppToolProtocol {
     output: { note: Note };
   };
   cartex_app_save_layout: {
-    input: { layout: LayoutData };
-    output: { version: number; layout: LayoutData };
+    input: { layout?: LayoutData; scope?: LayoutSaveScope; resetPersonal?: boolean };
+    output: { version: number; layout: LayoutData; scope: LayoutSaveScope; hasPersonalLayoutOverride: boolean };
   };
   cartex_app_mark_reviewed: {
     input: { entityKind: "node" | "edge"; id: string; reviewed: boolean };
     output: { entityKind: "node" | "edge"; id: string; reviewed: boolean };
+  };
+  cartex_app_list_history: {
+    input: { limit?: number };
+    output: HistoryListResult;
+  };
+  cartex_app_get_snapshot: {
+    input: { sha: string; prevSha?: string };
+    output: HistorySnapshotResult;
+  };
+  cartex_app_refresh_reality: {
+    input: Record<string, never>;
+    output: {
+      version: number;
+      realityUpdatedAt: string;
+      totalFiles: number;
+      unownedFiles: number;
+      dependencyCount: number;
+      durationMs: number;
+    };
   };
 }

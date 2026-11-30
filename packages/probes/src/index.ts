@@ -1,5 +1,6 @@
 // @cartex/probes 的对外入口：现实探针。只依赖 @cartex/core。
-import { mkdirSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CoverageMatrix, RealityGraph } from "@cartex/core";
 
@@ -10,20 +11,26 @@ export { isDocFile, isSourceFile, isTestFile, listFiles, listSourceFiles, SOURCE
 export { stripJsonc, parseJsonc, findNearestTsConfig, matchTsConfigPaths, type ResolvedTsConfig, type TsConfigCache } from "./tsconfig.ts";
 export { createResolveContext, discoverWorkspacePackages, resolvePath, resolveSpecifier, type ResolveContext } from "./resolve.ts";
 
-/** 把现实图快照写入 `.cartex/.runtime/reality.json`（数据节点 reality-snapshot）。 */
+function atomicWriteJson(file: string, data: unknown): void {
+  const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
+  renameSync(tmp, file);
+}
+
+/** 把现实图快照原子写入 `.cartex/.runtime/reality.json`（数据节点 reality-snapshot）。 */
 export function writeRealitySnapshot(cartexDir: string, reality: RealityGraph): string {
   const dir = join(cartexDir, ".runtime");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, "reality.json");
-  writeFileSync(file, `${JSON.stringify(reality, null, 2)}\n`);
+  atomicWriteJson(file, reality);
   return file;
 }
 
-/** 把覆盖矩阵写入 `.cartex/.runtime/verify/<node>.json`。 */
+/** 把覆盖矩阵原子写入 `.cartex/.runtime/verify/<node>.json`。 */
 export function writeCoverageSnapshot(cartexDir: string, matrix: CoverageMatrix): string {
   const dir = join(cartexDir, ".runtime", "verify");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${matrix.node}.json`);
-  writeFileSync(file, `${JSON.stringify(matrix, null, 2)}\n`);
+  atomicWriteJson(file, matrix);
   return file;
 }

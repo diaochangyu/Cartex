@@ -6,13 +6,17 @@ import type { z } from "zod";
 import { computeFingerprints, isUsingEdge, realign } from "./alignment.ts";
 import { CartexError, type Issue } from "./issues.ts";
 import {
+  DataNodeSchema,
   EDGE_FILE_SCHEMAS,
+  ExternalNodeSchema,
   MilestoneFileSchema,
+  ModuleNodeSchema,
   NodeFileSchema,
   NodeIdSchema,
   LocalIdSchema,
   NoteFrontmatterSchema,
   SCHEMA_VERSION,
+  SpikeNodeSchema,
   SystemSchema,
   edgeId,
   parseEdgeId,
@@ -225,6 +229,164 @@ export function readIntentGraph(root: string): ReadResult {
       continue;
     }
     const content = fm && typeof fm === "object" ? stripIdentity(fm as Raw, { id }, file, `批注 ${id}`, issues) : fm;
+    const r = NoteFrontmatterSchema.safeParse(content);
+    if (!r.success) issues.push(...zodIssues(r.error, file, `批注 ${id}`));
+    else graph.notes.set(id, { ...r.data, id, body: parts.body });
+  }
+
+  return { graph, issues };
+}
+
+function pickSchemaKeys(raw: Raw, shape: Record<string, unknown>): Raw {
+  const out: Raw = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (k in shape) out[k] = v;
+  }
+  return out;
+}
+
+function normalizeLenientNode(raw: Raw): Raw {
+  const base: Raw = { ...raw };
+  if (base.origin === undefined) base.origin = "human";
+  if (base.kind === "module") return pickSchemaKeys(base, ModuleNodeSchema.shape);
+  if (base.kind === "data") return pickSchemaKeys(base, DataNodeSchema.shape);
+  if (base.kind === "external") return pickSchemaKeys(base, ExternalNodeSchema.shape);
+  if (base.kind === "spike") return pickSchemaKeys(base, SpikeNodeSchema.shape);
+  return base;
+}
+
+function parseYamlText(text: string, file: string, issues: Issue[]): Raw | null {
+  let value: unknown;
+  try {
+    value = parse(text);
+  } catch (e) {
+    issues.push({ code: "parse", severity: "error", message: `无法解析 YAML：${(e as Error).message}`, file });
+    return null;
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    issues.push({ code: "parse", severity: "error", message: "文件内容必须是 YAML 映射", file });
+    return null;
+  }
+  return value as Raw;
+}
+
+/**
+ * 从内存文件映射（相对 `.cartex/` 的路径 → 文件文本）直接解析意图图与契约指纹，零磁盘访问。
+ * 当 `lenient: true` 时启用历史快照宽松归一化：剥离已废弃的未知字段（如早期边上的旧 `maturity`），缺失 `origin` 默认补 `"human"`。
+ */
+export function parseIntentGraphFromMemory(
+  files: ReadonlyMap<string, string>,
+  options: { lenient?: boolean } = {},
+): ReadResult {
+  const lenient = options.lenient === true;
+  const issues: Issue[] = [];
+  const graph: IntentGraph = {
+    system: PLACEHOLDER_SYSTEM,
+    nodes: new Map(),
+    edges: new Map(),
+    milestones: new Map(),
+    notes: new Map(),
+    fingerprints: new Map(),
+  };
+
+  // system
+  const sysText = files.get("system.yaml");
+  if (sysText === undefined) {
+    issues.push({ code: "parse", severity: "error", message: "缺少 system.yaml", file: "system.yaml" });
+  } else {
+    const raw = parseYamlText(sysText, "system.yaml", issues);
+    if (raw) {
+      const normalized = lenient ? pickSchemaKeys(raw, SystemSchema.shape) : raw;
+      const r = SystemSchema.safeParse(normalized);
+      if (r.success) graph.system = r.data;
+      else issues.push(...zodIssues(r.error, "system.yaml", "system"));
+    }
+  }
+
+  const keys = [...files.keys()].sort();
+
+  // nodes
+  for (const file of keys) {
+    if (!file.startsWith("nodes/") || !file.endsWith(".yaml") || file.slice(6).includes("/")) continue;
+    const id = basename(file, ".yaml");
+    const raw = parseYamlText(files.get(file)!, file, issues);
+    if (!raw || !checkFileId(id, file, issues, "节点")) continue;
+    const stripped = stripIdentity(raw, { id }, file, `节点 ${id}`, issues);
+    const content = lenient ? normalizeLenientNode(stripped) : stripped;
+    const r = NodeFileSchema.safeParse(content);
+    if (!r.success) {
+      issues.push(...zodIssues(r.error, file, `节点 ${id}`));
+      continue;
+    }
+    graph.nodes.set(id, { ...r.data, id } as CartexNode);
+  }
+
+  graph.fingerprints = computeFingerprints(graph.nodes.values(), undefined, (rel) => files.get(rel));
+
+  // edges
+  for (const file of keys) {
+    if (!file.startsWith("edges/") || !file.endsWith(".yaml") || file.slice(6).includes("/")) continue;
+    const id = basename(file, ".yaml");
+    const raw = parseYamlText(files.get(file)!, file, issues);
+    if (!raw) continue;
+    const ends = parseEdgeId(id);
+    if (!ends) {
+      issues.push({
+        code: "invalid-id",
+        severity: "error",
+        message: `依赖文件名 ${JSON.stringify(id)} 必须是 <from>--<kind>--<to>，kind 为 depends / accesses / informs`,
+        file,
+        entity: id,
+      });
+      continue;
+    }
+    const stripped = stripIdentity(raw, { id, from: ends.from, kind: ends.kind, to: ends.to }, file, `依赖 ${id}`, issues);
+    const schema = EDGE_FILE_SCHEMAS[ends.kind];
+    const content = lenient
+      ? pickSchemaKeys({ origin: "human", ...stripped }, schema.shape)
+      : stripped;
+    const r = schema.safeParse(content);
+    if (!r.success) {
+      issues.push(...zodIssues(r.error, file, `依赖 ${id}`));
+      continue;
+    }
+    graph.edges.set(id, { ...r.data, ...ends, id } as CartexEdge);
+  }
+
+  // milestones
+  for (const file of keys) {
+    if (!file.startsWith("milestones/") || !file.endsWith(".yaml") || file.slice(11).includes("/")) continue;
+    const id = basename(file, ".yaml");
+    const raw = parseYamlText(files.get(file)!, file, issues);
+    if (!raw || !checkFileId(id, file, issues, "里程碑")) continue;
+    const stripped = stripIdentity(raw, { id }, file, `里程碑 ${id}`, issues);
+    const content = lenient ? pickSchemaKeys(stripped, MilestoneFileSchema.shape) : stripped;
+    const r = MilestoneFileSchema.safeParse(content);
+    if (!r.success) issues.push(...zodIssues(r.error, file, `里程碑 ${id}`));
+    else graph.milestones.set(id, { ...r.data, id });
+  }
+
+  // notes
+  for (const file of keys) {
+    if (!file.startsWith("notes/") || !file.endsWith(".md") || file.slice(6).includes("/")) continue;
+    const id = basename(file, ".md");
+    if (!checkFileId(id, file, issues, "批注")) continue;
+    const parts = splitFrontmatter(files.get(file)!);
+    if (!parts) {
+      issues.push({ code: "parse", severity: "error", message: `批注 ${id} 缺少 --- 包围的 frontmatter`, file, entity: id });
+      continue;
+    }
+    let fm: unknown;
+    try {
+      fm = parse(parts.frontmatter);
+    } catch (e) {
+      issues.push({ code: "parse", severity: "error", message: `批注 ${id} 的 frontmatter 无法解析：${(e as Error).message}`, file });
+      continue;
+    }
+    const stripped = fm && typeof fm === "object" ? stripIdentity(fm as Raw, { id }, file, `批注 ${id}`, issues) : fm;
+    const content = lenient && stripped && typeof stripped === "object"
+      ? pickSchemaKeys(stripped as Raw, NoteFrontmatterSchema.shape)
+      : stripped;
     const r = NoteFrontmatterSchema.safeParse(content);
     if (!r.success) issues.push(...zodIssues(r.error, file, `批注 ${id}`));
     else graph.notes.set(id, { ...r.data, id, body: parts.body });
