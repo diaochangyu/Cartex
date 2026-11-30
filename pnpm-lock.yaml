@@ -179,6 +179,9 @@ importers:
       '@cartex/core':
         specifier: workspace:*
         version: link:../core
+      '@cartex/infer':
+        specifier: workspace:*
+        version: link:../infer
       '@cartex/probes':
         specifier: workspace:*
         version: link:../probes
