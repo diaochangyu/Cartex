@@ -79,7 +79,15 @@ export function InlineNotesSection({
   const [replyText, setReplyText] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerFormRef = useRef<HTMLFormElement | null>(null);
   const lastSeedSeqRef = useRef(0);
+
+  const focusAndRevealComposer = () => {
+    setTimeout(() => {
+      composerFormRef.current?.scrollIntoView?.({ block: "end", behavior: "smooth" });
+      textareaRef.current?.focus();
+    }, 30);
+  };
 
   const defaultKey = serializeNoteTarget(defaultTarget);
   useEffect(() => {
@@ -99,9 +107,7 @@ export function InlineNotesSection({
         .join("\n");
       setBody((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${quoted}\n\n` : `${quoted}\n\n`));
     }
-    setTimeout(() => {
-      textareaRef.current?.focus();
-    }, 30);
+    focusAndRevealComposer();
   }, [draftSeed]);
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -158,7 +164,7 @@ export function InlineNotesSection({
               setComposerOpen((o) => !o);
               if (!composerOpen) {
                 setSelectedTarget(defaultTarget);
-                setTimeout(() => textareaRef.current?.focus(), 30);
+                focusAndRevealComposer();
               }
             }}
           >
@@ -168,7 +174,7 @@ export function InlineNotesSection({
       </div>
 
       {!readOnly && composerOpen ? (
-        <form className="cx-note-form cx-inline-composer" onSubmit={(e) => void handleCreate(e)}>
+        <form ref={composerFormRef} className="cx-note-form cx-inline-composer" onSubmit={(e) => void handleCreate(e)}>
           <div className="cx-composer-target">
             <span className="cx-muted">挂载到：</span>
             {targetOptions && targetOptions.length > 1 ? (
@@ -203,8 +209,17 @@ export function InlineNotesSection({
             className="cx-textarea"
             rows={3}
             placeholder="输入批注内容…"
+            title="输入批注内容（支持 Cmd/Ctrl + Enter 直接提交）"
             value={body}
             onChange={(e) => setBody(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (!busy && body.trim()) {
+                  void handleCreate(e as unknown as React.FormEvent);
+                }
+              }
+            }}
             disabled={busy}
           />
           <div className="cx-actions">

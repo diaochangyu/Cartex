@@ -74,12 +74,21 @@ export class McpAppHostBridge implements HostBridge {
   }
 
   private async callTool<T>(name: string, args: Record<string, unknown>): Promise<T> {
-    const res = await this.app.callServerTool({ name, arguments: args });
-    if (res.isError) {
-      const text = (res.content as { text?: string }[] | undefined)?.[0]?.text ?? `${name} 调用失败`;
-      throw new Error(text);
+    const formatPermErr = (raw: string): string =>
+      /permission_denied/i.test(raw)
+        ? `当前运行中的 Cartex MCP 进程版本较旧，尚未注册 ${name}；请重启 Antigravity（或关闭并重新启用 Cartex 插件）后再试。`
+        : raw;
+    try {
+      const res = await this.app.callServerTool({ name, arguments: args });
+      if (res.isError) {
+        const text = (res.content as { text?: string }[] | undefined)?.[0]?.text ?? `${name} 调用失败`;
+        throw new Error(formatPermErr(text));
+      }
+      return res.structuredContent as T;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new Error(formatPermErr(msg));
     }
-    return res.structuredContent as T;
   }
 
   getState(sinceVersion?: number): Promise<AppGetStateOutput> {
