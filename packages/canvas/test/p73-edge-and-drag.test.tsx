@@ -31,6 +31,8 @@ vi.mock("@xyflow/react", () => {
       onNodeContextMenu,
       onEdgeContextMenu,
       onPaneContextMenu,
+      onPaneClick,
+      onEdgeClick,
       onNodeDragStop,
       children,
     }: {
@@ -40,12 +42,15 @@ vi.mock("@xyflow/react", () => {
       onNodeContextMenu?: (ev: React.MouseEvent, node: { id: string }) => void;
       onEdgeContextMenu?: (ev: React.MouseEvent, edge: { id: string }) => void;
       onPaneContextMenu?: (ev: React.MouseEvent) => void;
+      onPaneClick?: (ev: React.MouseEvent) => void;
+      onEdgeClick?: (ev: React.MouseEvent, edge: { id: string }) => void;
       onNodeDragStop?: (ev: React.MouseEvent, node: { id: string; position: { x: number; y: number } }) => void;
       children?: React.ReactNode;
     }) => (
       <div
         data-testid="mock-rf"
         data-drag-threshold={String(nodeDragThreshold ?? "")}
+        onClick={(ev) => onPaneClick?.(ev)}
         onContextMenu={(ev) => onPaneContextMenu?.(ev)}
       >
         {nodes.map((n) => (
@@ -63,6 +68,10 @@ vi.mock("@xyflow/react", () => {
             key={e.id}
             data-testid={`mock-edge-${e.id}`}
             data-edge-label={e.label ?? ""}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onEdgeClick?.(ev, e);
+            }}
             onContextMenu={(ev) => onEdgeContextMenu?.(ev, e)}
           >
             {e.label ?? ""}
@@ -290,5 +299,48 @@ describe("P7.3 edge context menu (agg:* / diff-*), Aa edge labels, drag threshol
     fireEvent.click(undoBtn);
     await waitFor(() => expect(undoBtn.disabled).toBe(true));
     expect(bridge.toolCalls.filter((c) => c.name === "cartex_app_save_layout").length).toBe(2);
+
+    // 连续点击两次自动布局：第二次坐标无变化不压空步
+    fireEvent.click(screen.getByText("自动布局"));
+    await waitFor(() => expect(bridge.toolCalls.filter((c) => c.name === "cartex_app_save_layout").length).toBe(3));
+    fireEvent.click(screen.getByText("自动布局"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(bridge.toolCalls.filter((c) => c.name === "cartex_app_save_layout").length).toBe(3);
+  });
+
+  it("recenters via fitView after 32ms on 📌/× (with asymmetric overlay padding & edge endpoints) and ignores plain pane click", async () => {
+    const bridge = new MockHostBridge(makeEdgeMenuState());
+    render(<CartexCanvasApp bridge={bridge} pollIntervalMs={0} />);
+    await waitFor(() => expect(screen.getByTestId("mock-edge-agg:app-->core")).toBeDefined());
+    fitViewMock.mockClear();
+
+    // 1. 选中折叠汇总边 agg:app-->core 后点击 📌 取消固定为横屏浮层：32ms 后对可见两端 [app, core] 执行非对称 padding 居中
+    fireEvent.click(screen.getByTestId("mock-edge-agg:app-->core"));
+    fireEvent.click(screen.getByText("📌"));
+    await waitFor(() => expect(fitViewMock).toHaveBeenCalledTimes(1));
+    expect(fitViewMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        nodes: [{ id: "app" }, { id: "core" }],
+        duration: 220,
+        padding: { top: "10%", right: "38%", bottom: "10%", left: "10%" },
+      }),
+    );
+
+    // 2. 普通点击画布空白取消选中：不触发 recenter fitView
+    fitViewMock.mockClear();
+    fireEvent.click(screen.getByTestId("mock-rf"));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(fitViewMock).not.toHaveBeenCalled();
+
+    // 3. 重新打开面板并点击 × 关闭：32ms 后触发全图居中
+    fireEvent.click(screen.getByText("详情"));
+    fireEvent.click(screen.getByLabelText("收起面板回到全幅画布"));
+    await waitFor(() => expect(fitViewMock).toHaveBeenCalledTimes(1));
+    expect(fitViewMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        duration: 220,
+        padding: 0.14,
+      }),
+    );
   });
 });

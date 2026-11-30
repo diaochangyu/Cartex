@@ -130,6 +130,8 @@ function FocusController({
 }) {
   const rf = useReactFlow();
   const lastHandledSeqRef = useRef(0);
+  const lastHandledFitTriggerRef = useRef(0);
+  const lastHandledRecenterSeqRef = useRef(0);
   const latestRef = useRef({
     direction,
     selectedNodeId,
@@ -176,7 +178,8 @@ function FocusController({
   }, [focusNodeId, focusSeq, rfNodes, rf, wrapRef]);
 
   useEffect(() => {
-    if (fitTrigger === 0) return;
+    if (fitTrigger === 0 || fitTrigger <= lastHandledFitTriggerRef.current) return;
+    lastHandledFitTriggerRef.current = fitTrigger;
     const timer = setTimeout(() => {
       rf.fitView({ duration: 240, padding: 0.14, minZoom: direction === "DOWN" ? 0.55 : 0.2 });
     }, 30);
@@ -185,7 +188,8 @@ function FocusController({
 
   // 仅在显式点击固定/取消固定、关闭面板或竖屏全高切换递增 recenterSeq 时重新居中
   useEffect(() => {
-    if (recenterSeq === 0) return;
+    if (recenterSeq === 0 || recenterSeq <= lastHandledRecenterSeqRef.current) return;
+    lastHandledRecenterSeqRef.current = recenterSeq;
     const timer = setTimeout(() => {
       const cur = latestRef.current;
       const hasOverlay = !cur.isPinned && cur.panelOpen;
@@ -521,6 +525,7 @@ export function CanvasView({
           <button
             type="button"
             className={`cx-btn cx-btn-sm cx-canvas-tool-btn ${legendOpen ? "active" : ""}`}
+            data-legend-trigger="true"
             title="显示或隐藏画布图例（成熟度图标、节点形状与连线语义）"
             aria-label="画布图例"
             aria-pressed={legendOpen}

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { NODE_STATUS_META, NodeStatusIcon, type NodeStatusKey } from "./NodeStatusIcon.tsx";
 
 export interface CanvasLegendProps {
@@ -8,8 +8,22 @@ export interface CanvasLegendProps {
 const MATURITY_KEYS: NodeStatusKey[] = ["verified", "locked", "draft", "stale", "deprecated"];
 
 export function CanvasLegend({ onClose }: CanvasLegendProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (target && wrapRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest("[data-legend-trigger]")) return;
+      onClose();
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [onClose]);
+
   return (
     <div
+      ref={wrapRef}
       className="cx-legend-popover"
       role="dialog"
       aria-label="画布图例"

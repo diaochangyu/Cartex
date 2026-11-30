@@ -127,6 +127,10 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   selectionRef.current = selection;
   const stateRef = useRef(state);
   stateRef.current = state;
+  const layoutResultRef = useRef(layoutResult);
+  layoutResultRef.current = layoutResult;
+  const collapsedIdsRef = useRef(collapsedIds);
+  collapsedIdsRef.current = collapsedIds;
   const latestLayoutRef = useRef<LayoutData>({});
   const layoutHistoryRef = useRef(layoutHistory);
   layoutHistoryRef.current = layoutHistory;
@@ -502,7 +506,6 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         direction: effectiveDirection,
       });
       setLayoutResult(res);
-      pushLayoutUndoSnapshot();
       const bucket = layoutBucketKey(effectiveDirection);
       const rawExisting = latestLayoutRef.current[bucket];
       const existingNodes =
@@ -514,7 +517,10 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       }
       const nextLayout = { ...latestLayoutRef.current, [bucket]: existingNodes, collapsed: [...collapsedIds].sort() };
       setFitTrigger((t) => t + 1);
-      await persistLayout(nextLayout);
+      if (JSON.stringify(nextLayout) !== JSON.stringify(latestLayoutRef.current)) {
+        pushLayoutUndoSnapshot();
+        await persistLayout(nextLayout);
+      }
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
     }
@@ -522,18 +528,20 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
   const handleToggleCollapse = useCallback(
     (id: NodeId) => {
-      setCollapsedIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-        if (stateRef.current) {
-          const nextLayout = { ...latestLayoutRef.current, collapsed: [...next].sort() };
+      const next = new Set(collapsedIdsRef.current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      collapsedIdsRef.current = next;
+      setCollapsedIds(next);
+      if (stateRef.current) {
+        const nextLayout = { ...latestLayoutRef.current, collapsed: [...next].sort() };
+        if (JSON.stringify(nextLayout) !== JSON.stringify(latestLayoutRef.current)) {
+          pushLayoutUndoSnapshot();
           void persistLayout(nextLayout);
         }
-        return next;
-      });
+      }
     },
-    [persistLayout],
+    [pushLayoutUndoSnapshot, persistLayout],
   );
 
   const handleNodePositionCommit = useCallback(
@@ -548,6 +556,12 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       const prevEntry = existingNodes[id] as { x?: unknown; y?: unknown } | undefined;
       if (prevEntry && prevEntry.x === pos.x && prevEntry.y === pos.y) {
         return;
+      }
+      if (!prevEntry) {
+        const currentBox = layoutResultRef.current?.positions[id];
+        if (currentBox && Math.round(currentBox.x) === pos.x && Math.round(currentBox.y) === pos.y) {
+          return;
+        }
       }
       pushLayoutUndoSnapshot();
       const nextLayout = {

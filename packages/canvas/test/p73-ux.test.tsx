@@ -432,4 +432,53 @@ describe("P7.3 UX enhancements", () => {
     fireEvent.click(screen.getByLabelText("切换连线标签显示"));
     expect(onToggleEdgeLabels).toHaveBeenCalledTimes(1);
   });
+
+  it("toggles search 🔍 and legend ? cleanly on second click (pointerdown + click) and closes legend on outside pointerdown", async () => {
+    const bridge = new MockHostBridge(makeP73State());
+    render(<CartexCanvasApp bridge={bridge} pollIntervalMs={0} />);
+    await waitFor(() => expect(screen.getAllByText("CartexDemo").length).toBeGreaterThanOrEqual(1));
+
+    // 1. 搜索按钮二次点击（真实 pointerdown + click 序列）能干净关闭，不会闪关重弹
+    const searchBtn = screen.getByLabelText("快速定位节点");
+    fireEvent.pointerDown(searchBtn);
+    fireEvent.click(searchBtn);
+    expect(screen.getByRole("dialog", { name: "快速定位节点" })).toBeDefined();
+
+    fireEvent.pointerDown(searchBtn);
+    fireEvent.click(searchBtn);
+    expect(screen.queryByRole("dialog", { name: "快速定位节点" })).toBeNull();
+
+    // 2. 图例按钮二次点击（pointerdown + click）能干净关闭
+    const legendBtn = screen.getByLabelText("画布图例");
+    fireEvent.pointerDown(legendBtn);
+    fireEvent.click(legendBtn);
+    expect(screen.getByRole("dialog", { name: "画布图例" })).toBeDefined();
+
+    fireEvent.pointerDown(legendBtn);
+    fireEvent.click(legendBtn);
+    expect(screen.queryByRole("dialog", { name: "画布图例" })).toBeNull();
+
+    // 3. 打开图例后点击外部（如顶栏品牌区）自动关闭
+    fireEvent.click(legendBtn);
+    expect(screen.getByRole("dialog", { name: "画布图例" })).toBeDefined();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("dialog", { name: "画布图例" })).toBeNull();
+  });
+
+  it("NodeSearchPopover wraps ArrowUp/ArrowDown strictly within visible 30 matches", () => {
+    const baseNode = makeP73State().nodes[0]!;
+    const manyNodes = Array.from({ length: 35 }, (_, i) => ({
+      ...baseNode,
+      id: `mod-${String(i).padStart(2, "0")}`,
+      name: `Module ${String(i).padStart(2, "0")}`,
+    }));
+    const onSelect = vi.fn();
+    render(<NodeSearchPopover nodes={manyNodes} onSelect={onSelect} onClose={() => {}} />);
+
+    const input = screen.getByLabelText("搜索节点 ID、名称或描述");
+    // 在 35 个匹配节点下，按一次 ArrowUp 应落在第 30 个可见项（索引 29 = mod-29），而非不可见的 mod-34
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledWith("mod-29");
+  });
 });

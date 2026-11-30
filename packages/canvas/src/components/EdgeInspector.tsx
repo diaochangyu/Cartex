@@ -191,6 +191,7 @@ export function EdgeInspector({
                     <button
                       type="button"
                       className="cx-btn cx-btn-sm"
+                      title={`确认已人工审阅依赖 ${e.id}`}
                       disabled={busy}
                       onClick={() => run(() => bridge.markReviewed({ entityKind: "edge", id: e.id, reviewed: true }))}
                     >

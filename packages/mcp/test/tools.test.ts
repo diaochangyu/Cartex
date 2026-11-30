@@ -752,4 +752,23 @@ describe("MCP roots/list workspace auto-discovery", () => {
       rmSync(emptyCwd, { recursive: true, force: true });
     }
   });
+
+  it("populates CanvasState.realityUpdatedAt only after reality.json is written", async () => {
+    const { client } = await setup();
+
+    const beforeRes = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
+    expect(beforeRes.isError).toBeFalsy();
+    const beforeState = (beforeRes.structuredContent as { state: { realityUpdatedAt?: string } }).state;
+    expect(beforeState.realityUpdatedAt).toBeUndefined();
+
+    // 运行 cartex_verify 触发扫描并落盘 .cartex/.runtime/reality.json
+    const verifyRes = await client.callTool({ name: "cartex_verify", arguments: {} });
+    expect(verifyRes.isError).toBeFalsy();
+
+    const afterRes = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
+    expect(afterRes.isError).toBeFalsy();
+    const afterState = (afterRes.structuredContent as { state: { realityUpdatedAt?: string } }).state;
+    expect(typeof afterState.realityUpdatedAt).toBe("string");
+    expect(Number.isNaN(Date.parse(afterState.realityUpdatedAt!))).toBe(false);
+  });
 });

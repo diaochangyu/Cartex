@@ -148,6 +148,7 @@ export function InlineNotesSection({
         <button
           type="button"
           className="cx-btn cx-btn-sm"
+          title={composerOpen ? "收起批注输入框" : "展开输入框以添加新批注"}
           onClick={() => {
             setComposerOpen((o) => !o);
             if (!composerOpen) {
@@ -201,12 +202,18 @@ export function InlineNotesSection({
             disabled={busy}
           />
           <div className="cx-actions">
-            <button type="submit" className="cx-btn cx-btn-primary cx-btn-sm" disabled={busy || !body.trim()}>
+            <button
+              type="submit"
+              className="cx-btn cx-btn-primary cx-btn-sm"
+              title="保存此批注到 .cartex/notes/"
+              disabled={busy || !body.trim()}
+            >
               提交批注
             </button>
             <button
               type="button"
               className="cx-btn cx-btn-sm"
+              title="取消并收起批注输入框"
               onClick={() => {
                 setComposerOpen(false);
               }}
@@ -241,6 +248,7 @@ export function InlineNotesSection({
                 <button
                   type="button"
                   className="cx-btn cx-btn-sm"
+                  title="向此批注追加一条回复"
                   disabled={busy || !(replyText[n.id] ?? "").trim()}
                   onClick={() => void handleReply(n.id)}
                 >
@@ -250,6 +258,7 @@ export function InlineNotesSection({
                   <button
                     type="button"
                     className="cx-btn cx-btn-sm"
+                    title="将此批注内容附为 AI 对话的上下文胶囊"
                     disabled={busy}
                     onClick={() => run(() => bridge.updateModelContext(`[Cartex 批注 ${n.id}] ${n.body.trim()}`, noteUri))}
                   >
@@ -258,15 +267,33 @@ export function InlineNotesSection({
                 ) : null}
                 {n.status === "open" || n.status === "addressed" ? (
                   <>
-                    <button type="button" className="cx-btn cx-btn-sm" disabled={busy} onClick={() => run(() => bridge.updateNote({ action: "close", id: n.id }))}>
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-sm"
+                      title="标记此批注已解决并关闭"
+                      disabled={busy}
+                      onClick={() => run(() => bridge.updateNote({ action: "close", id: n.id }))}
+                    >
                       关闭
                     </button>
-                    <button type="button" className="cx-btn cx-btn-sm" disabled={busy} onClick={() => run(() => bridge.updateNote({ action: "wontfix", id: n.id }))}>
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-sm"
+                      title="标记此批注暂不处理 (wontfix)"
+                      disabled={busy}
+                      onClick={() => run(() => bridge.updateNote({ action: "wontfix", id: n.id }))}
+                    >
                       Wontfix
                     </button>
                   </>
                 ) : (
-                  <button type="button" className="cx-btn cx-btn-sm" disabled={busy} onClick={() => run(() => bridge.updateNote({ action: "reopen", id: n.id }))}>
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    title="重新打开已关闭的批注"
+                    disabled={busy}
+                    onClick={() => run(() => bridge.updateNote({ action: "reopen", id: n.id }))}
+                  >
                     重开
                   </button>
                 )}

@@ -8,11 +8,14 @@ export interface NodeSearchPopoverProps {
   onClose: () => void;
 }
 
+const MAX_VISIBLE_MATCHES = 30;
+
 export function NodeSearchPopover({ nodes, onSelect, onClose }: NodeSearchPopoverProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -22,6 +25,7 @@ export function NodeSearchPopover({ nodes, onSelect, onClose }: NodeSearchPopove
     const onPointerDown = (ev: PointerEvent) => {
       const target = ev.target as Node | null;
       if (target && wrapRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest("[data-search-trigger]")) return;
       onClose();
     };
     window.addEventListener("pointerdown", onPointerDown);
@@ -44,9 +48,15 @@ export function NodeSearchPopover({ nodes, onSelect, onClose }: NodeSearchPopove
     });
   }, [nodes, query]);
 
+  const visibleMatches = useMemo(() => matches.slice(0, MAX_VISIBLE_MATCHES), [matches]);
+
   useEffect(() => {
     setActiveIndex(0);
   }, [query]);
+
+  useEffect(() => {
+    itemRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex]);
 
   const commit = (id: NodeId) => {
     onSelect(id);
@@ -76,14 +86,16 @@ export function NodeSearchPopover({ nodes, onSelect, onClose }: NodeSearchPopove
           onKeyDown={(ev) => {
             if (ev.key === "ArrowDown") {
               ev.preventDefault();
-              setActiveIndex((prev) => (matches.length === 0 ? 0 : (prev + 1) % matches.length));
+              setActiveIndex((prev) => (visibleMatches.length === 0 ? 0 : (prev + 1) % visibleMatches.length));
             } else if (ev.key === "ArrowUp") {
               ev.preventDefault();
-              setActiveIndex((prev) => (matches.length === 0 ? 0 : (prev - 1 + matches.length) % matches.length));
+              setActiveIndex((prev) =>
+                visibleMatches.length === 0 ? 0 : (prev - 1 + visibleMatches.length) % visibleMatches.length,
+              );
             } else if (ev.key === "Enter") {
               if (ev.nativeEvent.isComposing) return;
               ev.preventDefault();
-              const chosen = matches[activeIndex] ?? matches[0];
+              const chosen = visibleMatches[activeIndex] ?? visibleMatches[0];
               if (chosen) commit(chosen.id);
             }
           }}
@@ -100,16 +112,19 @@ export function NodeSearchPopover({ nodes, onSelect, onClose }: NodeSearchPopove
       </div>
 
       <ul className="cx-search-list" role="listbox" aria-label="匹配节点列表">
-        {matches.length === 0 ? (
+        {visibleMatches.length === 0 ? (
           <li className="cx-search-empty cx-muted">没有匹配的节点</li>
         ) : (
-          matches.slice(0, 30).map((n, idx) => {
+          visibleMatches.map((n, idx) => {
             const status = n.kind === "module" ? n.maturity : n.kind;
             const parent = n.kind === "module" ? n.parent : undefined;
             const isActive = idx === activeIndex;
             return (
               <li key={n.id} role="option" aria-selected={isActive}>
                 <button
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
                   type="button"
                   className={`cx-search-item ${isActive ? "active" : ""}`}
                   onMouseEnter={() => setActiveIndex(idx)}

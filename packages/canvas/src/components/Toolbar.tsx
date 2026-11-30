@@ -132,6 +132,7 @@ export function Toolbar({
               <button
                 type="button"
                 className="cx-btn cx-btn-icon"
+                data-search-trigger="true"
                 aria-label="快速定位节点"
                 title="快速定位节点（支持折叠子模块，快捷键 /）"
                 onClick={() => {
@@ -334,6 +335,7 @@ export function Toolbar({
           <button
             type="button"
             className="cx-btn cx-btn-icon"
+            data-search-trigger="true"
             aria-label="快速定位节点"
             title="快速定位节点（支持折叠子模块，快捷键 /）"
             onClick={onOpenSearch}
