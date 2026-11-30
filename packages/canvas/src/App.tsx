@@ -4,7 +4,7 @@ import type { HostBridge } from "./bridge/types.ts";
 import { CanvasView } from "./components/CanvasView.tsx";
 import { EdgeInspector } from "./components/EdgeInspector.tsx";
 import { type NoteDraftSeed } from "./components/InlineNotesSection.tsx";
-import { Inspector } from "./components/Inspector.tsx";
+import { Inspector, toFileUri } from "./components/Inspector.tsx";
 import { NotePanel, parseEdgeEnds } from "./components/NotePanel.tsx";
 import { ProposalPanel } from "./components/ProposalPanel.tsx";
 import { SelectionNotePopover } from "./components/SelectionNotePopover.tsx";
@@ -50,13 +50,6 @@ function collectAncestors(state: CanvasState, nodeId: NodeId): NodeId[] {
   return out;
 }
 
-function toFileUri(repoRoot: string | undefined, relPath: string): string | undefined {
-  if (!repoRoot) return undefined;
-  const cleanRoot = repoRoot.replace(/\/+$/, "");
-  const cleanRel = relPath.replace(/^\/+/, "");
-  return `file://${cleanRoot}/${cleanRel}`;
-}
-
 export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasAppProps) {
   const [state, setState] = useState<CanvasState | null>(null);
   const [layoutResult, setLayoutResult] = useState<LayoutResult | null>(null);
@@ -85,8 +78,15 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const rootRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const firstMeasuredRef = useRef(false);
   const portraitRef = useRef<boolean | null>(null);
+  const pinnedByModeRef = useRef(pinnedByMode);
+  pinnedByModeRef.current = pinnedByMode;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const draftSeqRef = useRef(0);
   const versionRef = useRef<number | undefined>(undefined);
   const prevRepoRootRef = useRef<string | undefined>(undefined);
@@ -115,13 +115,23 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         Math.abs(prev.width - w) < 4 && Math.abs(prev.height - h) < 4 ? prev : { width: w, height: h },
       );
       const nextPortrait = computeIsPortrait(w, h, portraitRef.current);
-      if (portraitRef.current !== nextPortrait) {
+      const prevPortrait = portraitRef.current;
+      if (prevPortrait !== nextPortrait) {
         portraitRef.current = nextPortrait;
         setIsPortrait(nextPortrait);
+        if (firstMeasuredRef.current) {
+          if (!nextPortrait) {
+            // 切入横屏：若横屏已固定，或原处于竖屏 peek 态，同步展开为 open
+            setPanelSnap((prev) => (pinnedByModeRef.current.landscape || prev === "peek" ? "open" : prev));
+          } else if (!pinnedByModeRef.current.portrait && !selectionRef.current) {
+            // 切入竖屏：未固定且无选中对象时自动收起，避免浮层遮挡窄画布
+            setPanelSnap("closed");
+          }
+        }
       }
       if (!firstMeasuredRef.current) {
         firstMeasuredRef.current = true;
-        if (nextPortrait) {
+        if (nextPortrait && lastFocusSeqRef.current === 0 && !selectionRef.current) {
           setPanelSnap("closed");
         }
       }
@@ -130,7 +140,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [state !== null]);
+  }, [state !== null && layoutResult !== null]);
 
   // 方向切换后平滑适配视口
   const prevDirRef = useRef<LayoutDirection>(effectiveDirection);
@@ -140,6 +150,18 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       setFitTrigger((t) => t + 1);
     }
   }, [effectiveDirection]);
+
+  // 右键菜单外部点击关闭
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (target && contextMenuRef.current?.contains(target)) return;
+      setContextMenu(null);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [contextMenu]);
 
   // Esc：优先关闭右键菜单，其次仅在未固定浮层态时收起面板
   useEffect(() => {
@@ -169,6 +191,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     if (repoChanged) {
       setSelection(null);
       setFocusNodeId(null);
+      setDraftSeed(null);
       setAxisFilter("");
       setActionError(null);
       setContextMenu(null);
@@ -195,7 +218,13 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         setFocusNodeId(next.focusRequest.focus);
         setFocusSeq((s) => s + 1);
         setPanelSnap((prev) =>
-          prev === "closed" ? (next.focusRequest?.mode === "proposals" ? "open" : "peek") : prev,
+          prev === "closed"
+            ? next.focusRequest?.mode === "proposals"
+              ? "open"
+              : portraitRef.current
+                ? "peek"
+                : "open"
+            : prev,
         );
       }
     }
@@ -236,10 +265,22 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         }
       }
       if (focus) {
+        if (stateRef.current) {
+          const ancestors = collectAncestors(stateRef.current, focus);
+          if (ancestors.length) {
+            setCollapsedIds((prev) => {
+              const copy = new Set(prev);
+              for (const a of ancestors) copy.delete(a);
+              return copy;
+            });
+          }
+        }
         setSelection({ kind: "node", id: focus });
         setFocusNodeId(focus);
         setFocusSeq((s) => s + 1);
-        setPanelSnap((prev) => (prev === "closed" ? (nextMode === "proposals" ? "open" : "peek") : prev));
+        setPanelSnap((prev) =>
+          prev === "closed" ? (nextMode === "proposals" ? "open" : portraitRef.current ? "peek" : "open") : prev,
+        );
       }
       if (active) void refreshNow();
     });
@@ -386,60 +427,6 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     [state],
   );
 
-  const openNoteFor = useCallback(
-    (target: NoteTarget, quote?: string) => {
-      setContextMenu(null);
-      if (target.system === true) {
-        setSelection(null);
-      } else if (target.node) {
-        expandAncestorsFor([target.node]);
-        setSelection({ kind: "node", id: target.node });
-      } else if (target.edge) {
-        const parsed = parseEdgeEnds(target.edge);
-        if (parsed) expandAncestorsFor([parsed.from, parsed.to]);
-        setSelection({ kind: "edge", id: target.edge });
-      }
-      setSideTab("inspector");
-      setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
-      draftSeqRef.current += 1;
-      setDraftSeed({ seq: draftSeqRef.current, target, ...(quote !== undefined ? { quote } : {}) });
-    },
-    [expandAncestorsFor],
-  );
-
-  const jumpToNoteTarget = useCallback(
-    (target: NoteTarget) => {
-      setContextMenu(null);
-      if (target.system === true) {
-        setSelection(null);
-        setSideTab("inspector");
-        setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
-        return;
-      }
-      if (target.node) {
-        expandAncestorsFor([target.node]);
-        setSelection({ kind: "node", id: target.node });
-        setFocusNodeId(target.node);
-        setFocusSeq((s) => s + 1);
-        setSideTab("inspector");
-        setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
-        return;
-      }
-      if (target.edge) {
-        const parsed = parseEdgeEnds(target.edge);
-        if (parsed) {
-          expandAncestorsFor([parsed.from, parsed.to]);
-          setFocusNodeId(parsed.from);
-          setFocusSeq((s) => s + 1);
-        }
-        setSelection({ kind: "edge", id: target.edge });
-        setSideTab("inspector");
-        setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
-      }
-    },
-    [expandAncestorsFor],
-  );
-
   const view = useMemo(() => {
     if (!state || !layoutResult) return null;
     return transformCanvasView(state, layoutResult, {
@@ -459,6 +446,83 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const selectedEdge = useMemo(
     () => (view && selectedEdgeId ? view.edges.find((e) => e.id === selectedEdgeId) ?? null : null),
     [view, selectedEdgeId],
+  );
+
+  const openNoteFor = useCallback(
+    (target: NoteTarget, quote?: string) => {
+      setContextMenu(null);
+      const stayOnSelectedEdge =
+        selectedEdge !== null &&
+        ((selectedEdge.underlyingEdges.length > 0 &&
+          target.edge !== undefined &&
+          selectedEdge.underlyingEdges.some((e) => e.id === target.edge)) ||
+          (selectedEdge.diff !== undefined &&
+            (selectedEdge.diff.consumer
+              ? target.node === selectedEdge.diff.consumer && !target.interface && !target.criterion
+              : target.system === true)));
+      if (!stayOnSelectedEdge) {
+        if (target.system === true) {
+          setSelection(null);
+        } else if (target.node) {
+          expandAncestorsFor([target.node]);
+          setSelection({ kind: "node", id: target.node });
+        } else if (target.edge) {
+          const parsed = parseEdgeEnds(target.edge);
+          if (parsed) expandAncestorsFor([parsed.from, parsed.to]);
+          setSelection({ kind: "edge", id: target.edge });
+        }
+      }
+      setSideTab("inspector");
+      setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
+      draftSeqRef.current += 1;
+      setDraftSeed({ seq: draftSeqRef.current, target, ...(quote !== undefined ? { quote } : {}) });
+    },
+    [expandAncestorsFor, selectedEdge],
+  );
+
+  const jumpToNoteTarget = useCallback(
+    (target: NoteTarget) => {
+      setContextMenu(null);
+      setDraftSeed(null);
+      if (target.system === true) {
+        setActionError(null);
+        setSelection(null);
+        setSideTab("inspector");
+        setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
+        return;
+      }
+      if (target.node) {
+        if (!state || !state.nodes.some((n) => n.id === target.node)) {
+          setActionError(`找不到目标节点 ${target.node}，可能已被删除或尚未加载。`);
+          return;
+        }
+        setActionError(null);
+        expandAncestorsFor([target.node]);
+        setSelection({ kind: "node", id: target.node });
+        setFocusNodeId(target.node);
+        setFocusSeq((s) => s + 1);
+        setSideTab("inspector");
+        setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
+        return;
+      }
+      if (target.edge) {
+        if (!state || !state.edges.some((e) => e.id === target.edge)) {
+          setActionError(`找不到目标依赖 ${target.edge}，可能已被删除或尚未加载。`);
+          return;
+        }
+        setActionError(null);
+        const parsed = parseEdgeEnds(target.edge);
+        if (parsed) {
+          expandAncestorsFor([parsed.from, parsed.to]);
+          setFocusNodeId(parsed.from);
+          setFocusSeq((s) => s + 1);
+        }
+        setSelection({ kind: "edge", id: target.edge });
+        setSideTab("inspector");
+        setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
+      }
+    },
+    [expandAncestorsFor, state],
   );
 
   const fallbackNoteTarget: NoteTarget = useMemo(() => {
@@ -507,6 +571,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   };
 
   const handleOpenSideTab = (tab: SideTab) => {
+    if (tab !== "inspector") setDraftSeed(null);
     setSideTab(tab);
     setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
   };
@@ -527,6 +592,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     sideTab === "inspector" ? (
       selectedEdge ? (
         <EdgeInspector
+          key={selectedEdge.id}
           state={state}
           edge={selectedEdge}
           bridge={bridge}
@@ -540,6 +606,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         />
       ) : (
         <Inspector
+          key={selectedNode?.id ?? "__system__"}
           state={state}
           node={selectedNode}
           bridge={bridge}
@@ -590,10 +657,24 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         <button type="button" className={`cx-tab ${sideTab === "inspector" ? "active" : ""}`} onClick={() => setSideTab("inspector")}>
           {selectedEdge ? "连线详情" : "详情"}
         </button>
-        <button type="button" className={`cx-tab ${sideTab === "proposals" ? "active" : ""}`} onClick={() => setSideTab("proposals")}>
+        <button
+          type="button"
+          className={`cx-tab ${sideTab === "proposals" ? "active" : ""}`}
+          onClick={() => {
+            setDraftSeed(null);
+            setSideTab("proposals");
+          }}
+        >
           提议({activeProposals})
         </button>
-        <button type="button" className={`cx-tab ${sideTab === "notes" ? "active" : ""}`} onClick={() => setSideTab("notes")}>
+        <button
+          type="button"
+          className={`cx-tab ${sideTab === "notes" ? "active" : ""}`}
+          onClick={() => {
+            setDraftSeed(null);
+            setSideTab("notes");
+          }}
+        >
           批注({openNotes})
         </button>
       </div>
@@ -658,14 +739,17 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           selectedNodeId={selectedNodeId}
           selectedEdgeId={selectedEdgeId}
           bottomOverlayOpen={bottomOverlayOpen}
+          bottomOverlayRatio={bottomOverlayOpen ? (panelSnap === "full" ? 0.82 : splitPercent / 100) : 0}
           onSelectNode={(id) => {
             setContextMenu(null);
+            setFocusNodeId(null);
+            setDraftSeed(null);
             if (id) {
               setSelection({ kind: "node", id });
               setSideTab("inspector");
               if (isPortrait) {
                 setPanelSnap((prev) => (prev === "closed" ? "peek" : prev));
-              } else if (panelSnap === "closed") {
+              } else if (panelSnap === "closed" || panelSnap === "peek") {
                 setPanelSnap("open");
               }
             } else {
@@ -677,16 +761,20 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           }}
           onSelectEdge={(edgeId) => {
             setContextMenu(null);
+            setFocusNodeId(null);
+            setDraftSeed(null);
             setSelection({ kind: "edge", id: edgeId });
             setSideTab("inspector");
             if (isPortrait) {
               setPanelSnap((prev) => (prev === "closed" ? "peek" : prev));
-            } else if (panelSnap === "closed") {
+            } else if (panelSnap === "closed" || panelSnap === "peek") {
               setPanelSnap("open");
             }
           }}
           onNodeDoubleClick={(id) => {
             setContextMenu(null);
+            setFocusNodeId(null);
+            setDraftSeed(null);
             setSelection({ kind: "node", id });
             setSideTab("inspector");
             setPanelSnap("open");
@@ -829,6 +917,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       {/* 画布空白处右键菜单 */}
       {contextMenu ? (
         <div
+          ref={contextMenuRef}
           className="cx-context-menu"
           style={{ left: contextMenu.x, top: contextMenu.y }}
           data-no-selection-note="true"
@@ -844,11 +933,13 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       ) : null}
 
       {/* 面板划词即评浮动气泡 */}
-      <SelectionNotePopover
-        containerRef={panelScrollRef}
-        fallbackTarget={fallbackNoteTarget}
-        onAnnotateSelection={(target, quote) => openNoteFor(target, quote)}
-      />
+      {panelOpen ? (
+        <SelectionNotePopover
+          containerRef={panelScrollRef}
+          fallbackTarget={fallbackNoteTarget}
+          onAnnotateSelection={(target, quote) => openNoteFor(target, quote)}
+        />
+      ) : null}
     </div>
   );
 }

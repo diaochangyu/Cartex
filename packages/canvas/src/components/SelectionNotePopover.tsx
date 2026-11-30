@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { NoteTarget } from "@cartex/core";
-import { parseSerializedNoteTarget } from "./InlineNotesSection.tsx";
+import { parseSerializedNoteTarget, serializeNoteTarget } from "./InlineNotesSection.tsx";
 
 export interface SelectionNotePopoverProps {
   containerRef: React.RefObject<HTMLElement | null>;
@@ -31,9 +31,23 @@ export function SelectionNotePopover({
   onAnnotateSelection,
 }: SelectionNotePopoverProps) {
   const [pop, setPop] = useState<PopoverState | null>(null);
+  const fallbackKey = serializeNoteTarget(fallbackTarget);
 
   useEffect(() => {
+    setPop(null);
+  }, [fallbackKey]);
+
+  useEffect(() => {
+    let selectionTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearSelectionTimer = () => {
+      if (selectionTimer !== null) {
+        clearTimeout(selectionTimer);
+        selectionTimer = null;
+      }
+    };
+
     const captureSelection = () => {
+      clearSelectionTimer();
       const container = containerRef.current;
       if (!container) {
         setPop(null);
@@ -73,19 +87,33 @@ export function SelectionNotePopover({
 
       const below = rect.top < 44;
       const vw = window.innerWidth || 400;
+      const vh = window.innerHeight || 600;
       const left = Math.max(76, Math.min(vw - 76, rect.left + rect.width / 2));
-      const top = below ? rect.bottom + 6 : rect.top - 34;
+      const rawTop = below ? rect.bottom + 6 : rect.top - 34;
+      const top = Math.max(8, Math.min(vh - 38, rawTop));
 
       setPop({ quote: quote.slice(0, 300), target, left, top, below });
     };
 
-    const dismiss = () => setPop(null);
+    const dismiss = () => {
+      clearSelectionTimer();
+      setPop(null);
+    };
     const onSelectionChange = () => {
+      clearSelectionTimer();
       const sel = window.getSelection();
-      if (!sel || sel.isCollapsed) setPop(null);
+      if (!sel || sel.isCollapsed) {
+        setPop(null);
+        return;
+      }
+      // 窄沙箱 iframe 拖选越界松手时 mouseup 落在父窗口，靠防抖后的 selectionchange 兜底捕获与更新
+      selectionTimer = setTimeout(() => {
+        selectionTimer = null;
+        captureSelection();
+      }, 120);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setPop(null);
+      if (ev.key === "Escape") dismiss();
     };
 
     document.addEventListener("mouseup", captureSelection);
@@ -95,6 +123,7 @@ export function SelectionNotePopover({
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
+      clearSelectionTimer();
       document.removeEventListener("mouseup", captureSelection);
       document.removeEventListener("keyup", captureSelection);
       document.removeEventListener("selectionchange", onSelectionChange);

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { CanvasMode, CanvasState } from "@cartex/core";
 import type { LayoutDirection } from "../layout/elk.ts";
 
@@ -41,6 +41,28 @@ export function Toolbar({
   error,
 }: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const compactHeaderRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (target && compactHeaderRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
   const activeProposals = state.proposals.filter((p) => p.status === "pending" || p.status === "applied").length;
   const openNotes = state.notes.filter((n) => n.status === "open" || n.status === "addressed").length;
   const violations = state.reconcile?.counts.violation ?? 0;
@@ -52,7 +74,7 @@ export function Toolbar({
 
   if (compact) {
     return (
-      <header className="cx-toolbar cx-toolbar-compact">
+      <header ref={compactHeaderRef} className="cx-toolbar cx-toolbar-compact">
         <div className="cx-toolbar-row cx-toolbar-row-compact">
           <nav className="cx-tabs" aria-label="视图模式">
             {MODES.map((m) => (
@@ -253,6 +275,12 @@ export function Toolbar({
         <button type="button" className="cx-btn" onClick={onAutoLayout}>
           自动布局
         </button>
+
+        {onOpenGlobalNote ? (
+          <button type="button" className="cx-btn" onClick={onOpenGlobalNote}>
+            💬 全局批注
+          </button>
+        ) : null}
 
         <div className="cx-side-switcher">
           <button

@@ -24,6 +24,12 @@ export function resolveRepoFilePath(repoRoot: string | undefined, relOrAbs: stri
   return `${repoRoot.replace(/\/+$/, "")}/${relOrAbs.replace(/^\/+/, "")}`;
 }
 
+export function toFileUri(repoRoot: string | undefined, relPath: string): string | undefined {
+  if (relPath.startsWith("file://")) return relPath;
+  if (!repoRoot) return undefined;
+  return `file://${resolveRepoFilePath(repoRoot, relPath)}`;
+}
+
 export function Inspector({
   state,
   node,
@@ -112,7 +118,7 @@ export function Inspector({
 
   const maturity = node.kind === "module" ? node.maturity : null;
   const cov = state.coverage[node.id];
-  const nodeFileUri = `file://${resolveRepoFilePath(state.repoRoot, `.cartex/nodes/${node.id}.yaml`)}`;
+  const nodeFileUri = toFileUri(state.repoRoot, `.cartex/nodes/${node.id}.yaml`);
   const unreviewedEdges = state.edges.filter((e) => !e.reviewed && (e.from === node.id || e.to === node.id));
 
   return (

@@ -27,7 +27,7 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
 .cx-toolbar-compact { padding: 6px 8px; gap: 4px; }
 .cx-toolbar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .cx-toolbar-row-compact { flex-wrap: nowrap; justify-content: space-between; gap: 4px; }
-.cx-toolbar-right { display: inline-flex; align-items: center; gap: 4px; shrink: 0; }
+.cx-toolbar-right { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .cx-toolbar-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 11px; color: var(--cx-muted); }
 .cx-brand { font-size: 13px; margin-right: 4px; }
 .cx-tabs, .cx-side-switcher { display: inline-flex; gap: 4px; }
@@ -115,11 +115,7 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
 .cx-dot-stale { background: #f59e0b; }
 .cx-dot-deprecated { background: #64748b; }
 
-/* 窄屏 A+B 结合：可拖拽调高的固定上下分屏 */
-.cx-split-bottom {
-  flex-shrink: 0; border-top: 1px solid var(--cx-border); background: var(--cx-surface);
-  display: flex; flex-direction: column; min-height: 150px; z-index: 20;
-}
+/* 窄屏 A+B 结合：可拖拽调高抓手与面板顶栏 */
 .cx-resize-handle {
   height: 12px; cursor: ns-resize; display: flex; align-items: center; justify-content: center;
   touch-action: none; flex-shrink: 0;
@@ -129,6 +125,10 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
 .cx-panel-chrome {
   padding: 0 10px 6px; border-bottom: 1px solid var(--cx-border);
   display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-shrink: 0;
+}
+.cx-sidebar-flex > .cx-panel-chrome,
+.cx-drawer-right > .cx-panel-chrome {
+  padding-top: 8px;
 }
 .cx-panel-tabs { display: inline-flex; gap: 4px; }
 .cx-panel-tabs .cx-tab { padding: 2px 7px; font-size: 11px; }

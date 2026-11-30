@@ -1,10 +1,10 @@
 import React, { useState } from "react";
 import type { NodeId, Note, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
-import { resolveRepoFilePath } from "./Inspector.tsx";
+import { toFileUri } from "./Inspector.tsx";
 
 export function parseEdgeEnds(edgeId: string): { from: NodeId; to: NodeId } | null {
-  const m = /^([a-z0-9-]+)--(?:depends|accesses|informs)--([a-z0-9-]+)$/.exec(edgeId);
+  const m = /^([a-z0-9]+(?:-[a-z0-9]+)*)--(?:depends|accesses|informs)--([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(edgeId);
   return m ? { from: m[1]!, to: m[2]! } : null;
 }
 
@@ -135,7 +135,7 @@ export function NotePanel({
 
       {filtered.length === 0 ? <p className="cx-muted">暂无批注。</p> : null}
       {filtered.map((n) => {
-        const noteUri = `file://${resolveRepoFilePath(repoRoot, `.cartex/notes/${n.id}.md`)}`;
+        const noteUri = toFileUri(repoRoot, `.cartex/notes/${n.id}.md`);
         return (
           <div key={n.id} className="cx-card">
             <div className="cx-card-head">

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -111,28 +111,45 @@ function FocusController({
   fitTrigger,
   direction,
   bottomOverlayOpen,
+  bottomOverlayRatio,
+  wrapRef,
+  rfNodes,
 }: {
   focusNodeId: NodeId | null;
   focusSeq: number;
   fitTrigger: number;
   direction: LayoutDirection;
   bottomOverlayOpen: boolean;
+  bottomOverlayRatio: number;
+  wrapRef: React.RefObject<HTMLDivElement | null>;
+  rfNodes: readonly CartexFlowNode[];
 }) {
   const rf = useReactFlow();
+  const lastHandledSeqRef = useRef(0);
+  const overlayRef = useRef({ open: bottomOverlayOpen, ratio: bottomOverlayRatio });
+  overlayRef.current = { open: bottomOverlayOpen, ratio: bottomOverlayRatio };
+
   useEffect(() => {
-    if (!focusNodeId) return;
+    if (!focusNodeId || focusSeq === 0 || focusSeq <= lastHandledSeqRef.current) return;
     const node = rf.getNode(focusNodeId);
-    if (node) {
-      if (bottomOverlayOpen) {
-        // 底部浮层覆盖下半屏时，将目标节点定位于上半屏可见区域中央
-        const w = node.measured?.width ?? node.width ?? 156;
-        const h = node.measured?.height ?? node.height ?? 54;
-        rf.setCenter(node.position.x + w / 2, node.position.y + h / 2 + 120, { zoom: 0.9, duration: 260 });
-      } else {
-        rf.fitView({ nodes: [node], duration: 260, padding: 0.4 });
-      }
+    // 目标节点尚在异步布局/展开折叠祖先途中，暂不消费 focusSeq，待 rfNodes 更新后重跑
+    if (!node) return;
+    lastHandledSeqRef.current = focusSeq;
+    const { open, ratio } = overlayRef.current;
+    if (open && ratio > 0) {
+      // 底部浮层覆盖下半屏时，取绝对世界坐标并按容器高度与浮层占比动态补偿上移量
+      const internal = rf.getInternalNode?.(focusNodeId);
+      const absPos = internal?.internals?.positionAbsolute ?? node.position;
+      const w = node.measured?.width ?? node.width ?? 156;
+      const h = node.measured?.height ?? node.height ?? 54;
+      const zoom = 0.9;
+      const containerH = wrapRef.current?.clientHeight || 600;
+      const offsetWorldY = (ratio * containerH) / (2 * zoom);
+      rf.setCenter(absPos.x + w / 2, absPos.y + h / 2 + offsetWorldY, { zoom, duration: 260 });
+    } else {
+      rf.fitView({ nodes: [node], duration: 260, padding: 0.4 });
     }
-  }, [focusNodeId, focusSeq, bottomOverlayOpen, rf]);
+  }, [focusNodeId, focusSeq, rfNodes, rf, wrapRef]);
 
   useEffect(() => {
     if (fitTrigger === 0) return;
@@ -155,6 +172,7 @@ export interface CanvasViewProps {
   selectedNodeId?: NodeId | null;
   selectedEdgeId?: string | null;
   bottomOverlayOpen?: boolean;
+  bottomOverlayRatio?: number;
   onSelectNode: (id: NodeId | null) => void;
   onSelectEdge?: (id: string) => void;
   onNodeDoubleClick?: (id: NodeId) => void;
@@ -196,6 +214,7 @@ export function CanvasView({
   selectedNodeId = null,
   selectedEdgeId = null,
   bottomOverlayOpen = false,
+  bottomOverlayRatio,
   onSelectNode,
   onSelectEdge,
   onNodeDoubleClick,
@@ -204,6 +223,7 @@ export function CanvasView({
   onToggleCollapse,
   onNodePositionCommit,
 }: CanvasViewProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<CartexFlowNode>(
     buildFlowNodes(view.nodes, direction, compact, onToggleCollapse),
@@ -270,7 +290,7 @@ export function CanvasView({
   );
 
   return (
-    <div className="cx-canvas-wrap">
+    <div ref={wrapRef} className="cx-canvas-wrap">
       <ReactFlow
         nodes={rfNodes}
         edges={rfEdges}
@@ -317,6 +337,9 @@ export function CanvasView({
           fitTrigger={fitTrigger}
           direction={direction}
           bottomOverlayOpen={bottomOverlayOpen}
+          bottomOverlayRatio={bottomOverlayRatio ?? (bottomOverlayOpen ? 0.45 : 0)}
+          wrapRef={wrapRef}
+          rfNodes={rfNodes}
         />
       </ReactFlow>
     </div>

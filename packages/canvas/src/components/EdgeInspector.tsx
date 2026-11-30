@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import type { CanvasState, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
 import type { ViewEdgeModel } from "../graph/transform.ts";
+import { resolveRepoFilePath, toFileUri } from "./Inspector.tsx";
 import {
   InlineNotesSection,
   serializeNoteTarget,
@@ -108,15 +109,10 @@ export function EdgeInspector({
                     type="button"
                     className="cx-link"
                     disabled={busy}
-                    onClick={() =>
-                      run(() =>
-                        bridge.openFile(
-                          state.repoRoot ? `${state.repoRoot.replace(/\/+$/, "")}/${ev.file}` : ev.file,
-                        ),
-                      )
-                    }
+                    onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, ev.file)))}
                   >
-                    {ev.file}:{ev.line}
+                    {ev.file}
+                    {ev.line !== undefined ? `:${ev.line}` : ""}
                   </button>
                   {ev.specifier ? <span className="cx-muted"> ({ev.specifier})</span> : null}
                 </li>
@@ -135,6 +131,9 @@ export function EdgeInspector({
           <div className="cx-actions">
             <span className="cx-badge">{singleReal.kind}</span>
             {singleReal.kind === "depends" ? <span className="cx-badge">via: {singleReal.via}</span> : null}
+            {singleReal.kind === "depends" && singleReal.flow ? (
+              <span className="cx-badge">flow: {singleReal.flow}</span>
+            ) : null}
             {singleReal.kind === "accesses" ? <span className="cx-badge">mode: {singleReal.mode}</span> : null}
             {misalignedSet.has(singleReal.id) ? <span className="cx-badge cx-badge-warn">未对齐</span> : null}
             {!singleReal.reviewed ? (
@@ -156,9 +155,7 @@ export function EdgeInspector({
                   run(() =>
                     bridge.updateModelContext(
                       `[Cartex 依赖] ${singleReal.id}（${singleReal.from} → ${singleReal.to}）`,
-                      state.repoRoot
-                        ? `file://${state.repoRoot.replace(/\/+$/, "")}/.cartex/edges/${singleReal.id}.yaml`
-                        : undefined,
+                      toFileUri(state.repoRoot, `.cartex/edges/${singleReal.id}.yaml`),
                     ),
                   )
                 }
@@ -167,7 +164,7 @@ export function EdgeInspector({
               </button>
             ) : null}
           </div>
-          {singleReal.kind === "depends" && singleReal.uses.length > 0 ? (
+          {(singleReal.kind === "depends" || singleReal.kind === "accesses") && singleReal.uses.length > 0 ? (
             <div className="cx-muted" style={{ marginTop: 6 }}>
               用到接口：<code>{singleReal.uses.join(", ")}</code>
             </div>
