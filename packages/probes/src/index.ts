@@ -8,6 +8,17 @@ export { scan, scanFileGraph, claimFiles, type Claims, type ScanOptions } from "
 export { verify, parseJUnit, buildCoverageMatrix, criteriaTags, type VerifyOptions } from "./verify.ts";
 export { parseImports, type ImportRef, type ParseResult } from "./parse.ts";
 export { isDocFile, isSourceFile, isTestFile, listFiles, listSourceFiles, SOURCE_EXTENSIONS } from "./files.ts";
+export {
+  findProbeForFile,
+  getLanguageProbes,
+  registerLanguageProbe,
+  tsJsProbe,
+  type LanguageProbe,
+  type ProbeResolveResult,
+} from "./language-probe.ts";
+export { pythonProbe, PYTHON_STDLIB } from "./lang-python.ts";
+export { goProbe } from "./lang-go.ts";
+export { rustProbe } from "./lang-rust.ts";
 export { stripJsonc, parseJsonc, findNearestTsConfig, matchTsConfigPaths, type ResolvedTsConfig, type TsConfigCache } from "./tsconfig.ts";
 export { createResolveContext, discoverWorkspacePackages, resolvePath, resolveSpecifier, type ResolveContext } from "./resolve.ts";
 

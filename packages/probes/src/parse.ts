@@ -1,5 +1,6 @@
-// 解析单个文件的 import（静态 import / export from、动态 import()、require()、import type）与公开导出符号。
+// 解析单个文件的 import 与公开导出符号：TS/JS 走 oxc-parser，其余语言自动分派至已注册的 LanguageProbe。
 import { parseSync } from "oxc-parser";
+import { findProbeForFile } from "./language-probe.ts";
 
 export interface ImportRef {
   specifier: string;
@@ -43,7 +44,7 @@ const literalValue = (n: unknown): string | undefined => {
   return node && node.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
 };
 
-export function parseImports(file: string, text: string): ParseResult {
+export function parseTsJsImports(file: string, text: string): ParseResult {
   const r = parseSync(file, text);
   const imports: ImportRef[] = [];
   const exported = new Set<string>();
@@ -92,4 +93,13 @@ export function parseImports(file: string, text: string): ParseResult {
   });
   imports.sort((a, b) => a.line - b.line || a.specifier.localeCompare(b.specifier));
   return { imports, exportedNames: [...exported].sort(), errors: r.errors.map((e) => e.message) };
+}
+
+/** 同步解析单个源码文件的导入与顶层导出符号（支持 TS/JS、Python、Go、Rust 及自定义注册探针）。 */
+export function parseImports(file: string, text: string): ParseResult {
+  const probe = findProbeForFile(file);
+  if (probe && probe.id !== "ts-js") {
+    return probe.parseFile(file, text);
+  }
+  return parseTsJsImports(file, text);
 }

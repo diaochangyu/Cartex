@@ -14,10 +14,11 @@ import {
   type RealityDependency,
   type RealityGraph,
   type RealityPenetration,
+  type WorkspacePackageInfo,
 } from "@cartex/core";
 import { isDocFile, isSourceFile, isTestFile, listFiles } from "./files.ts";
-import { parseImports } from "./parse.ts";
-import { createResolveContext, discoverWorkspacePackages, externalPackageMap, resolveSpecifier } from "./resolve.ts";
+import { findProbeForFile, getLanguageProbes } from "./language-probe.ts";
+import { externalPackageMap } from "./resolve.ts";
 
 export interface Claims {
   /** 文件 → 唯一的认领节点。 */
@@ -80,40 +81,44 @@ export interface ScanOptions {
   files?: string[];
 }
 
-/** 在尚无意图图时确定性扫描仓库：源码文件、Markdown 标题锚点、workspace 包、文件级引用与第三方包引用。 */
+/** 在尚无意图图时确定性扫描仓库：源码文件、Markdown 标题锚点、多语言 workspace 包、文件级引用与第三方包引用。 */
 export function scanFileGraph(repoRoot: string, options: ScanOptions = {}): FileGraph {
   const all = listFiles(repoRoot);
   const sourceFiles = options.files ?? all.filter(isSourceFile);
   const docFiles = all.filter(isDocFile).map((f) => scanDocFile(repoRoot, f));
-  const workspace = discoverWorkspacePackages(repoRoot, all);
-  const emptyExternals = new Map<string, NodeId>();
-  const resolveCtx = createResolveContext();
 
+  // 汇总所有已注册语言探针发现的 workspace 包（按 dir 去重，保留先发现者）
+  const workspaceByDir = new Map<string, WorkspacePackageInfo>();
+  const probes = getLanguageProbes();
+  for (const probe of probes) {
+    if (!probe.discoverPackages) continue;
+    for (const pkg of probe.discoverPackages(repoRoot, all)) {
+      if (!workspaceByDir.has(pkg.dir)) workspaceByDir.set(pkg.dir, pkg);
+    }
+  }
+  const workspacePackages = [...workspaceByDir.values()].sort((a, b) => a.dir.localeCompare(b.dir));
+
+  // 按需为本次扫描实际命中的语言探针构建上下文缓存
+  const ctxByProbe = new Map<string, unknown>();
   const fileEdges: FileEdge[] = [];
   const packageImports: PackageImport[] = [];
 
   for (const file of sourceFiles) {
-    const { imports } = parseImports(file, readFileSync(join(repoRoot, file), "utf8"));
-    for (const imp of imports) {
-      const r = resolveSpecifier(repoRoot, file, imp.specifier, workspace, emptyExternals, resolveCtx);
-      if (r.type === "file") {
-        fileEdges.push({ from: file, to: r.file, line: imp.line, specifier: imp.specifier, typeOnly: imp.typeOnly });
-      } else if (r.type === "unmapped") {
-        packageImports.push({
-          from: file,
-          packageName: r.packageName,
-          line: imp.line,
-          specifier: imp.specifier,
-          typeOnly: imp.typeOnly,
-        });
-      }
+    const probe = findProbeForFile(file);
+    if (!probe) continue;
+    if (!ctxByProbe.has(probe.id)) {
+      ctxByProbe.set(probe.id, probe.createContext ? probe.createContext(repoRoot, all, workspacePackages) : undefined);
     }
+    const text = readFileSync(join(repoRoot, file), "utf8");
+    const res = probe.parseAndResolve(repoRoot, file, text, ctxByProbe.get(probe.id));
+    fileEdges.push(...res.fileEdges);
+    packageImports.push(...res.packageImports);
   }
 
   return {
     sourceFiles,
     docFiles,
-    workspacePackages: [...workspace.values()].sort((a, b) => a.dir.localeCompare(b.dir)),
+    workspacePackages,
     fileEdges,
     packageImports,
   };
