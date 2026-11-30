@@ -28,7 +28,7 @@ Cartex 是人与 AI Agent 共用的架构地图：它维护项目意图图（`.c
    - 使用 `cartex_propose` 提交结构化操作：
      - **仅涉 `draft` 区域**：先生效后审，立即可继续开发，人可在画布一键撤回。
      - **涉及 `locked` 及以上节点、契约、规则、`verify_cmd`、`data`/`external` 节点**：先审后生效，写入 `.cartex/.runtime/proposals/` 等待人在画布批准，批准前 Hook 会阻塞受影响模块的源码写入。
-   - 需要与人讨论或记录待办时，使用 `cartex_note`（AI 只能将批注标为 `addressed`，不能直接关闭）。
+   - 需要与人讨论或记录待办时，使用 `cartex_note`（支持挂载到 `{ system: true }` 系统全局、节点、接口、验收条款或依赖；AI 只能将批注标为 `addressed`，不能直接关闭）。
 
 5. **探针验真（`cartex_verify`）**
    - 完成实现与测试后，调用 `cartex_verify` 执行静态扫描对账与 `verify_cmd` 验收测试（测试名使用 `[AC:<条款ID>]` 标记）。

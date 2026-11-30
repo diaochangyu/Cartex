@@ -35,6 +35,7 @@ function errResult(e: unknown) {
 }
 
 export function validateNoteTarget(graph: IntentGraph, target: NoteTarget): void {
+  if (target.system === true) return;
   if (target.edge !== undefined) {
     if (!graph.edges.has(target.edge)) throw new CartexError("not-found", `依赖 ${target.edge} 不存在`);
     return;
@@ -169,6 +170,9 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
           `- 未对齐依赖：${alignment.misaligned.length}，应置为 stale：${alignment.shouldBeStale.join("、") || "无"}`,
           `- 待审提议（locked 区）：${pendingProposals.length}；已先生效待阅（draft 区）：${appliedProposals.length}`,
           `- 未关闭批注：${openNotes.length}`,
+          ...openNotes
+            .filter((n) => n.target.system === true)
+            .map((n) => `  - [全局] ${n.id}${n.title ? `：${n.title}` : ""}`),
         ];
 
         if (rec) {
@@ -328,7 +332,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     "cartex_note",
     {
       title: "Cartex 批注（AI）",
-      description: "创建批注（open）、追加回复或标记为已处理（addressed）。关闭（closed/wontfix）与重开只能由人在画布上执行。",
+      description: "创建批注（open，支持挂载到系统 { system: true }、节点、接口、验收条款或依赖）、追加回复或标记为已处理（addressed）。关闭（closed/wontfix）与重开只能由人在画布上执行。",
       inputSchema: {
         action: z.enum(["create", "reply", "address"]),
         id: LocalIdSchema.optional(),

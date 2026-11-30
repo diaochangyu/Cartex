@@ -72,6 +72,22 @@ describe("MCP model tools & permission boundaries", () => {
     expect(addrRes.isError).toBeFalsy();
     expect((addrRes.structuredContent as { note: { status: string } }).note.status).toBe("addressed");
 
+    // 系统级全局批注：{ system: true } 可通过 AI 与画布工具创建、在 overview / slice 中展示并由人关闭
+    const sysNoteRes = await client.callTool({
+      name: "cartex_note",
+      arguments: { action: "create", id: "n-sys", target: { system: true }, title: "全局约束", body: "统一错误码" },
+    });
+    expect(sysNoteRes.isError).toBeFalsy();
+    const overviewWithSys = await client.callTool({ name: "cartex_overview", arguments: {} });
+    expect((overviewWithSys.content as { text: string }[])[0]!.text).toContain("[全局] n-sys");
+    const sliceWithSys = await client.callTool({ name: "cartex_slice", arguments: { nodeId: "svc" } });
+    expect((sliceWithSys.content as { text: string }[])[0]!.text).toContain("[全局]");
+    const closeSys = await client.callTool({
+      name: "cartex_app_update_note",
+      arguments: { action: "close", id: "n-sys" },
+    });
+    expect(closeSys.isError).toBeFalsy();
+
     const canvasRes = await client.callTool({ name: "cartex_canvas", arguments: { focus: "svc", mode: "impact" } });
     expect(canvasRes.isError).toBeFalsy();
     const canvasSc = canvasRes.structuredContent as Record<string, unknown>;
