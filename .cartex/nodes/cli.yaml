@@ -1,12 +1,37 @@
 kind: module
 name: CLI
-summary: cartex 命令行：validate / slice / impact / render / align / scan / verify / infer / eval，供人、Agent、脚本与评测框架调用。
-maturity: draft
+summary: cartex 命令行：validate / slice / impact / render / align / scan / verify /
+  infer / eval，供人、Agent、脚本与评测框架调用。
+maturity: verified
 origin: ai
 reviewed: true
-axes: { layer: interface }
-paths: ["packages/cli/src/**", "packages/cli/bin/**", "packages/cli/test/**", "packages/cli/vitest.config.ts"]
-public: ["packages/cli/src/index.ts"]
+axes:
+  layer: interface
+paths:
+  - packages/cli/src/**
+  - packages/cli/bin/**
+  - packages/cli/test/**
+  - packages/cli/vitest.config.ts
+public:
+  - packages/cli/src/index.ts
+docs: []
 interfaces:
-  - { id: commands, level: L0, summary: "cartex validate [dir] [--base ref] / slice <id> [--json] / impact <id>[#interface] [--json] / render [--out file] / align <edge…> | --missing / scan [--json] / verify [node] [--json] / infer <repo> [--out dir] [--emit-task file | --apply file] / eval <repo> [--cartex dir] [--emit-tasks dir | --score dir] [--commits n] [--json]" }
-criteria: []
+  - id: commands
+    level: L2
+    summary: cartex validate / slice / impact / render / align / scan / verify /
+      infer / eval 命令行公开入口与 Mermaid 渲染 API
+    contract: contracts/cli/commands.ts
+criteria:
+  - id: cli-1
+    text: validate / slice / impact / render / align 命令正确处理校验、切片、影响范围、Mermaid
+      渲染与契约对齐（含 --base 改名检测与 --json 结构化输出）
+    confirmed: true
+  - id: cli-2
+    text: scan / verify 命令正确执行代码依赖对账与探针覆盖矩阵计算，违规或未通过时返回非零退出码
+    confirmed: true
+  - id: cli-3
+    text: infer / eval 命令完整支持启发式与两段式任务包（--emit-task / --apply / --emit-tasks /
+      --score）流程，且 bin/cartex.mjs 二进制入口返回正确退出码
+    confirmed: true
+verify_cmd: pnpm --filter @cartex/cli exec vitest run --reporter=junit
+  --outputFile="$CARTEX_JUNIT"
