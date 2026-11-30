@@ -307,7 +307,7 @@ export interface ValidateDirResult {
 
 /** 读取并校验一个 `.cartex/` 目录。 */
 export function validateDir(root: string, options: Omit<ValidateOptions, "root"> = {}): ValidateDirResult {
-  const { graph, issues } = readIntentGraph(root);
+  const { graph, issues } = readIntentGraph(root, options.repoRoot);
   const all = [...issues, ...validate(graph, { root, ...options })];
   return { graph, issues: all, ok: !hasErrors(all) };
 }

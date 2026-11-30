@@ -135,4 +135,72 @@ describe("P10 cross-language contracts & via: rpc/event observability", () => {
     expect(resolveContractFile("../escape.proto", cartexDir, repo)).toBeNull();
     expect(resolveContractFile("/etc/passwd", cartexDir, repo)).toBeNull();
   });
+
+  it("passes explicit repoRoot through IntentStore and validateDir when cartexDir is detached from repoRoot", () => {
+    const repo = makeTempRepo();
+    const detachedStageDir = makeTempRepo();
+    mkdirSync(join(repo, "api"), { recursive: true });
+    const contractText = "openapi: 3.1.0\ninfo:\n  title: Detached\n";
+    writeFileSync(join(repo, "api/openapi.yaml"), contractText);
+
+    const store = new IntentStore(detachedStageDir, repo);
+    store.saveSystem({
+      schema: "cartex/v0",
+      name: "detached",
+      summary: "detached cartexDir test",
+      docs: [],
+      axes: {},
+      rules: [],
+      principles: [],
+    });
+    store.createNode({
+      id: "web",
+      kind: "module",
+      name: "Web",
+      summary: "Web",
+      maturity: "locked",
+      origin: "human",
+      reviewed: true,
+      axes: {},
+      paths: ["web/**"],
+      public: ["web/index.ts"],
+      docs: [],
+      interfaces: [],
+      criteria: [],
+    });
+    store.createNode({
+      id: "svc",
+      kind: "module",
+      name: "Svc",
+      summary: "Svc",
+      maturity: "locked",
+      origin: "human",
+      reviewed: true,
+      axes: {},
+      paths: ["svc/**"],
+      public: ["svc/main.go"],
+      docs: [],
+      interfaces: [{ id: "http", level: "L2", summary: "HTTP", contract: "api/openapi.yaml" }],
+      criteria: [],
+    });
+    store.createEdge({
+      id: "web--depends--svc",
+      kind: "depends",
+      from: "web",
+      to: "svc",
+      via: "rpc",
+      uses: ["http"],
+      origin: "human",
+      reviewed: true,
+    });
+    store.align("all-edges", "missing");
+
+    const val = validateDir(detachedStageDir, { repoRoot: repo });
+    expect(val.ok).toBe(true);
+    expect(alignmentReport(val.graph).misaligned).toEqual([]);
+    // 修改 repoRoot 下的协议文件必须命中真实内容指纹而非 missing:
+    writeFileSync(join(repo, "api/openapi.yaml"), `${contractText}  version: 2.0.0\n`);
+    const valAfter = validateDir(detachedStageDir, { repoRoot: repo });
+    expect(alignmentReport(valAfter.graph).shouldBeStale).toEqual(["web"]);
+  });
 });

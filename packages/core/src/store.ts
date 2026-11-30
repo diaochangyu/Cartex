@@ -128,7 +128,7 @@ export function splitFrontmatter(text: string): { frontmatter: string; body: str
   return m ? { frontmatter: m[1] ?? "", body: m[2] ?? "" } : null;
 }
 
-export function readIntentGraph(root: string): ReadResult {
+export function readIntentGraph(root: string, repoRoot?: string): ReadResult {
   const issues: Issue[] = [];
   const graph: IntentGraph = {
     system: PLACEHOLDER_SYSTEM,
@@ -171,7 +171,7 @@ export function readIntentGraph(root: string): ReadResult {
     graph.nodes.set(id, { ...r.data, id } as CartexNode);
   }
 
-  graph.fingerprints = computeFingerprints(graph.nodes.values(), root);
+  graph.fingerprints = computeFingerprints(graph.nodes.values(), root, undefined, repoRoot);
 
   // edges
   for (const f of listFiles(root, "edges", ".yaml")) {
@@ -409,13 +409,15 @@ function withoutKeys<T extends object>(obj: T, keys: string[]): Raw {
  */
 export class IntentStore {
   readonly root: string;
+  readonly repoRoot?: string;
 
-  constructor(root: string) {
+  constructor(root: string, repoRoot?: string) {
     this.root = root;
+    if (repoRoot !== undefined) this.repoRoot = repoRoot;
   }
 
   read(): ReadResult {
-    return readIntentGraph(this.root);
+    return readIntentGraph(this.root, this.repoRoot);
   }
 
   private write(file: string, text: string): void {

@@ -501,7 +501,7 @@ export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, o
   // 安全先验后换原子落盘：先写入临时目录并通过 validateDir，再精细替换 system.yaml/nodes/edges/notes（保留 .runtime 等）
   const stageDir = mkdtempSync(join(tmpdir(), "cartex-infer-stage-"));
   try {
-    const store = new IntentStore(stageDir);
+    const store = new IntentStore(stageDir, root);
     store.saveSystem(draftGraph.system);
     for (const node of draftGraph.nodes.values()) store.createNode(node);
     for (const edge of draftGraph.edges.values()) store.createEdge(edge);

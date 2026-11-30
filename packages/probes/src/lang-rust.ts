@@ -272,11 +272,17 @@ function expandUseTree(tokens: readonly RustToken[], startIdx: number): { paths:
             i++;
             break;
           }
+          if (tokens[i]!.kind === "punct" && tokens[i]!.value === ";") {
+            // 未闭合花括号遇分号立即退出，留分号给外层消费（防畸形源码死循环）
+            break;
+          }
           if (tokens[i]!.kind === "punct" && tokens[i]!.value === ",") {
             i++;
             continue;
           }
+          const prev = i;
           parseBranch(segs);
+          if (i === prev) i++;
           if (i < tokens.length && tokens[i]!.kind === "punct" && tokens[i]!.value === ",") {
             i++;
           }
@@ -337,6 +343,8 @@ export interface RustParsedFile {
   mods: RustModDecl[];
   uses: RustUseDecl[];
   exportedNames: string[];
+  /** 本文件内定义的 enum/struct/trait/type/mod 及 use 引入的局部符号名，用于过滤 `use FastMatchResult::*;` 等非外部包路径。 */
+  localSymbols: Set<string>;
 }
 
 export function parseRustDetailed(text: string): RustParsedFile {
@@ -344,6 +352,7 @@ export function parseRustDetailed(text: string): RustParsedFile {
   const mods: RustModDecl[] = [];
   const uses: RustUseDecl[] = [];
   const exported = new Set<string>();
+  const localSymbols = new Set<string>();
 
   let i = 0;
   let braceDepth = 0;
@@ -454,9 +463,12 @@ export function parseRustDetailed(text: string): RustParsedFile {
       const { paths, nextIdx } = expandUseTree(tokens, i + 1);
       for (const segs of paths) {
         uses.push({ segments: segs, line: useLine });
-        if (isPublic && braceDepth === 0 && segs.length > 0) {
+        if (segs.length > 0) {
           const last = segs[segs.length - 1]!;
-          if (last !== "self" && last !== "super" && last !== "crate") exported.add(last);
+          if (last !== "self" && last !== "super" && last !== "crate") {
+            if (segs.length >= 2) localSymbols.add(last);
+            if (isPublic && braceDepth === 0) exported.add(last);
+          }
         }
       }
       pendingPathAttr = null;
@@ -483,6 +495,7 @@ export function parseRustDetailed(text: string): RustParsedFile {
       const nameTok = tokens[i + 1];
       const afterTok = tokens[i + 2];
       if (nameTok?.kind === "ident") {
+        localSymbols.add(nameTok.value);
         if (isPublic && braceDepth === 0) exported.add(nameTok.value);
         if (afterTok?.kind === "punct" && afterTok.value === ";") {
           mods.push({
@@ -501,10 +514,8 @@ export function parseRustDetailed(text: string): RustParsedFile {
       continue;
     }
 
-    // 顶层公开导出符号
+    // 收集本文件定义的局部类型/枚举/trait/type 名（任意作用域）与顶层公开导出符号
     if (
-      isPublic &&
-      braceDepth === 0 &&
       itemTok.kind === "ident" &&
       (itemTok.value === "fn" ||
         itemTok.value === "struct" ||
@@ -515,14 +526,24 @@ export function parseRustDetailed(text: string): RustParsedFile {
         itemTok.value === "static")
     ) {
       const nameTok = tokens[i + 1];
-      if (nameTok?.kind === "ident") exported.add(nameTok.value);
+      if (nameTok?.kind === "ident") {
+        if (
+          itemTok.value === "enum" ||
+          itemTok.value === "struct" ||
+          itemTok.value === "trait" ||
+          itemTok.value === "type"
+        ) {
+          localSymbols.add(nameTok.value);
+        }
+        if (isPublic && braceDepth === 0) exported.add(nameTok.value);
+      }
     }
 
     pendingPathAttr = null;
     i++;
   }
 
-  return { mods, uses, exportedNames: [...exported].sort() };
+  return { mods, uses, exportedNames: [...exported].sort(), localSymbols };
 }
 
 export function parseRustImports(text: string): ParseResult {
@@ -1036,6 +1057,17 @@ export const rustProbe: LanguageProbe<RustResolveContext> = {
         (crate ? resolveRustPathSegments(ctx.fileSet, crate.srcRoot, segs) : null);
       if (localFallback && localFallback !== file) {
         fileEdges.push({ from: file, to: localFallback, line: u.line, specifier, typeOnly: false });
+        continue;
+      }
+
+      // 跳过文件内定义的局部类型/枚举（如 `use FastMatchResult::*;`）或已知非依赖的 PascalCase 符号（如 `use Ordering::*;`）
+      const isDeclaredDep = Boolean(
+        crate &&
+          (crate.depRenames.has(head) ||
+            crate.depPackages.has(renamedPkg) ||
+            crate.depPackages.has(renamedPkg.replace(/_/g, "-"))),
+      );
+      if (!isDeclaredDep && (parsed.localSymbols.has(head) || (crate && /^[A-Z]/.test(head)))) {
         continue;
       }
 

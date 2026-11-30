@@ -199,6 +199,31 @@ describe("P10 multi-language LanguageProbe SPI", () => {
     expect(() => parseImports("broken.py", `"""unclosed docstring\nfrom a import (`)).not.toThrow();
     expect(() => parseImports("broken.go", `package x\nimport (\n"unclosed\n\`unclosed raw`)).not.toThrow();
     expect(() => parseImports("broken.rs", `/* /* unclosed nested\nr###"unclosed raw\nuse a::{b::{c\n'unclosed`)).not.toThrow();
+    // P0 回归：未闭合花括号+分号与异常符号绝不死循环
+    expect(() => parseImports("fail1.rs", `use foo::{bar;`)).not.toThrow();
+    expect(() => parseImports("fail2.rs", `use foo::{=};`)).not.toThrow();
+    expect(() => parseImports("fail3.rs", `use foo::{a, b::{c;`)).not.toThrow();
+  });
+
+  it("Rust probe ignores local enum/type glob imports like `use FastMatchResult::*;` and `use Ordering::*;`", () => {
+    const repo = makeRepo({
+      "Cargo.toml": `[package]\nname = "searcher"\n[dependencies]\nbstr = "1.0"\n`,
+      "src/lib.rs": [
+        `use std::sync::atomic::Ordering;`,
+        `use bstr::ByteSlice;`,
+        `enum FastMatchResult { Found, NotFound }`,
+        `pub fn run() {`,
+        `    use FastMatchResult::*;`,
+        `    use Ordering::*;`,
+        `    let _ = (Found, SeqCst);`,
+        `}`,
+      ].join("\n"),
+    });
+    const fg = scanFileGraph(repo);
+    const pkgs = fg.packageImports.map((p) => p.packageName);
+    expect(pkgs).toEqual(["bstr"]);
+    expect(pkgs).not.toContain("FastMatchResult");
+    expect(pkgs).not.toContain("Ordering");
   });
 
   it("ignores Python/Go/Rust build artifact directories including *.egg-info", () => {

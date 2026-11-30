@@ -197,6 +197,80 @@ describe("P10 MCP progressive overview, repo-relative contracts & project marker
     }
   });
 
+  it("history.ts resolves repo-relative contracts when repoRoot is a Git subdirectory", () => {
+    const gitRoot = makeTempDir("cartex-p10-git-sub-");
+    const subRepo = join(gitRoot, "apps", "subapp");
+    const cartexDir = join(subRepo, ".cartex");
+    mkdirSync(join(subRepo, "api"), { recursive: true });
+    writeFileSync(join(subRepo, "api/openapi.yaml"), "openapi: 3.1.0\ninfo:\n  title: SubApp\n");
+
+    const store = new IntentStore(cartexDir, subRepo);
+    store.saveSystem({
+      schema: "cartex/v0",
+      name: "subapp",
+      summary: "subapp",
+      docs: [],
+      axes: {},
+      rules: [],
+      principles: [],
+    });
+    store.createNode({
+      id: "web",
+      kind: "module",
+      name: "Web",
+      summary: "Web",
+      maturity: "locked",
+      origin: "human",
+      reviewed: true,
+      axes: {},
+      paths: ["web/**"],
+      public: ["web/index.ts"],
+      docs: [],
+      interfaces: [],
+      criteria: [],
+    });
+    store.createNode({
+      id: "api",
+      kind: "module",
+      name: "API",
+      summary: "API",
+      maturity: "locked",
+      origin: "human",
+      reviewed: true,
+      axes: {},
+      paths: ["api-src/**"],
+      public: ["api-src/main.py"],
+      docs: [],
+      interfaces: [{ id: "rest", level: "L2", summary: "REST", contract: "api/openapi.yaml" }],
+      criteria: [],
+    });
+    store.createEdge({
+      id: "web--depends--api",
+      kind: "depends",
+      from: "web",
+      to: "api",
+      via: "rpc",
+      uses: ["rest"],
+      origin: "human",
+      reviewed: true,
+    });
+    store.align("all-edges", "all");
+
+    execFileSync("git", ["-C", gitRoot, "init", "-q"]);
+    execFileSync("git", ["-C", gitRoot, "config", "user.email", "test@example.com"]);
+    execFileSync("git", ["-C", gitRoot, "config", "user.name", "Test"]);
+    execFileSync("git", ["-C", gitRoot, "add", "."]);
+    execFileSync("git", ["-C", gitRoot, "commit", "-q", "-m", "init subapp"]);
+
+    const hist = listCartexHistory(subRepo, cartexDir);
+    expect(hist.commits).toHaveLength(1);
+    const snap = loadCartexSnapshot(subRepo, cartexDir, hist.commits[0]!.sha);
+    expect(snap.ok).toBe(true);
+    if (snap.ok) {
+      expect(snap.state.alignment.misaligned).toEqual([]);
+    }
+  });
+
   it("validateInferRepoRoot accepts Python/Go/Rust project markers", () => {
     for (const marker of ["pyproject.toml", "setup.py", "setup.cfg", "go.mod", "go.work", "Cargo.toml"]) {
       const dir = makeTempDir();

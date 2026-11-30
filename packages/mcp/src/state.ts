@@ -327,7 +327,7 @@ export class CartexRuntime {
   constructor(cartexDir: string, repoRoot?: string, canvasHtmlPath?: string, activeWorkspaceFile?: string) {
     this._cartexDir = resolve(cartexDir);
     this._repoRoot = resolve(repoRoot ?? dirname(this._cartexDir));
-    this._store = new IntentStore(this._cartexDir);
+    this._store = new IntentStore(this._cartexDir, this._repoRoot);
     if (canvasHtmlPath !== undefined) this.canvasHtmlPath = canvasHtmlPath;
     if (activeWorkspaceFile !== undefined) this._activeWorkspaceFile = resolve(activeWorkspaceFile);
     this._lastDigest = this.computeDiskDigest();
@@ -415,7 +415,7 @@ export class CartexRuntime {
     }
     this._cartexDir = nextCartexDir;
     this._repoRoot = nextRepoRoot;
-    this._store = new IntentStore(this._cartexDir);
+    this._store = new IntentStore(this._cartexDir, this._repoRoot);
     this._focusRequest = undefined;
     this.historyCache.clear();
     this.resetAutoRescanState();

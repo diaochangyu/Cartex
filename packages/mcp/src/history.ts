@@ -124,7 +124,7 @@ function canonicalPath(p: string): string {
   return abs;
 }
 
-function resolveGitContext(repoRoot: string, cartexDir: string): { gitRoot: string; relCartex: string } | null {
+function resolveGitContext(repoRoot: string, cartexDir: string): { gitRoot: string; relCartex: string; relRepo: string } | null {
   try {
     const toplevel = runGitText(repoRoot, ["rev-parse", "--show-toplevel"]).trim();
     if (!toplevel) return null;
@@ -134,7 +134,10 @@ function resolveGitContext(repoRoot: string, cartexDir: string): { gitRoot: stri
     if (!relCartex || relCartex === "." || relCartex.startsWith("../") || relCartex === "..") {
       return null;
     }
-    return { gitRoot, relCartex };
+    const canonRepo = canonicalPath(repoRoot);
+    const rawRelRepo = relative(gitRoot, canonRepo).replace(/\\/g, "/");
+    const relRepo = !rawRelRepo || rawRelRepo === "." || rawRelRepo.startsWith("..") ? "" : rawRelRepo;
+    return { gitRoot, relCartex, relRepo };
   } catch {
     return null;
   }
@@ -229,7 +232,7 @@ function isWantedCartexRelPath(rel: string): boolean {
 }
 
 /** 单次 `git ls-tree` + 单次 `git cat-file --batch` 内存读取某提交下的全部 `.cartex/` 所需文件。 */
-function readCartexFilesAtCommit(gitRoot: string, relCartex: string, sha: string): Map<string, string> {
+function readCartexFilesAtCommit(gitRoot: string, relCartex: string, sha: string, relRepo = ""): Map<string, string> {
   const files = new Map<string, string>();
   const prefix = `${relCartex}/`;
 
@@ -299,7 +302,7 @@ function readCartexFilesAtCommit(gitRoot: string, relCartex: string, sha: string
   if (extraContracts.size > 0) {
     const extraList = [...extraContracts].sort();
     try {
-      const extraInput = `${extraList.map((p) => `${sha}:${p}`).join("\n")}\n`;
+      const extraInput = `${extraList.map((p) => `${sha}:${relRepo ? `${relRepo}/${p}` : p}`).join("\n")}\n`;
       const extraOut = execFileSync("git", ["-C", gitRoot, "cat-file", "--batch"], {
         input: extraInput,
         stdio: ["pipe", "pipe", "pipe"],
@@ -311,11 +314,14 @@ function readCartexFilesAtCommit(gitRoot: string, relCartex: string, sha: string
         if (nl === -1) break;
         const header = extraOut.subarray(exOffset, nl).toString("utf8");
         exOffset = nl + 1;
-        const parts = header.split(" ");
-        if (parts[1] === "missing" || parts.length < 3) continue;
-        const size = Number.parseInt(parts[2]!, 10);
+        if (header.endsWith(" missing")) continue;
+        const lastSp = header.lastIndexOf(" ");
+        const prevSp = lastSp > 0 ? header.lastIndexOf(" ", lastSp - 1) : -1;
+        if (lastSp === -1 || prevSp === -1) continue;
+        const objType = header.slice(prevSp + 1, lastSp);
+        const size = Number.parseInt(header.slice(lastSp + 1), 10);
         if (!Number.isFinite(size) || size < 0) break;
-        if (parts[1] === "blob") {
+        if (objType === "blob") {
           files.set(relPath, extraOut.subarray(exOffset, exOffset + size).toString("utf8"));
         }
         exOffset += size + 1;
@@ -470,7 +476,7 @@ export function loadCartexSnapshot(
   if (cached) return cached;
 
   const commit = readCommitMeta(ctx.gitRoot, sha);
-  const files = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, commit.sha);
+  const files = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, commit.sha, ctx.relRepo);
   if (!files.has("system.yaml")) {
     const fail: HistorySnapshotResult = {
       ok: false,
@@ -501,7 +507,7 @@ export function loadCartexSnapshot(
 
   if (normalizedPrev) {
     try {
-      const prevFiles = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, normalizedPrev);
+      const prevFiles = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, normalizedPrev, ctx.relRepo);
       if (prevFiles.has("system.yaml")) {
         const prevParsed = parseIntentGraphFromMemory(prevFiles, { lenient: true });
         if (prevParsed.graph.system.name !== "(system.yaml 无效)") {
@@ -520,7 +526,7 @@ export function loadCartexSnapshot(
         omitDiffForShallowBoundary = true;
       } else {
         try {
-          const parentFiles = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, firstParent);
+          const parentFiles = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, firstParent, ctx.relRepo);
           if (parentFiles.has("system.yaml")) {
             const parentParsed = parseIntentGraphFromMemory(parentFiles, { lenient: true });
             if (parentParsed.graph.system.name !== "(system.yaml 无效)") {
