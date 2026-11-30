@@ -1,22 +1,47 @@
 schema: cartex/v0
 name: Cartex
 summary: 人与 AI Agent 共用的架构地图：维护意图图，与代码推导出的现实图对账，并把地图作为上下文提供给 Agent。
-
+docs: []
 axes:
   layer:
-    values: [foundation, analysis, interface, host]
+    values:
+      - foundation
+      - analysis
+      - interface
+      - host
     summary: 自下而上的分层；下层不得依赖上层。
-
 rules:
   - id: foundation-is-bottom
-    forbid: { from: "layer:foundation", to: ["layer:analysis", "layer:interface", "layer:host"] }
+    forbid:
+      from: layer:foundation
+      to:
+        - layer:analysis
+        - layer:interface
+        - layer:host
   - id: analysis-below-interface
-    forbid: { from: "layer:analysis", to: ["layer:interface", "layer:host"] }
+    forbid:
+      from: layer:analysis
+      to:
+        - layer:interface
+        - layer:host
+  - id: interface-below-host
+    forbid:
+      from: layer:interface
+      to:
+        - layer:host
   - id: llm-only-in-infer-and-eval
-    only: { to: "llm", from: ["infer", "eval"] }
+    only:
+      to: llm
+      from:
+        - infer
+        - eval
   - id: canvas-stays-light
-    forbid: { from: "canvas", to: ["probes", "infer", "eval"] }
-
+    forbid:
+      from: canvas
+      to:
+        - probes
+        - infer
+        - eval
 principles:
   - 意图图只能通过 MCP 工具或人工在画布上修改，AI 不直接编辑 .cartex/ 文件。
   - 现实图只由确定性工具推导，不接受人工或 AI 的手工修正。

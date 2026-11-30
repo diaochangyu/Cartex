@@ -1,40 +1,102 @@
 # Cartex
 
-人与 AI Agent 共用的架构地图：维护项目的意图图，与代码推导出的现实图对账，并把地图作为上下文提供给 Agent。
+**A shared architecture map for humans and AI coding agents.**
 
-- 术语：[GLOSSARY.md](GLOSSARY.md)
-- 决策：[docs/adr/](docs/adr/)；对账差异表：[docs/design/reconciliation.md](docs/design/reconciliation.md)
-- Cartex 自身的架构图：[.cartex/](.cartex/)（`pnpm graph` 即 `cartex render`，生成 mermaid 视图）
+[中文文档 (README.zh-CN.md)](./README.zh-CN.md) · [Agent Auto-Install Guide (INSTALL.md)](./INSTALL.md)
 
-## 命令行
+Cartex maintains a version-controlled **Intent Graph** (`.cartex/`) alongside a deterministic **Reality Graph** derived directly from your codebase and test suites. It gives AI coding agents compact, boundary-aware context slices before they touch code, gates architectural changes behind human approval, and verifies locked modules with deterministic probes.
 
-```sh
-pnpm install
-pnpm exec cartex validate .cartex      # 校验意图图，有错误时退出码非零
-pnpm exec cartex slice canvas          # 节点的上下文切片（--json 输出结构化结果）
-pnpm exec cartex impact core#schema    # 修改节点或接口的影响范围
-pnpm exec cartex align --missing       # 为依赖建立契约指纹基线（ADR-0013）
-pnpm exec cartex scan                  # 扫描代码得到现实图，与意图图对账
-pnpm exec cartex verify core           # 运行 verify_cmd，输出验收覆盖矩阵
-pnpm exec cartex validate --base HEAD  # 与 Git 基线对比，发现节点文件被改名
-pnpm exec cartex infer <repo>          # 反向生成 .cartex/ 草稿（支持 --emit-task / --apply 与宿主 Agent 协作）
-pnpm exec cartex eval <repo>           # 运行三层自动评测（支持 --emit-tasks / --score 独立子代理盲评）
-pnpm graph                             # cartex render，输出 mermaid 视图
-pnpm typecheck && pnpm test            # 即 pnpm -r typecheck / pnpm -r test
+---
+
+## Why Cartex?
+
+- **Intent vs. Reality Reconciliation**: Deterministic static probes scan **TypeScript/JavaScript**, **Python**, **Go**, and **Rust** repositories to detect undeclared dependencies, rule violations, contract drift, and unowned source files.
+- **Human-in-the-Loop Governance (ADR-0003 & ADR-0019)**:
+  - AI agents read slices (`cartex_slice`), inspect contract impact (`cartex_impact`), propose graph changes (`cartex_propose`), and run probes (`cartex_verify`) — they **cannot** directly edit `.cartex/`, lock modules, or self-approve locked proposals.
+  - Human governance tools (`cartex_app_*`) are strictly isolated from non-MCP-App hosts (Fail-Closed by default) and protected by separate read/write tokens in local Web Canvas mode.
+- **Interactive Architecture Canvas & Time Machine**: React Flow + ELK nested layout, proposal review, inline & batch note submission to AI, and read-only Git history replay with structural graph diffs.
+- **Works Across 7 AI Coding Terminals**: Antigravity, Claude Code, Orca, Cursor, Codex, VS Code, and ChatGPT Desktop.
+
+---
+
+## Quick Start (1 Minute)
+
+Requires **Node.js >= 22.18**.
+
+### Option 1: One-Command Project Setup
+
+```bash
+npx -y cartex setup --project
 ```
 
-需要 Node ≥ 22.18：包以 TypeScript 源码直接运行（ADR-0011）。
+Or target a specific terminal:
 
-## 仓库结构
+```bash
+npx -y cartex setup --target claude   # or: cursor | codex | vscode | orca | chatgpt | all
+```
 
-| 路径 | 内容 |
-|---|---|
-| `packages/core` | 数据结构、意图图读写、图计算、对账 |
-| `packages/probes` | 现实探针：依赖扫描、验收测试结果 |
-| `packages/infer` | 从已有代码反向生成意图图 |
-| `packages/eval` | 反向生成的自动评测 |
-| `packages/mcp` | MCP Server |
-| `packages/canvas` | 画布（MCP App / Web） |
-| `packages/cli` | `cartex` 命令行：validate / slice / impact / render |
-| `packages/agy-plugin` | Antigravity 插件：MCP 配置、Hooks、Skill |
-| `spikes/` | 探索代码，结论产出后归档 |
+### Option 2: 1-Sentence Agent Auto-Install
+
+Paste this into your AI coding agent:
+
+> Read `INSTALL.md` in the Cartex repository and configure Cartex for this project using `npx -y cartex setup`.
+
+### Open the Interactive Canvas
+
+```bash
+npx -y cartex serve
+```
+
+In **Antigravity**, the Cartex Canvas opens natively inside the side pane via MCP Apps.  
+In **Orca**, you can open the local canvas URL directly inside Orca's embedded browser:
+
+```bash
+orca tab create --url "<url-from-cartex-serve>" --split right --json
+```
+
+---
+
+## Multi-Terminal Support Matrix
+
+| Terminal | MCP Transport | Governance Hooks / Rules | Interactive Canvas |
+| :--- | :--- | :--- | :--- |
+| **Antigravity** | `stdio` (`--app-tools=enabled`) | Native Hooks (`PreToolUse`/`SessionStart`/`Stop`) + Rules + Skill | Native MCP Apps Side Pane |
+| **Claude Code** | `stdio` (`--app-tools=auto`) | Claude Code Hooks (`cartex-hook --host=claude`) + Skill | `npx cartex serve` / read-only `cartex_canvas` URL |
+| **Orca** | `stdio` (`--app-tools=auto`) | Project `.mcp.json` + `.codex/config.toml` + `.agents/skills/cartex/` | `npx cartex serve` + `orca tab create` (dynamic port per worktree) |
+| **Cursor** | `stdio` (`--app-tools=auto`) | `.cursor/mcp.json` + `.cursor/rules/cartex.mdc` + Skill | `npx cartex serve` |
+| **Codex** | `stdio` (`--app-tools=auto`) | `.codex/config.toml` + `.agents/skills/cartex/SKILL.md` | `npx cartex serve` |
+| **VS Code** | `stdio` (`--app-tools=auto`) | `.vscode/mcp.json` (`servers`) + Skill | `npx cartex serve` |
+| **ChatGPT Desktop** | Streamable HTTP (`cartex mcp --transport http`) | Auto-generated Bearer Token + `app-tools` disabled | Local-only `npx cartex serve` (isolated port, never exposed via tunnel) |
+
+---
+
+## Core CLI Commands
+
+```bash
+cartex validate [dir] [--base ref]     # Validate .cartex/ intent graph & detect ID renames
+cartex scan [--dir d]                  # Scan TS/JS, Python, Go, Rust dependencies & reconcile
+cartex verify [node] [--dir d]         # Run verify_cmd probes & update verified maturity
+cartex slice <id> [--dir d]            # Print compact module context slice
+cartex impact <id>[#iface] [--dir d]   # Compute one-hop stale & transitive impact
+cartex infer <repo>                    # Cold-start .cartex/ draft from an existing codebase
+cartex serve [--port 0] [--dir d]      # Launch local HTTP/SSE interactive canvas
+cartex mcp [--transport stdio|http]    # Start Cartex MCP Server
+cartex setup [--target ...] [--dry-run]# Idempotent project-level multi-terminal setup
+```
+
+---
+
+## Development (Monorepo)
+
+```bash
+pnpm install
+pnpm -r build
+pnpm run build:release
+pnpm typecheck
+pnpm test
+pnpm exec cartex validate && pnpm exec cartex scan
+```
+
+## License
+
+[MIT](./LICENSE)

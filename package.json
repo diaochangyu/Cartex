@@ -9,6 +9,7 @@
   },
   "scripts": {
     "graph": "cartex render",
+    "build:release": "node packages/cli/scripts/build-release.mjs",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test"
   },

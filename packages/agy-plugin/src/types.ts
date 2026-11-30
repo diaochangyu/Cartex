@@ -13,6 +13,9 @@ export type AgyHostUiContextRef = McpUiHostContext;
 
 export type HookEventName = "SessionStart" | "PreToolUse" | "PostInvocation" | "Stop";
 
+/** Hook 宿主协议类型：agy（Antigravity camelCase）或 claude（Claude Code snake_case）。 */
+export type HookHostKind = "agy" | "claude";
+
 /** Antigravity Hook 公共 stdin 字段（camelCase，见 agy-customizations/docs/hooks.md）。 */
 export interface HookCommonInput {
   conversationId?: string;

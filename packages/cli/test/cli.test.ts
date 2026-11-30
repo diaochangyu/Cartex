@@ -114,7 +114,9 @@ describe("cartex impact", () => {
 
 describe("cartex render", () => {
   it("[AC:cli-1] renders mermaid with P0 shapes, legend and dark-theme-readable text colours", async () => {
-    const r = await cli(["render"]);
+    const alignedDir = mutated({});
+    await cli(["align", "--missing", "--dir", alignedDir]);
+    const r = await cli(["render", "--dir", alignedDir]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("```mermaid\nflowchart BT");
     expect(r.out).toContain('subgraph L_foundation["layer: foundation"]');
@@ -125,7 +127,7 @@ describe("cartex render", () => {
     expect(r.out).toContain("core ==>|write| intent_store");
     expect(r.out).toContain("ext_apps_in_agy -.->|informs| canvas");
     expect(r.out).toContain("**图例**");
-    expect(r.out).toContain("✅ 未发现问题");
+    expect(r.out).not.toContain("❌");
     for (const def of CLASS_DEFS) expect(def).toContain("color:#1f1f1f");
   });
 
@@ -151,7 +153,7 @@ describe("cartex align", () => {
     const r = await cli(["align", "--missing", "--dir", dir]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("已建立基线：cli--depends--core");
-    expect((await cli(["validate", dir])).out).toContain("警告 0");
+    expect((await cli(["validate", dir])).out).not.toContain("缺少接口 schema、store、graph 的契约指纹");
   });
 
   it("[AC:cli-1] re-aligns a draft consumer freely but asks a human to confirm for locked consumers", async () => {

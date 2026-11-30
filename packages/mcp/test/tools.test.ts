@@ -19,7 +19,11 @@ let client: Client | null = null;
 
 async function setup() {
   fixture = createFixtureRepo();
-  const { server, runtime } = createCartexMcpServer({ cartexDir: fixture.cartexDir, repoRoot: fixture.repoRoot });
+  const { server, runtime } = createCartexMcpServer({
+    cartexDir: fixture.cartexDir,
+    repoRoot: fixture.repoRoot,
+    appToolsMode: "enabled",
+  });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   client = new Client({ name: "test-client", version: "0.0.1" });
@@ -660,6 +664,7 @@ describe("MCP roots/list workspace auto-discovery", () => {
       const { server, runtime } = createCartexMcpServer({
         cartexDir: emptyCwd,
         allowDynamicRoots: true,
+        appToolsMode: "enabled",
       });
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       await server.connect(serverTransport);
@@ -724,6 +729,7 @@ describe("MCP roots/list workspace auto-discovery", () => {
         cartexDir: emptyCwd,
         allowDynamicRoots: true,
         activeWorkspaceFile: pointerFile,
+        appToolsMode: "enabled",
       });
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       await server.connect(serverTransport);

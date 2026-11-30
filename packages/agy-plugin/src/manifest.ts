@@ -4,6 +4,7 @@ import { extname, isAbsolute, join, normalize } from "node:path";
 import type { PluginValidationResult } from "./types.ts";
 
 export const PLUGIN_BUNDLE_REL_DIR = "dist/plugin";
+export const CLAUDE_PLUGIN_BUNDLE_REL_DIR = "dist/claude-plugin";
 
 /** Antigravity plugin.json 严格允许的顶层字段集合（未知字段会被宿主静默丢弃）。 */
 export const PLUGIN_ALLOWED_FIELDS = new Set<string>([
@@ -107,9 +108,9 @@ export function validatePluginBundle(pluginDir: string): PluginValidationResult 
       if (
         !Array.isArray(args) ||
         args.length === 0 ||
-        !args.some((a) => typeof a === "string" && a.endsWith("bin/server.mjs"))
+        !args.some((a) => typeof a === "string" && (a.endsWith("bin/server.mjs") || a.endsWith("bin/launch-server.mjs")))
       ) {
-        errors.push(`mcp_config.json 的 mcpServers.cartex.args 必须包含指向 bin/server.mjs 的参数`);
+        errors.push(`mcp_config.json 的 mcpServers.cartex.args 必须包含指向 bin/server.mjs 或 bin/launch-server.mjs 的参数`);
       }
     }
   }
@@ -172,7 +173,7 @@ export function validatePluginBundle(pluginDir: string): PluginValidationResult 
   }
 
   // 6. bin/ 打包产物与运行时 package.json（ADR-0018 #4）
-  for (const rel of ["bin/hook.mjs", "bin/server.mjs", "bin/canvas.html"]) {
+  for (const rel of ["bin/hook.mjs", "bin/server.mjs", "bin/launch-server.mjs", "bin/canvas.html"]) {
     const full = join(pluginDir, rel);
     if (!existsSync(full) || !statSync(full).isFile() || statSync(full).size === 0) {
       errors.push(`缺少非空打包产物：${rel}`);
@@ -184,6 +185,79 @@ export function validatePluginBundle(pluginDir: string): PluginValidationResult 
     const deps = runtimePkg.dependencies as Record<string, unknown> | undefined;
     if (!deps || typeof deps["oxc-parser"] !== "string") {
       errors.push(`dist/plugin/package.json 必须声明运行时依赖 oxc-parser（ADR-0018 #4）`);
+    }
+  }
+
+  return { valid: errors.length === 0, errors, warnings };
+}
+
+/** 校验构建后的 Claude Code 原生插件目录（`packages/agy-plugin/dist/claude-plugin/`）。 */
+export function validateClaudePluginBundle(pluginDir: string): PluginValidationResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  if (!existsSync(pluginDir) || !statSync(pluginDir).isDirectory()) {
+    return { valid: false, errors: [`Claude 插件目录不存在：${pluginDir}`], warnings };
+  }
+
+  const manifest = readJsonFile(join(pluginDir, ".claude-plugin", "plugin.json"), errors, ".claude-plugin/plugin.json");
+  if (manifest) {
+    if (typeof manifest.name !== "string" || !KEBAB_CASE_RE.test(manifest.name)) {
+      errors.push(`.claude-plugin/plugin.json 的 name 必须是小写 kebab-case 字符串`);
+    }
+    if (typeof manifest.description !== "string" || manifest.description.trim().length === 0) {
+      errors.push(`.claude-plugin/plugin.json 缺少非空 description`);
+    }
+  }
+
+  const mcpJson = readJsonFile(join(pluginDir, ".mcp.json"), errors, ".mcp.json");
+  if (mcpJson) {
+    const servers = mcpJson.mcpServers as Record<string, unknown> | undefined;
+    const cartex = servers?.cartex as Record<string, unknown> | undefined;
+    const args = cartex?.args;
+    if (!cartex || cartex.command !== "node" || !Array.isArray(args)) {
+      errors.push(`.mcp.json 必须声明 mcpServers.cartex (command: "node", args: [...])`);
+    } else if (!args.some((a) => typeof a === "string" && a.includes("${CLAUDE_PLUGIN_ROOT}") && a.endsWith("bin/launch-server.mjs"))) {
+      errors.push(`.mcp.json 的 args 必须通过 \${CLAUDE_PLUGIN_ROOT}/bin/launch-server.mjs 启动`);
+    }
+  }
+
+  const hooksJson = readJsonFile(join(pluginDir, "hooks", "hooks.json"), errors, "hooks/hooks.json");
+  if (hooksJson) {
+    const hooksObj = hooksJson.hooks as Record<string, unknown> | undefined;
+    if (!hooksObj || typeof hooksObj !== "object" || Array.isArray(hooksObj)) {
+      errors.push(`hooks/hooks.json 顶层必须包含 hooks 对象`);
+    } else {
+      const serialized = JSON.stringify(hooksObj);
+      if (!Array.isArray(hooksObj.SessionStart) || hooksObj.SessionStart.length === 0) {
+        errors.push(`hooks/hooks.json 缺少 SessionStart`);
+      }
+      if (!Array.isArray(hooksObj.PreToolUse) || hooksObj.PreToolUse.length === 0) {
+        errors.push(`hooks/hooks.json 缺少 PreToolUse`);
+      }
+      if (!serialized.includes("${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs")) {
+        errors.push(`hooks/hooks.json 命令必须使用 \${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs`);
+      }
+    }
+  }
+
+  const skillPath = join(pluginDir, "skills", "cartex", "SKILL.md");
+  if (!existsSync(skillPath) || !statSync(skillPath).isFile()) {
+    errors.push(`缺少必需文件：skills/cartex/SKILL.md`);
+  }
+
+  for (const rel of ["bin/hook.mjs", "bin/server.mjs", "bin/launch-server.mjs", "bin/canvas.html"]) {
+    const full = join(pluginDir, rel);
+    if (!existsSync(full) || !statSync(full).isFile() || statSync(full).size === 0) {
+      errors.push(`缺少非空打包产物：${rel}`);
+    }
+  }
+
+  const runtimePkg = readJsonFile(join(pluginDir, "package.json"), errors, "package.json");
+  if (runtimePkg) {
+    const deps = runtimePkg.dependencies as Record<string, unknown> | undefined;
+    if (!deps || typeof deps["oxc-parser"] !== "string") {
+      errors.push(`dist/claude-plugin/package.json 必须声明运行时依赖 oxc-parser`);
     }
   }
 

@@ -30,6 +30,20 @@ import { CANVAS_RESOURCE_URI } from "./resource.ts";
 import { computeMilestoneProgress, projectShouldBeStale, type CartexRuntime } from "./state.ts";
 import { ProposalOpSchema } from "./types.ts";
 import { runVerify, syncStalePropagation } from "./verify.ts";
+import { openBrowserUrl, type WebCanvasServerHandle } from "./web-canvas.ts";
+
+export interface ModelToolsCanvasOptions {
+  /** 是否在 cartex_canvas 工具元数据中声明 ui:// 资源（appToolsMode === "disabled" 时为 false）。 */
+  attachUiMeta: boolean;
+  /** 当前连接是否已启用原生 MCP Apps 画布能力。 */
+  isAppToolsEnabled: () => boolean;
+  /** 非 MCP-App 宿主是否允许惰性拉起本地只读 Web 画布（HTTP MCP 强制为 false）。 */
+  webCanvasFallback: boolean;
+  /** 惰性获取本地 Web 画布句柄（生命周期由 server 管理）。 */
+  ensureWebCanvas?: () => Promise<WebCanvasServerHandle>;
+  /** 是否由服务端直接在本机浏览器打开 writeUrl（绝不向模型回显 writeToken）。 */
+  openBrowserOnCanvas?: boolean;
+}
 
 function errResult(e: unknown) {
   const msg = e instanceof Error ? e.message : String(e);
@@ -108,7 +122,11 @@ function assertInitialized(runtime: CartexRuntime): void {
   }
 }
 
-export function registerModelTools(server: McpServer, runtime: CartexRuntime): void {
+export function registerModelTools(
+  server: McpServer,
+  runtime: CartexRuntime,
+  canvasOptions?: ModelToolsCanvasOptions,
+): void {
   // 1. cartex_overview
   server.registerTool(
     "cartex_overview",
@@ -602,35 +620,66 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
   );
 
   // 7. cartex_canvas
+  const attachUiMeta = canvasOptions?.attachUiMeta ?? true;
   server.registerTool(
     "cartex_canvas",
     {
       title: "Cartex 画布",
-      description: "打开或聚焦 Cartex 架构画布（侧边栏 / 全页视图）。可选传入 focus（节点 ID）和 mode（视图模式）。",
+      description: "打开或聚焦 Cartex 架构画布（侧边栏 / 全页视图 / 本地只读 Web 预览）。可选传入 focus（节点 ID）和 mode（视图模式）。",
       inputSchema: {
         focus: NodeIdSchema.optional(),
         mode: z.enum(["overview", "impact", "diff", "proposals"]).optional(),
       },
-      _meta: {
-        ui: { resourceUri: CANVAS_RESOURCE_URI },
-        "com.google.antigravity/ui": {
-          entrypoints: [
-            { type: "aux_pane", title: "Cartex" },
-            { type: "global", title: "Cartex" },
-          ],
-        },
-      },
+      ...(attachUiMeta
+        ? {
+            _meta: {
+              ui: { resourceUri: CANVAS_RESOURCE_URI },
+              "com.google.antigravity/ui": {
+                entrypoints: [
+                  { type: "aux_pane", title: "Cartex" },
+                  { type: "global", title: "Cartex" },
+                ],
+              },
+            },
+          }
+        : {}),
     },
     async ({ focus, mode }) => {
       try {
         await runtime.waitForReady();
         const focusReq = runtime.setFocus(focus ?? null, mode ?? "overview");
         const version = runtime.getVersion();
+
+        // 非 MCP-App 宿主降级处理（ADR-0019）：绝不向 LLM 回传 writeToken
+        const appEnabled = canvasOptions ? canvasOptions.isAppToolsEnabled() : true;
+        let webUrl: string | undefined;
+        let readOnly: boolean | undefined;
+        let fallbackHint = "";
+        if (!appEnabled) {
+          if (canvasOptions?.webCanvasFallback && canvasOptions.ensureWebCanvas) {
+            const handle = await canvasOptions.ensureWebCanvas();
+            webUrl = handle.readUrl;
+            readOnly = true;
+            if (canvasOptions.openBrowserOnCanvas) {
+              openBrowserUrl(handle.writeUrl);
+            }
+            fallbackHint = [
+              `只读画布预览（可直接在浏览器或 Orca 嵌入式浏览器打开）：${handle.readUrl}`,
+              "如需审批提议、锁定模块或写入批注（人权治理），请在本地仓库终端运行：npx cartex serve",
+            ].join("\n");
+          } else {
+            fallbackHint = "当前连接未启用内嵌画布；请在本地仓库终端运行 `npx cartex serve` 打开交互画布。";
+          }
+        }
+
         if (!runtime.isInitialized()) {
           const summary = [
             `Cartex 画布已就绪（version ${version}）：当前工作区（${runtime.repoRoot}）尚未初始化 .cartex/ 意图图`,
             '请在对话中调用 cartex_infer(action: "prepare") → cartex_infer(action: "apply") 完成冷启动建图。',
-          ].join("\n");
+            fallbackHint,
+          ]
+            .filter(Boolean)
+            .join("\n");
           const structured = {
             focus: focusReq.focus,
             mode: focusReq.mode,
@@ -638,6 +687,8 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
             nodeCount: 0,
             edgeCount: 0,
             pendingProposals: 0,
+            ...(webUrl !== undefined ? { webUrl } : {}),
+            ...(readOnly !== undefined ? { readOnly } : {}),
           } satisfies McpModelToolProtocol["cartex_canvas"]["output"];
           return { content: [{ type: "text", text: summary }], structuredContent: structured };
         }
@@ -647,6 +698,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
           `Cartex 画布已就绪（version ${version}）：节点 ${graph.nodes.size}，依赖 ${graph.edges.size}，待审提议 ${pendingCount}`,
           focusReq.focus ? `聚焦节点：${focusReq.focus}` : "",
           `视图模式：${focusReq.mode}`,
+          fallbackHint,
         ]
           .filter(Boolean)
           .join("\n");
@@ -657,6 +709,8 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
           nodeCount: graph.nodes.size,
           edgeCount: graph.edges.size,
           pendingProposals: pendingCount,
+          ...(webUrl !== undefined ? { webUrl } : {}),
+          ...(readOnly !== undefined ? { readOnly } : {}),
         } satisfies McpModelToolProtocol["cartex_canvas"]["output"];
 
         return {

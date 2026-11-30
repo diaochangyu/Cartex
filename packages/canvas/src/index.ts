@@ -3,6 +3,7 @@ export const CANVAS_BUNDLE_REL_PATH = "packages/canvas/dist/canvas.html";
 
 export { CartexCanvasApp, type CartexCanvasAppProps } from "./App.tsx";
 export { McpAppHostBridge } from "./bridge/mcp-app.ts";
+export { WebHostBridge } from "./bridge/web.ts";
 export { MockHostBridge, type RecordedHostAction } from "./bridge/mock.ts";
 export type {
   AppConfirmCriterionInput,

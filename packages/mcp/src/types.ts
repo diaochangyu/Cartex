@@ -4,6 +4,7 @@ import {
   LocalIdSchema,
   NodeIdSchema,
   NoteTargetSchema,
+  type AppToolsMode,
   type CanvasMode,
   type CanvasState,
   type CoverageMatrix,
@@ -25,9 +26,11 @@ import {
   type SetMaturityResult,
   type VerifyNodeOutcome,
   type VerifyRunResult,
+  type WebCanvasClientConfig,
 } from "@cartex/core";
 
 export type {
+  AppToolsMode,
   CanvasMode,
   CanvasState,
   CoverageMatrix,
@@ -49,6 +52,7 @@ export type {
   SetMaturityResult,
   VerifyNodeOutcome,
   VerifyRunResult,
+  WebCanvasClientConfig,
 };
 
 export const PROPOSAL_ID_PATTERN = /^prop-[a-z0-9-]+$/;
@@ -122,4 +126,12 @@ export interface CartexServerOptions {
   allowDynamicRoots?: boolean;
   /** 可选活跃工作区指针文件路径（由 Antigravity Hooks 写入，供不支持 `roots/list` 的宿主动态发现工作区）。 */
   activeWorkspaceFile?: string;
+  /** 跨宿主人权工具（cartex_app_*）注册策略：默认 "auto"（Fail-Closed，仅识别 MCP Apps UI 能力时解锁）。 */
+  appToolsMode?: AppToolsMode;
+  /** 非 MCP-App 宿主调用 cartex_canvas 时是否惰性拉起本地只读 Web 画布（默认 true；HTTP MCP 强制 false）。 */
+  webCanvasFallback?: boolean;
+  /** 非 MCP-App 宿主调用 cartex_canvas 时是否由服务端直接打开本机浏览器（不向模型回传 writeToken；默认 false）。 */
+  openBrowserOnCanvas?: boolean;
+  /** 可选复用的 CartexRuntime 实例（供 Streamable HTTP 多会话池共享状态）。 */
+  runtime?: unknown;
 }

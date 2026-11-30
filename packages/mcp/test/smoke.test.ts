@@ -68,7 +68,7 @@ describe("ui:// resource & esbuild stdio smoke test", () => {
 
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [DIST_SERVER, `--dir=${fixture.cartexDir}`],
+      args: [DIST_SERVER, `--dir=${fixture.cartexDir}`, "--app-tools=enabled"],
       cwd: fixture.repoRoot,
     });
     const client = new Client({ name: "smoke-client", version: "0.0.1" });
@@ -124,7 +124,7 @@ describe("ui:// resource & esbuild stdio smoke test", () => {
       // 模拟全局插件：即使启动 cwd 恰好位于 repoA，不传 --dir 时仍允许通过 roots/list 切换至 repoB
       const transport = new StdioClientTransport({
         command: process.execPath,
-        args: [DIST_SERVER],
+        args: [DIST_SERVER, "--app-tools=enabled"],
         cwd: repoA.repoRoot,
         env: cleanEnv,
       });

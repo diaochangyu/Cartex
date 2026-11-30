@@ -9,6 +9,21 @@ import type { RenameSuspect } from "./renames.ts";
 import type { CartexEdge, CartexNode, Maturity, NodeId, Note, NoteTarget, System } from "./schema.ts";
 import type { ContextSlice } from "./slice.ts";
 
+/** 跨宿主人权治理工具（cartex_app_*）的注册与启用策略（ADR-0019）。 */
+export type AppToolsMode = "auto" | "enabled" | "disabled";
+
+/** 本地 HTTP/SSE Web 画布服务端注入至前端的配置对象。 */
+export interface WebCanvasClientConfig {
+  /** 当前浏览器会话使用的认证 Token（readToken 或 writeToken）。 */
+  token: string;
+  /** 本地画布基础 URL（例如 `http://127.0.0.1:51234`）。 */
+  baseUrl: string;
+  /** 是否处于只读模式（`readToken` 时为 `true`，禁用全部写操作）。 */
+  readOnly: boolean;
+  /** 服务端实际监听端口（用于按端口隔离 sessionStorage / Cookie）。 */
+  port: number;
+}
+
 /** 提议生效区域：draft 先生效后审，locked 先审后生效（ADR-0007）。 */
 export type ProposalZone = "draft" | "locked";
 
@@ -297,6 +312,10 @@ export interface McpModelToolProtocol {
       edgeCount?: number;
       pendingProposals?: number;
       state?: CanvasState;
+      /** 非 MCP-App 宿主降级时返回的本地只读 Web 画布 URL（绝不含 writeToken）。 */
+      webUrl?: string;
+      /** 当提供 webUrl 时标明该链接是否为只读模式。 */
+      readOnly?: boolean;
     };
   };
   cartex_infer: {

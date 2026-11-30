@@ -5,3 +5,4 @@ dist/
 **/.cartex/.runtime/
 .agents/plugins/
 .cache/
+*.tgz

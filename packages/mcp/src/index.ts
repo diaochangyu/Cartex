@@ -2,11 +2,31 @@
 export {
   APP_TOOL_NAMES,
   MODEL_TOOL_NAMES,
+  clientSupportsMcpAppsUi,
   createCartexMcpServer,
+  startStdioMcpServer,
   type CartexMcpInstance,
 } from "./server.ts";
-export { APP_ONLY_META, registerAppTools } from "./tools-app.ts";
-export { registerModelTools } from "./tools-model.ts";
+export {
+  APP_ONLY_META,
+  READONLY_APP_TOOL_NAMES,
+  executeAppTool,
+  registerAppTools,
+  type AppToolCallResult,
+} from "./tools-app.ts";
+export { registerModelTools, type ModelToolsCanvasOptions } from "./tools-model.ts";
+export {
+  openBrowserUrl,
+  safeTokenEqual,
+  startWebCanvasServer,
+  type WebCanvasServerHandle,
+  type WebCanvasServerOptions,
+} from "./web-canvas.ts";
+export {
+  startHttpMcpServer,
+  type HttpMcpServerHandle,
+  type HttpMcpServerOptions,
+} from "./http-mcp.ts";
 export {
   CANVAS_MIME_TYPE,
   CANVAS_RESOURCE_URI,
@@ -52,9 +72,11 @@ export {
   ProposeInputSchema,
   ReviewProposalInputSchema,
   SetMaturityInputSchema,
+  type AppToolsMode,
   type CartexServerOptions,
   type ProposeResult,
   type ReviewProposalResult,
   type SetMaturityResult,
   type VerifyRunResult,
+  type WebCanvasClientConfig,
 } from "./types.ts";

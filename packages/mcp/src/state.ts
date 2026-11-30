@@ -1,6 +1,6 @@
 // MCP Server 运行时状态：定位 .cartex/、维护单调版本号、槽位级布局合并、纯只读画布投影与画布在场自动重扫。
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -459,6 +459,10 @@ export class CartexRuntime {
     return join(this.cartexDir, ".runtime", "ui-state.json");
   }
 
+  get focusPath(): string {
+    return join(this.cartexDir, ".runtime", "focus.json");
+  }
+
   hasPersonalLayoutOverride(): boolean {
     return existsSync(this.personalLayoutPath);
   }
@@ -490,9 +494,54 @@ export class CartexRuntime {
     return this._version;
   }
 
+  private readDiskFocus(): FocusRequest | undefined {
+    if (!existsSync(this.focusPath)) return undefined;
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(this.focusPath, "utf8"));
+      if (!isPlainObject(parsed)) return undefined;
+      const seq = parsed.seq;
+      const focus = parsed.focus;
+      const mode = parsed.mode;
+      if (
+        typeof seq !== "number" ||
+        !Number.isFinite(seq) ||
+        (focus !== null && typeof focus !== "string") ||
+        (mode !== "overview" && mode !== "impact" && mode !== "diff" && mode !== "proposals")
+      ) {
+        return undefined;
+      }
+      return { seq, focus, mode };
+    } catch {
+      return undefined;
+    }
+  }
+
+  getFocusRequest(): FocusRequest | undefined {
+    const disk = this.readDiskFocus();
+    if (!disk) return this._focusRequest;
+    if (!this._focusRequest || disk.seq > this._focusRequest.seq) {
+      this._focusRequest = disk;
+      this._focusSeq = Math.max(this._focusSeq, disk.seq);
+    }
+    return this._focusRequest;
+  }
+
   setFocus(focus: NodeId | null, mode: CanvasMode): FocusRequest {
-    this._focusSeq += 1;
+    const disk = this.readDiskFocus();
+    const baseSeq = Math.max(this._focusSeq, disk?.seq ?? 0, Date.now());
+    this._focusSeq = baseSeq + 1;
     this._focusRequest = { seq: this._focusSeq, focus, mode };
+    if (this.isInitialized()) {
+      try {
+        const runtimeDir = join(this.cartexDir, ".runtime");
+        mkdirSync(runtimeDir, { recursive: true });
+        const tmp = `${this.focusPath}.${process.pid}.tmp`;
+        writeFileSync(tmp, `${JSON.stringify(this._focusRequest)}\n`, "utf8");
+        renameSync(tmp, this.focusPath);
+      } catch {
+        // 跨进程聚焦写入失败不影响内存态主流程
+      }
+    }
     this.bumpVersion();
     return this._focusRequest;
   }
@@ -711,6 +760,7 @@ export class CartexRuntime {
   /** 纯只读构建画布状态：绝不隐式写 `.cartex/nodes/*.yaml`，在内存克隆图上将 `shouldBeStale` 投影为 `stale` 后再算对账与里程碑。 */
   buildCanvasState(): CanvasState {
     const headSha = readGitHeadSha(this.repoRoot);
+    const focusRequest = this.getFocusRequest();
     if (!this.isInitialized()) {
       const version = this.getVersion();
       return {
@@ -735,7 +785,7 @@ export class CartexRuntime {
         proposals: [],
         layout: {},
         issues: [],
-        ...(this._focusRequest ? { focusRequest: this._focusRequest } : {}),
+        ...(focusRequest ? { focusRequest } : {}),
         ...(headSha ? { headSha } : {}),
       };
     }
@@ -770,7 +820,7 @@ export class CartexRuntime {
       proposals: this.listProposals(),
       layout: this.readLayout(),
       issues: [...readIssues, ...valIssues],
-      ...(this._focusRequest ? { focusRequest: this._focusRequest } : {}),
+      ...(focusRequest ? { focusRequest } : {}),
       ...(headSha ? { headSha } : {}),
       ...(this._realityStale ? { realityStale: true } : {}),
       hasPersonalLayoutOverride: this.hasPersonalLayoutOverride(),

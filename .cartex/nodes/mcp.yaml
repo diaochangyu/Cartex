@@ -16,24 +16,24 @@ docs: []
 interfaces:
   - id: model-tools
     level: L2
-    summary: cartex_overview / slice / impact / propose / note / verify / canvas（AI
-      可调用，受区域与权限边界约束）
+    summary: cartex_overview / slice / impact / propose / note / verify / canvas /
+      infer（AI 可调用，受区域与权限边界约束）
     contract: contracts/mcp/model-tools.ts
   - id: app-tools
     level: L2
     summary: "仅画布可调用（visibility: [app]）：cartex_app_get_state / review_proposal /
       set_maturity / confirm_criterion / update_note / save_layout /
-      mark_reviewed"
+      mark_reviewed / list_history / get_snapshot / refresh_reality / verify"
     contract: contracts/mcp/app-tools.ts
 criteria:
   - id: mcp-1
-    text: 7 个 AI 工具（overview / slice / impact / propose / note / verify /
-      canvas）均可正常调用；AI 试图直接锁定、变绿、关闭批注、改 ID 或违反规则时一律被拒绝
+    text: 8 个 AI 工具（overview / slice / impact / propose / note / verify / canvas /
+      infer）均可正常调用；AI 试图直接锁定、变绿、关闭批注、改 ID、违反规则或越权覆盖受保护意图图时一律被拒绝
     confirmed: true
   - id: mcp-2
     text: 仅画布可调用工具全部携带
-      _meta.ui.visibility=[app]，支持审阅提议（全部/部分批准、驳回、一键撤回）、锁定/解冻/废弃/确认无影响、确认条款、批注生命周期、保存
-      layout.json 与增量版本号轮询
+      _meta.ui.visibility=[app]，支持审阅提议（全部/部分批准、驳回、一键撤回）、锁定/解冻/废弃/确认无影响、确认条款、批注生命周期、个人/共享布局分离保存、增量版本号轮询、Git
+      历史时间轴只读查询与按需刷新现实图
     confirmed: true
   - id: mcp-3
     text: 提议按区域生效与哈希基线校验：仅涉 draft 先生效后审并支持一键撤回；涉及 locked/契约/规则/data/external 存

@@ -15,9 +15,11 @@
     "@cartex/core": "workspace:*",
     "@cartex/probes": "workspace:*",
     "@cartex/infer": "workspace:*",
-    "@cartex/eval": "workspace:*"
+    "@cartex/eval": "workspace:*",
+    "@cartex/mcp": "workspace:*"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "vitest": "^5.1.2"
   }
 }

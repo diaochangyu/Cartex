@@ -16,8 +16,8 @@ docs: []
 interfaces:
   - id: scan
     level: L2
-    summary: 扫描仓库：导出确定性的文件级扫描 scanFileGraph，并按 paths
-      认领文件汇总为模块级现实依赖、穿透记录与未归属文件（RealityGraph）
+    summary: 多语言 LanguageProbe SPI（内置 TS/JS、Python、Go、Rust 及外部扩展口）：导出
+      scanFileGraph、claimFiles、scan 与统一 isTestFile
     contract: contracts/probes/scan.ts
   - id: verify
     level: L2

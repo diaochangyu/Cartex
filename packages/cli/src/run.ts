@@ -4,12 +4,20 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { emitEvalTasks, renderEvalMarkdown, runEval, scoreEvalTasks } from "@cartex/eval";
 import { applyInferRefinement, inferRepo, prepareInferTask } from "@cartex/infer";
+import {
+  CartexRuntime,
+  openBrowserUrl,
+  startHttpMcpServer,
+  startStdioMcpServer,
+  startWebCanvasServer,
+} from "@cartex/mcp";
 import { scan, verify, writeCoverageSnapshot, writeRealitySnapshot } from "@cartex/probes";
 import {
   CartexError,
   IntentStore,
   detectRenames,
   reconcile,
+  type AppToolsMode,
   type CoverageMatrix,
   type Diff,
   type Issue,
@@ -26,6 +34,7 @@ import {
 } from "@cartex/core";
 import { baseNodeFiles, currentNodeFiles } from "./git.ts";
 import { renderGraphMarkdown } from "./render.ts";
+import { runSetup, type SetupTarget } from "./setup.ts";
 
 export interface CliIO {
   out: (text: string) => void;
@@ -55,7 +64,13 @@ export const USAGE = `用法：
   cartex infer <repo> [--out dir] [--emit-task file | --apply file] [--json]
                                             反向生成 .cartex/ 草稿，或导出/应用宿主 Agent 精化任务包
   cartex eval <repo> [--cartex dir] [--emit-tasks dir | --score dir] [--commits n] [--json]
-                                            运行三层自动评测，或导出独立盲测任务包/判分汇总`;
+                                            运行三层自动评测，或导出独立盲测任务包/判分汇总
+  cartex serve [--port 0] [--no-open] [--dir d]
+                                            启动本地 Web 交互画布（含一次性人权治理 Token）
+  cartex mcp [--transport stdio|http] [--port 3847] [--token s] [--app-tools auto|enabled|disabled] [--dir d]
+                                            启动 Cartex MCP Server（默认 stdio；http 供 ChatGPT 桌面版接入）
+  cartex setup [--project | --target claude|cursor|codex|vscode|orca|chatgpt|all] [--dry-run] [--dir d]
+                                            幂等生成项目级多终端 MCP / Skill / 规则配置`;
 
 /** 从 cwd 向上查找 `.cartex/`；找不到时返回 cwd/.cartex。 */
 export function findCartexDir(cwd: string): string {
@@ -151,6 +166,17 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         "emit-tasks": { type: "string" },
         score: { type: "string" },
         commits: { type: "string" },
+        port: { type: "string" },
+        transport: { type: "string" },
+        token: { type: "string" },
+        "allow-unauthenticated": { type: "boolean", default: false },
+        "app-tools": { type: "string" },
+        "no-open": { type: "boolean", default: false },
+        "open-browser": { type: "boolean", default: false },
+        "canvas-html": { type: "string" },
+        project: { type: "boolean", default: false },
+        target: { type: "string" },
+        "dry-run": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -357,6 +383,129 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
           : await runEval(repoRoot, { ...cartexOpt, commitLimit });
         io.out(values.json ? JSON.stringify(report, null, 2) : renderEvalMarkdown(report));
         return report.l1.passed ? 0 : 1;
+      }
+      case "serve": {
+        const dir = dirOf(positionals[0] ?? values.dir);
+        const port = values.port !== undefined ? Number.parseInt(values.port, 10) : 0;
+        if (!Number.isFinite(port) || port < 0 || port > 65535) {
+          io.err(`--port 必须是 0~65535 的整数`);
+          return 2;
+        }
+        const canvasHtmlPath = values["canvas-html"] ?? process.env.CARTEX_CANVAS_HTML;
+        const runtime = new CartexRuntime(dir, undefined, canvasHtmlPath);
+        const handle = await startWebCanvasServer(runtime, { port });
+        io.out(`Cartex Web 画布已启动（本地回环，人权治理链接）：`);
+        io.out(`  ${handle.writeUrl}`);
+        io.out(`只读预览链接（安全分享/Orca 嵌入预览）：`);
+        io.out(`  ${handle.readUrl}`);
+        io.out(`按 Ctrl+C 停止服务。`);
+        if (!values["no-open"] && process.env.CARTEX_NO_OPEN !== "1") {
+          openBrowserUrl(handle.writeUrl);
+        }
+        await new Promise<void>((resolveStop) => {
+          const onSignal = () => {
+            process.removeListener("SIGINT", onSignal);
+            process.removeListener("SIGTERM", onSignal);
+            void handle.close().finally(resolveStop);
+          };
+          process.on("SIGINT", onSignal);
+          process.on("SIGTERM", onSignal);
+        });
+        return 0;
+      }
+      case "mcp": {
+        const explicitDir = positionals[0] ?? values.dir ?? process.env.CARTEX_DIR;
+        const dir = explicitDir ? resolve(io.cwd, explicitDir) : findCartexDir(io.cwd);
+        const transport = (values.transport ?? process.env.CARTEX_MCP_TRANSPORT ?? "stdio").toLowerCase();
+        if (transport === "http") {
+          const port = values.port !== undefined ? Number.parseInt(values.port, 10) : 3847;
+          if (!Number.isFinite(port) || port < 0 || port > 65535) {
+            io.err(`--port 必须是 0~65535 的整数`);
+            return 2;
+          }
+          const token = values.token ?? process.env.CARTEX_HTTP_TOKEN;
+          const handle = await startHttpMcpServer({
+            cartexDir: dir,
+            port,
+            ...(token !== undefined ? { token } : {}),
+            allowUnauthenticated: Boolean(values["allow-unauthenticated"]),
+          });
+          io.err(`Cartex Streamable HTTP MCP Server listening on ${handle.endpointUrl}`);
+          if (handle.authToken) {
+            io.err(`Authorization: Bearer ${handle.authToken}`);
+          } else {
+            io.err("WARNING: Running without Bearer token (--allow-unauthenticated). Do NOT expose via public tunnel!");
+          }
+          io.err("Human governance canvas (local-only, isolated port): run `npx cartex serve`");
+          await new Promise<void>((resolveStop) => {
+            const onSignal = () => {
+              process.removeListener("SIGINT", onSignal);
+              process.removeListener("SIGTERM", onSignal);
+              void handle.close().finally(resolveStop);
+            };
+            process.on("SIGINT", onSignal);
+            process.on("SIGTERM", onSignal);
+          });
+          return 0;
+        }
+        const rawMode = values["app-tools"] ?? process.env.CARTEX_APP_TOOLS;
+        const appToolsMode: AppToolsMode =
+          rawMode === "enabled" || rawMode === "disabled" || rawMode === "auto" ? rawMode : "auto";
+        const canvasHtmlPath = values["canvas-html"] ?? process.env.CARTEX_CANVAS_HTML;
+        const instance = await startStdioMcpServer({
+          cartexDir: dir,
+          allowDynamicRoots: explicitDir === undefined,
+          appToolsMode,
+          openBrowserOnCanvas: Boolean(values["open-browser"]),
+          ...(canvasHtmlPath !== undefined ? { canvasHtmlPath } : {}),
+        });
+        await new Promise<void>((resolveStop) => {
+          const onSignal = () => {
+            process.removeListener("SIGINT", onSignal);
+            process.removeListener("SIGTERM", onSignal);
+            void instance.close().finally(resolveStop);
+          };
+          process.on("SIGINT", onSignal);
+          process.on("SIGTERM", onSignal);
+        });
+        return 0;
+      }
+      case "setup": {
+        const VALID_TARGETS = new Set<SetupTarget>([
+          "project",
+          "claude",
+          "cursor",
+          "codex",
+          "vscode",
+          "orca",
+          "chatgpt",
+          "all",
+        ]);
+        const targetRaw = values.target ?? (values.project ? "project" : "project");
+        if (!VALID_TARGETS.has(targetRaw as SetupTarget)) {
+          io.err(`不支持的 --target：${targetRaw}（可选：project, claude, cursor, codex, vscode, orca, chatgpt, all）`);
+          return 2;
+        }
+        const repoRoot = values.dir ? resolve(io.cwd, values.dir) : io.cwd;
+        const res = runSetup(repoRoot, targetRaw as SetupTarget, { dryRun: Boolean(values["dry-run"]) });
+        if (values.json) {
+          io.out(JSON.stringify(res, null, 2));
+        } else {
+          io.out(`${res.dryRun ? "[dry-run] " : ""}Cartex 多终端配置（target: ${res.target}，目录: ${res.repoRoot}）：`);
+          if (res.files.length === 0) {
+            io.out("  （无文件写入）");
+          } else {
+            for (const f of res.files) {
+              const tag = f.action === "create" ? "新增" : f.action === "update" ? "更新" : "未变更";
+              io.out(`  - [${tag}] ${f.relPath}`);
+            }
+          }
+          for (const note of res.notes) {
+            io.out("");
+            io.out(note);
+          }
+        }
+        return 0;
       }
       default:
         io.err(`未知命令 ${command}\n\n${USAGE}`);

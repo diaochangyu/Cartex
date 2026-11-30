@@ -28,9 +28,15 @@ export interface HostCapabilities {
 }
 
 export interface HostBridge {
-  readonly mode: "mcp-app" | "mock";
+  readonly mode: "mcp-app" | "web" | "mock";
+  /** Web 只读链接（readToken）时为 true，UI 禁用全部治理写按钮。 */
+  readonly readOnly?: boolean;
   connect(): Promise<void>;
   getCapabilities?(): HostCapabilities;
+  /** 当 SSE 实时推送通道处于活跃状态时返回 true，供 UI 跳过冗余 2s 轮询。 */
+  isPushConnected?(): boolean;
+  /** 订阅桥接层发出的非错误提示（如 Web 模式剪贴板复制成功 Toast）。 */
+  onNotice?(cb: (message: string) => void): () => void;
   getState(sinceVersion?: number): Promise<AppGetStateOutput>;
   reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput>;
   setMaturity(input: AppSetMaturityInput): Promise<AppSetMaturityOutput>;

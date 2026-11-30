@@ -1,7 +1,9 @@
 // @cartex/agy-plugin 的唯一对外入口。其他包只能引用这里导出的内容。
 export {
+  CLAUDE_PLUGIN_BUNDLE_REL_DIR,
   PLUGIN_ALLOWED_FIELDS,
   PLUGIN_BUNDLE_REL_DIR,
+  validateClaudePluginBundle,
   validatePluginBundle,
 } from "./manifest.ts";
 export {
@@ -36,6 +38,7 @@ export type {
   HookCommonInput,
   HookEdgeSummary,
   HookEventName,
+  HookHostKind,
   HookInterfaceSummary,
   HookNodeSummary,
   HookOutput,

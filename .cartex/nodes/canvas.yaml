@@ -33,8 +33,8 @@ criteria:
       聚焦联动、上下文胶囊（updateModelContext）、本会话/新会话派发与打开文件
     confirmed: true
   - id: canvas-4
-    text: 治理面板完整对接 7 个
-      app-tools：提议审阅（全部/部分批准、驳回、一键撤回）、锁定/解冻/废弃/确认无影响、条款确认、批注生命周期与保存布局
+    text: 治理面板完整对接全部 10 个
+      app-tools：提议审阅、成熟度切换、条款确认、批注生命周期、个人/共享布局保存、时间轴只读回放与对比、以及按需刷新现实图
     confirmed: true
   - id: canvas-5
     text: esbuild 构建产出单文件 packages/canvas/dist/canvas.html（< 10 MiB、零外部资源），且被

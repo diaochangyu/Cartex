@@ -385,7 +385,7 @@ export function Inspector({
                 <button
                   type="button"
                   className="cx-btn"
-                  title="将当前节点信息附为 AI 对话的上下文胶囊"
+                  title={bridge.mode === "web" ? "复制当前节点上下文到剪贴板" : "将当前节点信息附为 AI 对话的上下文胶囊"}
                   onClick={() =>
                     run(() =>
                       bridge.updateModelContext(
@@ -395,7 +395,7 @@ export function Inspector({
                     )
                   }
                 >
-                  附为上下文胶囊
+                  {bridge.mode === "web" ? "📋 复制上下文" : "附为上下文胶囊"}
                 </button>
               ) : null}
               {!readOnly && caps.message ? (
@@ -403,25 +403,27 @@ export function Inspector({
                   <button
                     type="button"
                     className="cx-btn"
-                    title="向当前 AI 会话发送指令，请其加载此模块上下文"
+                    title={bridge.mode === "web" ? "复制加载此模块上下文的指令到剪贴板" : "向当前 AI 会话发送指令，请其加载此模块上下文"}
                     onClick={() =>
                       run(() =>
                         bridge.sendMessage(`请使用 cartex_slice("${node.id}") 查看模块 ${node.id} 的上下文并协助处理。`, "current"),
                       )
                     }
                   >
-                    发到本会话
+                    {bridge.mode === "web" ? "📋 复制给 AI" : "发到本会话"}
                   </button>
-                  <button
-                    type="button"
-                    className="cx-btn"
-                    title="派发一个新的独立 AI 会话专门处理此模块"
-                    onClick={() =>
-                      run(() => bridge.sendMessage(`[Cartex 派发] 请负责模块 ${node.id}，先调用 cartex_slice("${node.id}")。`, "new"))
-                    }
-                  >
-                    派发新会话
-                  </button>
+                  {bridge.mode !== "web" ? (
+                    <button
+                      type="button"
+                      className="cx-btn"
+                      title="派发一个新的独立 AI 会话专门处理此模块"
+                      onClick={() =>
+                        run(() => bridge.sendMessage(`[Cartex 派发] 请负责模块 ${node.id}，先调用 cartex_slice("${node.id}")。`, "new"))
+                      }
+                    >
+                      派发新会话
+                    </button>
+                  ) : null}
                 </>
               ) : null}
             </div>

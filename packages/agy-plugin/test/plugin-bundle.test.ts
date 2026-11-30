@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { PLUGIN_ALLOWED_FIELDS, validatePluginBundle } from "../src/index.ts";
+import {
+  CLAUDE_PLUGIN_BUNDLE_REL_DIR,
+  PLUGIN_ALLOWED_FIELDS,
+  validateClaudePluginBundle,
+  validatePluginBundle,
+} from "../src/index.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(HERE, "..");
@@ -215,6 +220,29 @@ describe("Antigravity 原生插件产物与安装脚本 [AC:agy-plugin-3]", () =
     expect(res.errors.some((e) => e.includes("logo"))).toBe(true);
     expect(res.errors.some((e) => e.includes("bin/server.mjs"))).toBe(true);
     expect(res.errors.some((e) => e.includes("frontmatter"))).toBe(true);
+  });
+
+  it("[AC:agy-plugin-3] [AC:agy-plugin-4] 构建产物 dist/claude-plugin 通过 validateClaudePluginBundle 且 bin/hook.mjs --host=claude 正常拦截", () => {
+    const claudeDir = resolve(PKG_ROOT, CLAUDE_PLUGIN_BUNDLE_REL_DIR);
+    const res = validateClaudePluginBundle(claudeDir);
+    expect(res.errors).toEqual([]);
+    expect(res.valid).toBe(true);
+
+    const claudeHookBin = join(claudeDir, "bin", "hook.mjs");
+    const stdout = execFileSync(process.execPath, [claudeHookBin, "--host=claude", "pre-tool-use"], {
+      input: JSON.stringify({
+        hook_event_name: "PreToolUse",
+        cwd: REPO_ROOT,
+        tool_name: "Write",
+        tool_input: { file_path: join(REPO_ROOT, ".cartex", "system.yaml"), content: "x" },
+      }),
+      encoding: "utf8",
+    });
+    const parsed = JSON.parse(stdout) as {
+      hookSpecificOutput?: { hookEventName?: string; permissionDecision?: string };
+    };
+    expect(parsed.hookSpecificOutput?.hookEventName).toBe("PreToolUse");
+    expect(parsed.hookSpecificOutput?.permissionDecision).toBe("deny");
   });
 });
 

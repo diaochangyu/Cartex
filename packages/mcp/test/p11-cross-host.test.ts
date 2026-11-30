@@ -1,0 +1,276 @@
+// P11 跨宿主安全隔离、读写双 Token Web 画布服务与 Streamable HTTP 多会话 MCP 测试。
+import { afterEach, describe, expect, it } from "vitest";
+import { EXTENSION_ID } from "@modelcontextprotocol/ext-apps/server";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  APP_TOOL_NAMES,
+  CANVAS_MIME_TYPE,
+  CANVAS_RESOURCE_URI,
+  MODEL_TOOL_NAMES,
+  CartexRuntime,
+  createCartexMcpServer,
+  startHttpMcpServer,
+  startWebCanvasServer,
+} from "../src/index.ts";
+import { createFixtureRepo } from "./helpers.ts";
+
+const cleanups: (() => void | Promise<void>)[] = [];
+
+afterEach(async () => {
+  while (cleanups.length) {
+    const fn = cleanups.pop()!;
+    await fn();
+  }
+});
+
+describe("P11 cross-host appToolsMode gating (ADR-0019)", () => {
+  it("[AC:mcp-1] [AC:mcp-2] defaults to Fail-Closed auto mode: hides app tools from non-MCP-App clients and returns read-only webUrl on cartex_canvas", async () => {
+    const fixture = createFixtureRepo();
+    cleanups.push(fixture.cleanup);
+
+    const instance = createCartexMcpServer({ cartexDir: fixture.cartexDir, repoRoot: fixture.repoRoot });
+    cleanups.push(() => instance.close());
+
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "plain-llm-client", version: "1.0.0" });
+    await Promise.all([instance.server.connect(st), client.connect(ct)]);
+    cleanups.push(() => client.close());
+
+    expect(instance.isAppToolsEnabled()).toBe(false);
+    const { tools } = await client.listTools();
+    const names = tools.map((t) => t.name);
+    for (const m of MODEL_TOOL_NAMES) expect(names).toContain(m);
+    for (const a of APP_TOOL_NAMES) expect(names).not.toContain(a);
+
+    // 尝试直接调用 cartex_app_set_maturity 必须被拒绝（不能绕过 tools/list 隐藏）
+    const denied = await client.callTool({
+      name: "cartex_app_set_maturity",
+      arguments: { nodeId: "svc", action: "lock" },
+    });
+    expect(denied.isError).toBe(true);
+    expect((denied.content as { text?: string }[])[0]?.text).toContain("disabled");
+
+    // cartex_canvas 惰性拉起本地 Web 画布，但仅返回只读 readUrl（绝不含 writeToken）
+    const canvasRes = await client.callTool({ name: "cartex_canvas", arguments: { focus: "svc", mode: "overview" } });
+    expect(canvasRes.isError).toBeFalsy();
+    const structured = canvasRes.structuredContent as { webUrl?: string; readOnly?: boolean };
+    expect(structured.webUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]{64}$/);
+    expect(structured.readOnly).toBe(true);
+
+    // 验证该 readUrl 中的 token 只能只读，绝不能调用写工具
+    const u = new URL(structured.webUrl!);
+    const readToken = u.searchParams.get("token")!;
+    const origin = u.origin;
+
+    const getRes = await fetch(`${origin}/api/app/cartex_app_get_state`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: origin, "X-Cartex-Token": readToken },
+      body: JSON.stringify({}),
+    });
+    expect(getRes.status).toBe(200);
+
+    const writeRes = await fetch(`${origin}/api/app/cartex_app_set_maturity`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: origin, "X-Cartex-Token": readToken },
+      body: JSON.stringify({ nodeId: "svc", action: "lock" }),
+    });
+    expect(writeRes.status).toBe(403);
+  });
+
+  it("[AC:mcp-2] unlocks app tools automatically in auto mode when client advertises MCP Apps UI capability", async () => {
+    const fixture = createFixtureRepo();
+    cleanups.push(fixture.cleanup);
+
+    const instance = createCartexMcpServer({ cartexDir: fixture.cartexDir, repoRoot: fixture.repoRoot });
+    cleanups.push(() => instance.close());
+
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client(
+      { name: "mcp-apps-host", version: "1.0.0" },
+      {
+        capabilities: {
+          extensions: {
+            [EXTENSION_ID]: { mimeTypes: [CANVAS_MIME_TYPE] },
+          },
+        } as Record<string, unknown>,
+      },
+    );
+    await Promise.all([instance.server.connect(st), client.connect(ct)]);
+    cleanups.push(() => client.close());
+
+    expect(instance.isAppToolsEnabled()).toBe(true);
+    const { tools } = await client.listTools();
+    const names = tools.map((t) => t.name);
+    for (const a of APP_TOOL_NAMES) expect(names).toContain(a);
+  });
+
+  it("[AC:mcp-1] omits ui:// resource and _meta.ui when appToolsMode is disabled", async () => {
+    const fixture = createFixtureRepo();
+    cleanups.push(fixture.cleanup);
+
+    const instance = createCartexMcpServer({
+      cartexDir: fixture.cartexDir,
+      repoRoot: fixture.repoRoot,
+      appToolsMode: "disabled",
+      webCanvasFallback: false,
+    });
+    cleanups.push(() => instance.close());
+
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "http-like-client", version: "1.0.0" });
+    await Promise.all([instance.server.connect(st), client.connect(ct)]);
+    cleanups.push(() => client.close());
+
+    const { tools } = await client.listTools();
+    const canvasTool = tools.find((t) => t.name === "cartex_canvas");
+    expect(canvasTool).toBeDefined();
+    expect(canvasTool?._meta).toBeUndefined();
+    expect(tools.some((t) => t.name.startsWith("cartex_app_"))).toBe(false);
+
+    const res = await client.callTool({ name: "cartex_canvas", arguments: {} });
+    expect(res.isError).toBeFalsy();
+    expect((res.structuredContent as { webUrl?: string }).webUrl).toBeUndefined();
+  });
+});
+
+describe("P11 WebCanvasServer security & F5 cookie isolation", () => {
+  it("[AC:mcp-2] enforces Host/Origin/X-Cartex-Token, supports port-scoped cookie F5 refresh, and separates read/write tokens", async () => {
+    const fixture = createFixtureRepo();
+    cleanups.push(fixture.cleanup);
+
+    const runtime = new CartexRuntime(fixture.cartexDir, fixture.repoRoot);
+    const handle = await startWebCanvasServer(runtime, { port: 0 });
+    cleanups.push(() => handle.close());
+
+    // 1. 无 token GET / 返回 403
+    const noTokenRes = await fetch(`${handle.baseUrl}/`);
+    expect(noTokenRes.status).toBe(403);
+
+    // 2. 带 writeToken GET / 返回 HTML，注入配置并设置端口隔离 HttpOnly Cookie
+    const htmlRes = await fetch(handle.writeUrl);
+    expect(htmlRes.status).toBe(200);
+    const setCookie = htmlRes.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain(`cartex_sid_${handle.port}=`);
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Strict");
+    const html = await htmlRes.text();
+    expect(html).toContain("window.__CARTEX_WEB_CONFIG__=");
+    expect(html).toContain('"readOnly":false');
+
+    // 3. 模拟 F5 刷新：不带 ?token= 仅携带端口 Cookie 可正常加载 GET /
+    const cookiePair = setCookie.split(";")[0]!;
+    const refreshRes = await fetch(`${handle.baseUrl}/`, { headers: { Cookie: cookiePair } });
+    expect(refreshRes.status).toBe(200);
+
+    // 4. POST 缺少 Origin 或伪造 Origin 必须被 403 拒绝（即使携带合法 writeToken）
+    const noOrigin = await fetch(`${handle.baseUrl}/api/app/cartex_app_get_state`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Cartex-Token": handle.writeToken },
+      body: JSON.stringify({}),
+    });
+    expect(noOrigin.status).toBe(403);
+
+    const evilOrigin = await fetch(`${handle.baseUrl}/api/app/cartex_app_get_state`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://127.0.0.1.evil.com",
+        "X-Cartex-Token": handle.writeToken,
+      },
+      body: JSON.stringify({}),
+    });
+    expect(evilOrigin.status).toBe(403);
+
+    // 5. 合法 writeToken + 合法 Origin 允许执行写操作（标记已阅）
+    const okWrite = await fetch(`${handle.baseUrl}/api/app/cartex_app_mark_reviewed`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: handle.baseUrl,
+        "X-Cartex-Token": handle.writeToken,
+      },
+      body: JSON.stringify({ entityKind: "node", id: "svc", reviewed: true }),
+    });
+    expect(okWrite.status).toBe(200);
+  });
+});
+
+describe("P11 Streamable HTTP MCP Server (ChatGPT Desktop)", () => {
+  it("[AC:mcp-5] requires Bearer token, supports multiple concurrent sessions, disables app-tools & webCanvasFallback, and cleans up on close", async () => {
+    const fixture = createFixtureRepo();
+    cleanups.push(fixture.cleanup);
+
+    const handle = await startHttpMcpServer({
+      cartexDir: fixture.cartexDir,
+      repoRoot: fixture.repoRoot,
+      port: 0,
+    });
+    cleanups.push(() => handle.close());
+
+    expect(handle.authToken).toBeTruthy();
+
+    // 1. /health 可读且不暴露本地路径
+    const healthRes = await fetch(handle.healthUrl);
+    expect(healthRes.status).toBe(200);
+    const healthBody = await healthRes.text();
+    expect(healthBody).toContain("streamable-http");
+    expect(healthBody).not.toContain(fixture.repoRoot);
+
+    // 2. 无 Bearer Token 请求 /mcp 返回 401
+    const unauthRes = await fetch(handle.endpointUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    expect(unauthRes.status).toBe(401);
+
+    // 3. 两个独立客户端并发连接（验证多会话池与重连不报 Server already initialized）
+    const headers = { Authorization: `Bearer ${handle.authToken!}` };
+    const c1 = new Client({ name: "chatgpt-session-1", version: "1.0.0" });
+    const t1 = new StreamableHTTPClientTransport(new URL(handle.endpointUrl), { requestInit: { headers } });
+    await c1.connect(t1);
+    cleanups.push(() => c1.close());
+
+    const c2 = new Client({ name: "chatgpt-session-2", version: "1.0.0" });
+    const t2 = new StreamableHTTPClientTransport(new URL(handle.endpointUrl), { requestInit: { headers } });
+    await c2.connect(t2);
+    cleanups.push(() => c2.close());
+
+    expect(handle.activeSessionCount()).toBe(2);
+
+    const { tools } = await c1.listTools();
+    const names = tools.map((t) => t.name);
+    for (const m of MODEL_TOOL_NAMES) expect(names).toContain(m);
+    for (const a of APP_TOOL_NAMES) expect(names).not.toContain(a);
+
+    // cartex_canvas 不返回 webUrl，仅返回文本引导，并同步写入 .cartex/.runtime/focus.json 供独立 cartex serve 聚焦
+    const canvasRes = await c1.callTool({ name: "cartex_canvas", arguments: { focus: "svc", mode: "impact" } });
+    expect(canvasRes.isError).toBeFalsy();
+    expect((canvasRes.structuredContent as { webUrl?: string }).webUrl).toBeUndefined();
+    expect(handle.runtime.getFocusRequest()?.focus).toBe("svc");
+    expect(handle.runtime.getFocusRequest()?.mode).toBe("impact");
+  });
+
+  it("[AC:mcp-5] enforces loopback Origin check in --allow-unauthenticated mode to mitigate DNS Rebinding", async () => {
+    const fixture = createFixtureRepo();
+    cleanups.push(fixture.cleanup);
+
+    const handle = await startHttpMcpServer({
+      cartexDir: fixture.cartexDir,
+      repoRoot: fixture.repoRoot,
+      port: 0,
+      allowUnauthenticated: true,
+    });
+    cleanups.push(() => handle.close());
+    expect(handle.authToken).toBeNull();
+
+    const evilRes = await fetch(handle.endpointUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://evil.example.com" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    expect(evilRes.status).toBe(403);
+  });
+});

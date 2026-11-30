@@ -49,7 +49,11 @@ describe("P9 Layout personal/shared slot merge & anti-dirty-disk", () => {
       JSON.stringify({ nodes: { base: { x: 10, y: 20 }, svc: { x: 100, y: 20 } }, collapsed: [] }, null, 2),
     );
 
-    const { server, runtime } = createCartexMcpServer({ cartexDir: fixture.cartexDir, repoRoot: fixture.repoRoot });
+    const { server, runtime } = createCartexMcpServer({
+      cartexDir: fixture.cartexDir,
+      repoRoot: fixture.repoRoot,
+      appToolsMode: "enabled",
+    });
     const client = new Client({ name: "layout-test", version: "1.0.0" });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(st), client.connect(ct)]);
@@ -296,7 +300,11 @@ describe("P9 Auto-refresh: readGitHeadSha, active-workspace mtime override, and 
     const fixture = createFixtureRepo();
     cleanups.push(fixture.cleanup);
 
-    const { server, runtime } = createCartexMcpServer({ cartexDir: fixture.cartexDir, repoRoot: fixture.repoRoot });
+    const { server, runtime } = createCartexMcpServer({
+      cartexDir: fixture.cartexDir,
+      repoRoot: fixture.repoRoot,
+      appToolsMode: "enabled",
+    });
     const client = new Client({ name: "refresh-test", version: "1.0.0" });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(st), client.connect(ct)]);

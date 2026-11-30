@@ -50,7 +50,7 @@ function summarizeOp(op: ProposalOp): { title: string; detail?: string; danger?:
 export function ProposalPanel({ proposals, bridge, readOnly = false, onRefresh, onError }: ProposalPanelProps) {
   const [selectedOps, setSelectedOps] = useState<Record<string, number[]>>({});
   const [conflictIds, setConflictIds] = useState<Record<string, "approve" | "revert">>({});
-  const [autoNotifyAi, setAutoNotifyAi] = useState(true);
+  const [autoNotifyAi, setAutoNotifyAi] = useState(() => bridge.mode !== "web");
 
   const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
   const active = proposals.filter((p) => p.status === "pending" || p.status === "applied");

@@ -17,7 +17,7 @@ import {
 import { resolveWorkspaceRoot } from "./session-start.ts";
 
 const WRITE_TOOL_SUFFIX_RE =
-  /(?:^|[_./:-])(?:write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|create_file|delete_file|patch_file|apply_patch)$/;
+  /(?:^|[_./:-])(?:write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|create_file|delete_file|patch_file|apply_patch|write|edit|multiedit|multi_edit|notebookedit|notebook_edit)$/;
 
 const COMMAND_TOOL_SUFFIX_RE = /(?:^|[_./:-])(?:run_command|execute_command|bash|shell)$/;
 
@@ -28,6 +28,8 @@ const PATH_KEYS = [
   "targetFile",
   "file_path",
   "filePath",
+  "notebook_path",
+  "notebookPath",
   "AbsolutePath",
   "absolutePath",
   "Destination",
@@ -429,6 +431,11 @@ export function analyzeShellCommand(commandLine: string, initialCwd = "", depth 
   const folded = commandLine.replace(/\\\r?\n/g, " ");
   const writtenTargets: string[] = [];
   let mutatesCartex = false;
+
+  // 纵深拦截：禁止 AI 通过命令行直接访问本地 Web 画布人权写接口或携带 X-Cartex-Token（ADR-0019）
+  if (/\/api\/app\/cartex_app_/i.test(commandLine) || /x-cartex-token/i.test(commandLine)) {
+    return { mutatesCartex: true, writtenTargets };
+  }
 
   // 0. 递归分析命令替换 $(...) 与反引号 `...`（防 echo $(rm -rf .cartex) 绕过）
   if (depth < 4) {

@@ -1,5 +1,6 @@
 // core#schema（L2 契约）：cartex/v0 的全部实体类型、文档锚点工具与跨包共享的数据结构。
 import type {
+  AppToolsMode,
   CanvasMode,
   CanvasState,
   CartexEdge,
@@ -16,12 +17,20 @@ import type {
   EvalReport,
   FileGraph,
   FocusRequest,
+  GraphEdgeDiff,
+  GraphNodeDiff,
+  GraphNodeDiffKind,
+  HistoryCommit,
+  HistoryListResult,
+  HistorySnapshotResult,
   InferRefinement,
   InferResult,
   InferTask,
   IntentGraph,
+  IntentGraphDiff,
   Issue,
   LayoutData,
+  LayoutSaveScope,
   LlmCompleter,
   MarkdownHeading,
   McpAppToolProtocol,
@@ -44,9 +53,11 @@ import type {
   System,
   VerifyNodeOutcome,
   VerifyRunResult,
+  WebCanvasClientConfig,
 } from "../../../packages/core/src/index.ts";
 
 export type {
+  AppToolsMode,
   CanvasMode,
   CanvasState,
   CartexEdge,
@@ -63,12 +74,20 @@ export type {
   EvalReport,
   FileGraph,
   FocusRequest,
+  GraphEdgeDiff,
+  GraphNodeDiff,
+  GraphNodeDiffKind,
+  HistoryCommit,
+  HistoryListResult,
+  HistorySnapshotResult,
   InferRefinement,
   InferResult,
   InferTask,
   IntentGraph,
+  IntentGraphDiff,
   Issue,
   LayoutData,
+  LayoutSaveScope,
   LlmCompleter,
   MarkdownHeading,
   McpAppToolProtocol,
@@ -91,6 +110,7 @@ export type {
   System,
   VerifyNodeOutcome,
   VerifyRunResult,
+  WebCanvasClientConfig,
 };
 
 export interface CoreSchemaContract {
