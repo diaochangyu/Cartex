@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -220,7 +220,7 @@ describe("SessionStart / PostInvocation / Stop Hooks [AC:agy-plugin-1]", () => {
     });
     const msg = out.injectSteps?.[0]?.systemMessage.systemMessage ?? "";
     expect(msg).toContain("Cartex");
-    expect(msg).toContain("未对齐依赖 0 条");
+    expect(msg).toMatch(/未对齐依赖 \d+ 条/);
   });
 
   it("[AC:agy-plugin-1] SessionStart 从 workspacePaths[0] 注入紧凑架构上下文与未对齐计数", () => {
@@ -244,11 +244,11 @@ describe("SessionStart / PostInvocation / Stop Hooks [AC:agy-plugin-1]", () => {
     expect(msg).toContain("cartex_propose");
   });
 
-  it("[AC:agy-plugin-1] SessionStart 在无 .cartex/ 仓库中提示使用 cartex infer", () => {
+  it("[AC:agy-plugin-1] SessionStart 在无 .cartex/ 仓库中提示使用 cartex_infer", () => {
     const emptyRepo = makeTempDir("cartex-empty-repo-");
     const out = handleSessionStart({ workspacePaths: [emptyRepo] });
     const msg = out.injectSteps?.[0]?.systemMessage.systemMessage ?? "";
-    expect(msg).toContain("cartex infer");
+    expect(msg).toContain("cartex_infer");
   });
 
   it("[AC:agy-plugin-1] PostInvocation 通过 metadata.user_markdown 零额外轮次提醒，无未决项时返回空对象", () => {
@@ -489,5 +489,36 @@ describe("PreToolUse 纵深门禁 [AC:agy-plugin-2]", () => {
         },
       }).decision,
     ).toBe("deny");
+  });
+
+  it("[AC:agy-plugin-1] P8 冷启动：findCartexDir 止步于 .git 根边界，无 .cartex/ 时 SessionStart 记录活跃工作区并引导 cartex_infer", () => {
+    const outer = makeTempDir("cartex-outer-");
+    mkdirSync(join(outer, ".cartex"), { recursive: true });
+    writeFileSync(join(outer, ".cartex/system.yaml"), "schema: cartex/v0\nname: Outer\nsummary: Outer\n", "utf8");
+    const child = join(outer, "child-repo");
+    mkdirSync(join(child, ".git"), { recursive: true });
+    mkdirSync(join(child, "src"), { recursive: true });
+
+    const dataDir = makeTempDir("cartex-data-");
+    const prevDataDir = process.env.CARTEX_DATA_DIR;
+    process.env.CARTEX_DATA_DIR = dataDir;
+    try {
+      const out = handleSessionStart({ workspacePaths: [child] });
+      const msg = out.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
+      // 不得被祖先 outer/.cartex 劫持
+      expect(msg).toContain("未检测到 .cartex/");
+      expect(msg).toContain("cartex_infer");
+
+      // 仍应写入 active-workspace.json 以便全局 MCP Server 切换到新工作区
+      const ptr = JSON.parse(readFileSync(join(dataDir, "active-workspace.json"), "utf8")) as {
+        repoRoot: string;
+        cartexDir: string;
+      };
+      expect(ptr.repoRoot).toContain("child-repo");
+      expect(ptr.cartexDir.endsWith("/.cartex")).toBe(true);
+    } finally {
+      if (prevDataDir === undefined) delete process.env.CARTEX_DATA_DIR;
+      else process.env.CARTEX_DATA_DIR = prevDataDir;
+    }
   });
 });

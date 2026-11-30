@@ -1,6 +1,15 @@
-// SessionStart Hook：定位目标仓库 .cartex/，注入紧凑架构上下文或无图引导提示。
+// SessionStart Hook：定位目标仓库 .cartex/，注入紧凑架构上下文或无图冷启动引导提示。
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import type { SessionStartInput, SessionStartOutput } from "../types.ts";
-import { countMisalignedEdges, findCartexDir, loadCartexSnapshot, recordActiveWorkspace } from "./cartex-state.ts";
+import {
+  canonicalizePath,
+  countMisalignedEdges,
+  findCartexDir,
+  loadCartexSnapshot,
+  recordActiveWorkspace,
+} from "./cartex-state.ts";
 
 export function resolveWorkspaceRoot(input: { workspacePaths?: string[]; cwd?: string }): string | undefined {
   const candidates: string[] = [];
@@ -19,17 +28,29 @@ export function resolveWorkspaceRoot(input: { workspacePaths?: string[]; cwd?: s
   return candidates[0];
 }
 
+function isRecordableUninitializedRoot(dir: string): boolean {
+  const canon = canonicalizePath(dir);
+  if (!existsSync(canon) || !statSync(canon).isDirectory()) return false;
+  if (dirname(canon) === canon) return false;
+  if (canon === canonicalizePath(homedir())) return false;
+  return true;
+}
+
 export function handleSessionStart(input: SessionStartInput): SessionStartOutput {
   const workspaceRoot = resolveWorkspaceRoot(input);
   const loc = findCartexDir(workspaceRoot);
 
   if (!loc) {
+    if (workspaceRoot && isRecordableUninitializedRoot(workspaceRoot)) {
+      const repoRoot = canonicalizePath(workspaceRoot);
+      recordActiveWorkspace({ repoRoot, cartexDir: join(repoRoot, ".cartex") });
+    }
     return {
       injectSteps: [
         {
           systemMessage: {
             systemMessage:
-              "Cartex：当前工作区未检测到 .cartex/ 架构地图。如需为项目建立架构意图图草稿，可运行 `cartex infer <repo>` 反向生成。",
+              'Cartex：当前工作区未检测到 .cartex/ 架构地图。如需冷启动建立架构意图图草稿，请在对话中调用 `cartex_infer(action: "prepare")` 提取确定性骨架，完成语义精化后调用 `cartex_infer(action: "apply")` 落盘，再调用 `cartex_canvas` 打开画布审阅。',
           },
         },
       ],

@@ -17,6 +17,7 @@ export {
   CartexRuntime,
   computeMilestoneProgress,
   findExistingCartexDir,
+  readActiveWorkspaceFile,
   resolveCartexDir,
   selectCartexDirFromRoots,
 } from "./state.ts";

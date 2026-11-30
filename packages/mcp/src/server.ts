@@ -1,4 +1,4 @@
-// 创建并配置 Cartex MCP Server 实例（注册 ui:// 资源、7 个 AI 工具与 7 个仅画布工具）。
+// 创建并配置 Cartex MCP Server 实例（注册 ui:// 资源、8 个 AI 工具与 7 个仅画布工具）。
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { RootsListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { CANVAS_MIME_TYPE, CANVAS_RESOURCE_URI, loadCanvasHtml } from "./resource.ts";
@@ -20,6 +20,7 @@ export const MODEL_TOOL_NAMES = [
   "cartex_note",
   "cartex_verify",
   "cartex_canvas",
+  "cartex_infer",
 ] as const;
 
 export const APP_TOOL_NAMES = [

@@ -1,11 +1,13 @@
 // MCP Server 运行时状态：定位 .cartex/、维护单调版本号、加载运行时快照与构建画布状态。
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CartexError,
   IntentStore,
+  SCHEMA_VERSION,
   alignmentReport,
   reconcile,
   validate,
@@ -49,7 +51,7 @@ function isCartexDir(dir: string): boolean {
   }
 }
 
-/** 向上查找已存在的 `.cartex/`（含 `system.yaml`）；找不到时返回 `null`。 */
+/** 向上查找已存在的 `.cartex/`（含 `system.yaml`）；遇到 `.git` 根边界即停止，找不到时返回 `null`。 */
 export function findExistingCartexDir(inputDir?: string): string | null {
   const start = resolve(inputDir ?? process.cwd());
   if (isCartexDir(start)) return start;
@@ -57,6 +59,8 @@ export function findExistingCartexDir(inputDir?: string): string | null {
   for (let dir = start; ; dir = dirname(dir)) {
     const candidate = join(dir, ".cartex");
     if (isCartexDir(candidate)) return candidate;
+    // 遇到独立 Git 仓库根边界即停止向上查找，防止子仓被祖先目录的 .cartex/ 劫持
+    if (existsSync(join(dir, ".git"))) return null;
     if (dirname(dir) === dir) return null;
   }
 }
@@ -112,17 +116,33 @@ export function selectCartexDirFromRoots(
   return { cartexDir: join(fallbackRoot, ".cartex"), repoRoot: fallbackRoot };
 }
 
-/** 读取由 Antigravity Hooks 写入的活跃工作区指针文件，校验其指向合法的 Cartex 目录。 */
+function isForbiddenRoot(absDir: string): boolean {
+  const canon = existsSync(absDir) ? (() => { try { return realpathSync(absDir); } catch { return absDir; } })() : absDir;
+  if (dirname(canon) === canon) return true;
+  const home = (() => { try { return realpathSync(homedir()); } catch { return resolve(homedir()); } })();
+  return canon === home;
+}
+
+/** 读取由 Antigravity Hooks 写入的活跃工作区指针文件；允许尚未建图的合法工作区（`cartexDir` 为 `<repoRoot>/.cartex`）。 */
 export function readActiveWorkspaceFile(filePath: string): { cartexDir: string; repoRoot: string } | null {
   if (!existsSync(filePath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(filePath, "utf8")) as { cartexDir?: unknown; repoRoot?: unknown };
     if (typeof parsed.cartexDir !== "string" || !parsed.cartexDir.trim()) return null;
     const cartexDir = resolve(parsed.cartexDir);
-    if (!isCartexDir(cartexDir)) return null;
     const repoRoot =
       typeof parsed.repoRoot === "string" && parsed.repoRoot.trim() ? resolve(parsed.repoRoot) : dirname(cartexDir);
-    return { cartexDir, repoRoot };
+    if (isCartexDir(cartexDir)) return { cartexDir, repoRoot };
+    // 允许尚无 system.yaml 的合法工作区目录切换（拒绝 / 与 $HOME）
+    if (
+      basename(cartexDir) === ".cartex" &&
+      existsSync(repoRoot) &&
+      statSync(repoRoot).isDirectory() &&
+      !isForbiddenRoot(repoRoot)
+    ) {
+      return { cartexDir, repoRoot };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -238,6 +258,12 @@ export class CartexRuntime {
 
   get store(): IntentStore {
     return this._store;
+  }
+
+  /** 显式检查当前工作区是否已存在 `.cartex/system.yaml`，严格区分「未初始化」与「语法损坏」。 */
+  isInitialized(): boolean {
+    const sysPath = join(this._cartexDir, "system.yaml");
+    return existsSync(sysPath) && statSync(sysPath).isFile();
   }
 
   /** 动态切换运行时绑定的 `.cartex/` 与仓库根目录（供 MCP `roots/list` 与 `roots/list_changed` 使用）。 */
@@ -394,8 +420,36 @@ export class CartexRuntime {
     writeFileSync(join(this.proposalsDir, `${proposal.id}.json`), `${JSON.stringify(proposal, null, 2)}\n`, "utf8");
   }
 
-  /** 构建画布状态；若检测到外部契约变更触发 shouldBeStale，自动落盘一跳 stale（ADR-0013）。 */
+  /** 构建画布状态；若当前工作区尚未初始化 `.cartex/system.yaml` 返回清晰空态；否则检测外部契约变更并落盘一跳 stale（ADR-0013）。 */
   buildCanvasState(): CanvasState {
+    if (!this.isInitialized()) {
+      const version = this.getVersion();
+      return {
+        version,
+        repoRoot: this.repoRoot,
+        uninitialized: true,
+        system: {
+          schema: SCHEMA_VERSION,
+          name: basename(this.repoRoot) || "Repository",
+          summary: "当前工作区尚未初始化 `.cartex/` 架构意图图。请在对话中调用 `cartex_infer` 完成冷启动建图。",
+          docs: [],
+          axes: {},
+          rules: [],
+          principles: [],
+        },
+        nodes: [],
+        edges: [],
+        milestones: [],
+        notes: [],
+        alignment: { edges: [], misaligned: [], shouldBeStale: [], misalignedDraft: [], staleResolved: [], unrecorded: [] },
+        coverage: {},
+        proposals: [],
+        layout: {},
+        issues: [],
+        ...(this._focusRequest ? { focusRequest: this._focusRequest } : {}),
+      };
+    }
+
     let { graph, issues: readIssues } = this.store.read();
     let alignment = alignmentReport(graph);
     if (alignment.shouldBeStale.length) {

@@ -54,7 +54,7 @@ function isValidCartexDir(dir: string): boolean {
   }
 }
 
-/** 从给定的工作区路径向上查找 `.cartex/system.yaml`（绝不隐式读取 process.cwd()）。 */
+/** 从给定的工作区路径向上查找 `.cartex/system.yaml`（绝不隐式读取 process.cwd()，遇到 `.git` 根边界即停止）。 */
 export function findCartexDir(workspaceRoot?: string): CartexLocation | null {
   if (!workspaceRoot || workspaceRoot.trim().length === 0) return null;
   const start = canonicalizePath(workspaceRoot);
@@ -67,6 +67,8 @@ export function findCartexDir(workspaceRoot?: string): CartexLocation | null {
     if (isValidCartexDir(candidate)) {
       return { cartexDir: candidate, repoRoot: dir };
     }
+    // 遇到独立 Git 仓库根边界即停止向上查找，防止子仓被祖先目录的 .cartex/ 劫持
+    if (existsSync(join(dir, ".git"))) return null;
     const parent = dirname(dir);
     if (parent === dir) return null;
   }

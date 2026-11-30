@@ -1,4 +1,4 @@
-// 注册 AI 可调用的 7 个工具（model-tools）。
+// 注册 AI 可调用的 8 个工具（model-tools）。
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -8,6 +8,7 @@ import {
   NodeIdSchema,
   NoteTargetSchema,
   ROLE_LABEL,
+  SCHEMA_VERSION,
   alignmentReport,
   impact,
   isNoteOpen,
@@ -23,6 +24,8 @@ import {
   type NoteTarget,
   type ProposalOp,
 } from "@cartex/core";
+import { InferRefinementSchema } from "@cartex/infer";
+import { runInferTool } from "./infer-tool.ts";
 import { submitProposal } from "./proposals.ts";
 import { CANVAS_RESOURCE_URI } from "./resource.ts";
 import { computeMilestoneProgress, type CartexRuntime } from "./state.ts";
@@ -97,6 +100,15 @@ function proposalTouchesNode(op: ProposalOp, nodeId: string, nodeContracts: Read
   }
 }
 
+function assertInitialized(runtime: CartexRuntime): void {
+  if (!runtime.isInitialized()) {
+    throw new CartexError(
+      "uninitialized",
+      `当前工作区（${runtime.repoRoot}）尚未初始化 .cartex/ 意图图。请先调用 cartex_infer(action: "prepare") → 语义精化 → cartex_infer(action: "apply") 完成冷启动建图。`,
+    );
+  }
+}
+
 export function registerModelTools(server: McpServer, runtime: CartexRuntime): void {
   // 1. cartex_overview
   server.registerTool(
@@ -113,6 +125,36 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     async ({ milestone, maturity, axis }) => {
       try {
         await runtime.waitForReady();
+        if (!runtime.isInitialized()) {
+          const emptySystem = {
+            schema: SCHEMA_VERSION as "cartex/v0",
+            name: runtime.repoRoot.split(/[\\/]/).filter(Boolean).pop() ?? "Repository",
+            summary: "当前工作区尚未初始化 .cartex/ 架构意图图。",
+            docs: [],
+            axes: {},
+            rules: [],
+            principles: [],
+          };
+          const guidance = [
+            `当前工作区（${runtime.repoRoot}）尚未初始化 \`.cartex/\` 架构意图图。`,
+            "",
+            "建议冷启动流程：",
+            '1. 调用 `cartex_infer(action: "prepare")` 获取确定性代码骨架与文档摘要；',
+            "2. 基于骨架组织模块分层（支持任意深度纯容器 `parent` 与 `shallowDirs`）；",
+            '3. 调用 `cartex_infer(action: "apply", refinement: ...)` 校验落盘并自动执行现实扫描；',
+            "4. 调用 `cartex_canvas` 打开交互画布供用户审阅与锁定边界。",
+          ].join("\n");
+          const structured = {
+            system: emptySystem,
+            nodes: [],
+            alignment: { misalignedCount: 0, shouldBeStale: [], misalignedDraft: [] },
+            milestones: [],
+            pendingProposals: 0,
+            appliedProposals: 0,
+            openNotes: 0,
+          } satisfies McpModelToolProtocol["cartex_overview"]["output"];
+          return { content: [{ type: "text", text: guidance }], structuredContent: structured };
+        }
         const { graph } = runtime.store.read();
         const alignment = alignmentReport(graph);
         const milestones = computeMilestoneProgress(graph);
@@ -238,6 +280,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     async ({ nodeId }) => {
       try {
         await runtime.waitForReady();
+        assertInitialized(runtime);
         const { graph } = runtime.store.read();
         const s = slice(graph, nodeId);
         let md = renderSliceMarkdown(s);
@@ -284,6 +327,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     async ({ target }) => {
       try {
         await runtime.waitForReady();
+        assertInitialized(runtime);
         const { graph } = runtime.store.read();
         const r = impact(graph, target);
         return {
@@ -312,6 +356,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     async ({ reason, ops, baseHashes }) => {
       try {
         await runtime.waitForReady();
+        assertInitialized(runtime);
         const res = submitProposal(
           runtime,
           { reason, ops: ops as unknown as ProposalOp[], ...(baseHashes !== undefined ? { baseHashes } : {}) },
@@ -344,6 +389,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     async ({ action, id, target, title, body }) => {
       try {
         await runtime.waitForReady();
+        assertInitialized(runtime);
         const { graph } = runtime.store.read();
         const now = new Date().toISOString();
 
@@ -417,6 +463,7 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
     async ({ nodeId }) => {
       try {
         await runtime.waitForReady();
+        assertInitialized(runtime);
         const res = runVerify(runtime, nodeId);
         const lines: string[] = [];
         if (res.stalePropagated.length) {
@@ -468,9 +515,24 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
       try {
         await runtime.waitForReady();
         const focusReq = runtime.setFocus(focus ?? null, mode ?? "overview");
+        const version = runtime.getVersion();
+        if (!runtime.isInitialized()) {
+          const summary = [
+            `Cartex 画布已就绪（version ${version}）：当前工作区（${runtime.repoRoot}）尚未初始化 .cartex/ 意图图`,
+            '请在对话中调用 cartex_infer(action: "prepare") → cartex_infer(action: "apply") 完成冷启动建图。',
+          ].join("\n");
+          const structured = {
+            focus: focusReq.focus,
+            mode: focusReq.mode,
+            version,
+            nodeCount: 0,
+            edgeCount: 0,
+            pendingProposals: 0,
+          } satisfies McpModelToolProtocol["cartex_canvas"]["output"];
+          return { content: [{ type: "text", text: summary }], structuredContent: structured };
+        }
         const { graph } = runtime.store.read();
         const pendingCount = runtime.listProposals().filter((p) => p.status === "pending").length;
-        const version = runtime.getVersion();
         const summary = [
           `Cartex 画布已就绪（version ${version}）：节点 ${graph.nodes.size}，依赖 ${graph.edges.size}，待审提议 ${pendingCount}`,
           focusReq.focus ? `聚焦节点：${focusReq.focus}` : "",
@@ -490,6 +552,39 @@ export function registerModelTools(server: McpServer, runtime: CartexRuntime): v
         return {
           content: [{ type: "text", text: summary }],
           structuredContent: structured,
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 8. cartex_infer
+  server.registerTool(
+    "cartex_infer",
+    {
+      title: "Cartex 反向生成（冷启动建图）",
+      description:
+        "为尚无 .cartex/ 的仓库执行冷启动反向生成：action='prepare' 输出确定性代码骨架与文档摘要；action='apply' 校验并原子落盘精化方案、运行现实扫描并热重载画布。受不可绕过治理硬门禁保护：已有任意非 draft 模块、origin: human 节点/边、author: human 批注、contracts/ 或 milestones/ 时一律硬拒绝覆盖。",
+      inputSchema: {
+        action: z.enum(["prepare", "apply"]).describe("prepare 提取确定性骨架；apply 校验并落盘精化方案"),
+        repoRoot: z.string().min(1).optional().describe("目标仓库根目录（默认当前工作区根目录）"),
+        refinement: InferRefinementSchema.optional().describe("action='apply' 时必填的语义精化方案（严禁包含 edges）"),
+        force: z.boolean().optional().describe("仅允许覆盖纯 inferred+draft 初稿；对受保护意图图无效"),
+      },
+    },
+    async ({ action, repoRoot, refinement, force }) => {
+      try {
+        await runtime.waitForReady();
+        const output = runInferTool(runtime, {
+          action,
+          ...(repoRoot !== undefined ? { repoRoot } : {}),
+          ...(refinement !== undefined ? { refinement: refinement as unknown as NonNullable<McpModelToolProtocol["cartex_infer"]["input"]["refinement"]> } : {}),
+          ...(force !== undefined ? { force } : {}),
+        });
+        return {
+          content: [{ type: "text", text: output.message }],
+          structuredContent: output as unknown as Record<string, unknown>,
         };
       } catch (e) {
         return errResult(e);

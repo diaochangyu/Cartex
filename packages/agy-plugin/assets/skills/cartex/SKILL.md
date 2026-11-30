@@ -10,11 +10,18 @@ description: >-
 
 Cartex 是人与 AI Agent 共用的架构地图：它维护项目意图图（`.cartex/`），将其与代码推导出的现实图对账，并通过 MCP 工具与画布提供治理闭环。
 
+## 冷启动建图（尚无 `.cartex/` 的仓库）
+
+1. **提取确定性骨架**：调用 `cartex_infer(action: "prepare")` 获取候选单元（含 `subDirSummary`）、单元间引用计数、候选外部包与核心文档标题。
+2. **语义精化与落盘**：依据骨架与文档组织模块分层（支持任意深度的纯容器 `parent` 嵌套——父容器 `unitIds: []`，叶子用 `unitIds` + 可选 `subDirs`/`shallowDirs` 认领源码），调用 `cartex_infer(action: "apply", refinement: ...)` 校验落盘并自动生成现实图快照。
+   - **不可绕过的治理硬门禁**：若目标仓库已存在任意非 `draft` 模块、`origin: human` 节点/边、`author: human` 批注、`contracts/` 或 `milestones/`，即使 `force: true` 也会被硬拒绝；请改用 `cartex_propose`。
+3. **画布审阅与锁定**：调用 `cartex_canvas` 打开交互画布，引导用户核对各模块领地（`paths`）与依赖，逐个锁定核心模块边界。
+
 ## 标准工作流
 
 1. **全局概览（`cartex_overview`）**
    - 了解系统名称、节点成熟度分布（`draft` / `locked` / `verified` / `stale` / `deprecated`）、原则与规则、里程碑进度及当前待审提议。
-   - 若仓库尚无 `.cartex/`，可提示用户运行 `cartex infer <repo>` 反向生成草稿。
+   - 若仓库尚无 `.cartex/`，按上述冷启动 3 步流使用 `cartex_infer` 建图。
 
 2. **获取上下文切片（`cartex_slice`）**
    - 修改任何模块之前，调用 `cartex_slice` 读取该模块的完整上下文切片：置顶原则与规则、领地（`paths`）、公开入口（`public`）、直接相邻接口及契约等级、未关闭批注与验收条款。
