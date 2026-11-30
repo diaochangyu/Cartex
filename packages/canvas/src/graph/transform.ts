@@ -50,32 +50,57 @@ export interface TransformedView {
   diffCounts?: { violation: number; hint: number; info: number; ownedRatio: number };
 }
 
-/** 轻量客户端影响范围推导（沿 depends/accesses 反向一跳 + 多跳 BFS，与 ADR-0005 / ADR-0013 一致）。 */
+/** 收集节点及其全部后代模块 ID（用于纯容器父节点在 impact 模式中聚合子模块影响范围）。 */
+export function collectSubtreeIds(nodes: readonly CartexNode[], rootId: NodeId): Set<NodeId> {
+  const childrenByParent = new Map<NodeId, NodeId[]>();
+  for (const n of nodes) {
+    if (n.kind === "module" && n.parent) {
+      childrenByParent.set(n.parent, [...(childrenByParent.get(n.parent) ?? []), n.id]);
+    }
+  }
+  const result = new Set<NodeId>([rootId]);
+  const queue: NodeId[] = [rootId];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    for (const child of childrenByParent.get(cur) ?? []) {
+      if (!result.has(child)) {
+        result.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return result;
+}
+
+/** 轻量客户端影响范围推导（沿 depends/accesses 反向一跳 + 多跳 BFS，与 ADR-0005 / ADR-0013 一致；选中父容器时自动聚合全部后代叶子）。 */
 export function computeClientImpact(
   nodes: readonly CartexNode[],
   edges: readonly CartexEdge[],
   targetId: NodeId,
 ): { directStale: NodeId[]; directMisaligned: NodeId[]; mayBeAffected: NodeId[] } {
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const targetSet = collectSubtreeIds(nodes, targetId);
   const incoming = (to: NodeId) => edges.filter((e) => e.to === to && (e.kind === "depends" || e.kind === "accesses"));
 
   const direct = new Set<NodeId>();
   const directStale: NodeId[] = [];
   const directMisaligned: NodeId[] = [];
-  for (const e of incoming(targetId)) {
-    if (direct.has(e.from)) continue;
-    direct.add(e.from);
-    const consumer = nodeMap.get(e.from);
-    if (consumer?.kind === "module") {
-      if (consumer.maturity === "locked" || consumer.maturity === "verified" || consumer.maturity === "stale") {
-        directStale.push(e.from);
-      } else if (consumer.maturity === "draft") {
-        directMisaligned.push(e.from);
+  for (const tid of targetSet) {
+    for (const e of incoming(tid)) {
+      if (targetSet.has(e.from) || direct.has(e.from)) continue;
+      direct.add(e.from);
+      const consumer = nodeMap.get(e.from);
+      if (consumer?.kind === "module") {
+        if (consumer.maturity === "locked" || consumer.maturity === "verified" || consumer.maturity === "stale") {
+          directStale.push(e.from);
+        } else if (consumer.maturity === "draft") {
+          directMisaligned.push(e.from);
+        }
       }
     }
   }
 
-  const seen = new Set<NodeId>([targetId, ...direct]);
+  const seen = new Set<NodeId>([...targetSet, ...direct]);
   const mayBeAffected: NodeId[] = [];
   let frontier = [...direct];
   while (frontier.length) {
@@ -227,6 +252,8 @@ export function transformCanvasView(
     mode === "impact" && selectedNodeId
       ? { target: selectedNodeId, ...computeClientImpact(state.nodes, state.edges, selectedNodeId) }
       : undefined;
+  const impactTargetSubtree =
+    mode === "impact" && selectedNodeId ? collectSubtreeIds(state.nodes, selectedNodeId) : new Set<NodeId>();
   const impactDirectStaleReps = new Set((impactSummary?.directStale ?? []).map(repOf));
   const impactDirectMisalignedReps = new Set((impactSummary?.directMisaligned ?? []).map(repOf));
   const impactMayBeAffectedReps = new Set((impactSummary?.mayBeAffected ?? []).map(repOf));
@@ -244,7 +271,7 @@ export function transformCanvasView(
       highlight = "dimmed";
       dimmedNodes.add(n.id);
     } else if (mode === "impact" && impactSummary) {
-      if (n.id === repOf(selectedNodeId!)) highlight = "selected";
+      if (n.id === repOf(selectedNodeId!) || impactTargetSubtree.has(n.id)) highlight = "selected";
       else if (impactDirectStaleReps.has(n.id)) highlight = "direct-stale";
       else if (impactDirectMisalignedReps.has(n.id)) highlight = "direct-misaligned";
       else if (impactMayBeAffectedReps.has(n.id)) highlight = "may-be-affected";

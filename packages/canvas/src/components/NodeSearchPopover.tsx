@@ -32,21 +32,44 @@ export function NodeSearchPopover({ nodes, onSelect, onClose }: NodeSearchPopove
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [onClose]);
 
+  const ancestorMetaById = useMemo(() => {
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const out = new Map<NodeId, { breadcrumb: string; searchHaystack: string }>();
+    for (const n of nodes) {
+      const chainIds: string[] = [];
+      const chainNames: string[] = [];
+      let cur: CartexNode | undefined = n;
+      const seen = new Set<NodeId>([n.id]);
+      while (cur?.kind === "module" && cur.parent && !seen.has(cur.parent)) {
+        seen.add(cur.parent);
+        const p = byId.get(cur.parent);
+        chainIds.unshift(cur.parent);
+        if (p) chainNames.unshift(p.name);
+        cur = p;
+      }
+      out.set(n.id, {
+        breadcrumb: chainIds.join(" / "),
+        searchHaystack: `${chainIds.join(" ")} ${chainNames.join(" ")}`.toLowerCase(),
+      });
+    }
+    return out;
+  }, [nodes]);
+
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [...nodes];
     return nodes.filter((n) => {
-      const parent = n.kind === "module" && n.parent ? n.parent.toLowerCase() : "";
+      const anc = ancestorMetaById.get(n.id)?.searchHaystack ?? "";
       const summary = (n.summary ?? "").toLowerCase();
       return (
         n.id.toLowerCase().includes(q) ||
         n.name.toLowerCase().includes(q) ||
         summary.includes(q) ||
         n.kind.toLowerCase().includes(q) ||
-        parent.includes(q)
+        anc.includes(q)
       );
     });
-  }, [nodes, query]);
+  }, [nodes, query, ancestorMetaById]);
 
   const visibleMatches = useMemo(() => matches.slice(0, MAX_VISIBLE_MATCHES), [matches]);
 
@@ -117,7 +140,7 @@ export function NodeSearchPopover({ nodes, onSelect, onClose }: NodeSearchPopove
         ) : (
           visibleMatches.map((n, idx) => {
             const status = n.kind === "module" ? n.maturity : n.kind;
-            const parent = n.kind === "module" ? n.parent : undefined;
+            const parent = ancestorMetaById.get(n.id)?.breadcrumb || undefined;
             const isActive = idx === activeIndex;
             return (
               <li key={n.id} role="option" aria-selected={isActive}>

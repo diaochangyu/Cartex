@@ -114,6 +114,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   });
   const [pollError, setPollError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [coldStartBannerDismissed, setColdStartBannerDismissed] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -137,6 +138,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const draftSeqRef = useRef(0);
   const versionRef = useRef<number | undefined>(undefined);
   const prevRepoRootRef = useRef<string | undefined>(undefined);
+  const prevNodeCountRef = useRef(0);
   const lastFocusSeqRef = useRef(0);
   const initializedCollapsedRef = useRef(false);
   const inFlightRef = useRef(false);
@@ -229,15 +231,29 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
   const applyIncomingState = useCallback((next: CanvasState) => {
     const repoChanged = prevRepoRootRef.current !== undefined && next.repoRoot !== prevRepoRootRef.current;
+    const becamePopulated = prevNodeCountRef.current === 0 && next.nodes.length > 0;
     prevRepoRootRef.current = next.repoRoot;
+    prevNodeCountRef.current = next.nodes.length;
     versionRef.current = next.version;
     latestLayoutRef.current = cloneLayout(next.layout);
     setState(next);
-    if (!initializedCollapsedRef.current || repoChanged) {
+    if (next.nodes.length === 0) {
+      // 空态/未初始化时绝不锁死 initializedCollapsedRef，确保 0 → >0 加载初稿时正确应用默认折叠
+      initializedCollapsedRef.current = false;
+      const empty = new Set<NodeId>();
+      collapsedIdsRef.current = empty;
+      setCollapsedIds(empty);
+    } else if (!initializedCollapsedRef.current || repoChanged || becamePopulated) {
       initializedCollapsedRef.current = true;
-      setCollapsedIds(readCollapsedFromLayout(next.layout));
+      const nextCollapsed = readCollapsedFromLayout(next.layout);
+      collapsedIdsRef.current = nextCollapsed;
+      setCollapsedIds(nextCollapsed);
+      if (becamePopulated) {
+        setFitTrigger((t) => t + 1);
+      }
     }
     if (repoChanged) {
+      setColdStartBannerDismissed(false);
       setSelection(null);
       setFocusNodeId(null);
       setDraftSeed(null);
@@ -533,15 +549,32 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       else next.add(id);
       collapsedIdsRef.current = next;
       setCollapsedIds(next);
-      if (stateRef.current) {
-        const nextLayout = { ...latestLayoutRef.current, collapsed: [...next].sort() };
-        if (JSON.stringify(nextLayout) !== JSON.stringify(latestLayoutRef.current)) {
-          pushLayoutUndoSnapshot();
-          void persistLayout(nextLayout);
-        }
+      const curState = stateRef.current;
+      if (curState) {
+        void computeElkLayout(curState.nodes, curState.edges, latestLayoutRef.current, next, true, {
+          direction: effectiveDirection,
+        })
+          .then((res) => {
+            setLayoutResult(res);
+            const bucket = layoutBucketKey(effectiveDirection);
+            const rawExisting = latestLayoutRef.current[bucket];
+            const existingNodes: Record<string, unknown> =
+              rawExisting && typeof rawExisting === "object" && !Array.isArray(rawExisting)
+                ? { ...(rawExisting as Record<string, unknown>) }
+                : {};
+            for (const [nid, box] of Object.entries(res.positions)) {
+              existingNodes[nid] = { x: box.x, y: box.y };
+            }
+            const nextLayout = { ...latestLayoutRef.current, [bucket]: existingNodes, collapsed: [...next].sort() };
+            if (JSON.stringify(nextLayout) !== JSON.stringify(latestLayoutRef.current)) {
+              pushLayoutUndoSnapshot();
+              void persistLayout(nextLayout);
+            }
+          })
+          .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
       }
     },
-    [pushLayoutUndoSnapshot, persistLayout],
+    [effectiveDirection, pushLayoutUndoSnapshot, persistLayout],
   );
 
   const handleNodePositionCommit = useCallback(
@@ -604,11 +637,16 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         toExpand.push(...collectAncestors(state, nid));
       }
       if (toExpand.length > 0) {
-        setCollapsedIds((prev) => {
-          const copy = new Set(prev);
-          for (const a of toExpand) copy.delete(a);
-          return copy;
-        });
+        const next = new Set(collapsedIdsRef.current);
+        let changed = false;
+        for (const a of toExpand) {
+          if (next.delete(a)) changed = true;
+        }
+        if (changed) {
+          collapsedIdsRef.current = next;
+          latestLayoutRef.current = { ...latestLayoutRef.current, collapsed: [...next].sort() };
+          setCollapsedIds(next);
+        }
       }
     },
     [state],
@@ -805,9 +843,32 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     setContextMenu({ kind: "edge", edgeId, ...coords });
   };
 
-  // 三模式顶部语境横幅内容（overview 不显示）
+  const unreviewedInferredCount = state.nodes.filter((n) => n.origin === "inferred" && !n.reviewed).length;
+
+  // 三模式顶部语境横幅内容 + overview 冷启动轻量引导条
   const modeBanner = (() => {
-    if (mode === "overview") return null;
+    if (mode === "overview") {
+      if (!state.uninitialized && unreviewedInferredCount > 0 && !coldStartBannerDismissed) {
+        return (
+          <div className="cx-mode-banner cx-mode-banner-overview" role="status">
+            <strong>冷启动草稿</strong>
+            <span>
+              尚有 {unreviewedInferredCount} 个待审阅节点 · 点击节点核对领地（paths）与依赖，确认后可逐个锁定核心边界。
+            </span>
+            <button
+              type="button"
+              className="cx-btn cx-btn-sm"
+              aria-label="收起冷启动引导条"
+              title="收起引导条"
+              onClick={() => setColdStartBannerDismissed(true)}
+            >
+              ×
+            </button>
+          </div>
+        );
+      }
+      return null;
+    }
     if (mode === "diff") {
       if (!state.reconcile) {
         return (
@@ -911,6 +972,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           bridge={bridge}
           draftSeed={draftSeed}
           onRequestNote={(t) => openNoteFor(t)}
+          onSelectNode={handleSearchSelectNode}
           onRefresh={async () => {
             setActionError(null);
             await refreshNow();
@@ -1208,6 +1270,18 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       {modeBanner}
 
       <main ref={mainRef} className={`cx-main ${isPortrait ? "cx-main-portrait" : "cx-main-landscape"}`}>
+        {state.uninitialized || state.nodes.length === 0 ? (
+          <div className="cx-empty-workspace" role="status" style={{ padding: 32, maxWidth: 520, margin: "48px auto" }}>
+            <h3>{state.uninitialized ? "当前工作区尚未初始化 Cartex 架构地图" : "架构地图暂无节点"}</h3>
+            <p className="cx-muted">
+              工作区：<code>{state.repoRoot ?? "（未知）"}</code>
+            </p>
+            <p>
+              请在对话中调用 <code>cartex_infer(action: &quot;prepare&quot;)</code> 提取确定性代码骨架，完成语义精化后调用{" "}
+              <code>cartex_infer(action: &quot;apply&quot;)</code> 落盘，画布将自动热重载并按默认折叠展示。
+            </p>
+          </div>
+        ) : (
         <CanvasView
           view={view}
           mode={mode}
@@ -1281,6 +1355,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           onToggleCollapse={handleToggleCollapse}
           onNodePositionCommit={(id, pos) => void handleNodePositionCommit(id, pos)}
         />
+        )}
 
         {/* 竖屏 peek 快捷条（支持节点与连线） */}
         {peekVisible ? (

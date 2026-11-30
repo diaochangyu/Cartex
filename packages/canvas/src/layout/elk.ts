@@ -62,8 +62,18 @@ const ROOT_LAYOUT_OPTIONS_BY_DIR: Record<LayoutDirection, Record<string, string>
 };
 
 const GROUP_LAYOUT_OPTIONS_BY_DIR: Record<LayoutDirection, Record<string, string>> = {
-  RIGHT: { "elk.padding": "[top=68,left=20,bottom=20,right=20]" },
-  DOWN: { "elk.padding": "[top=44,left=16,bottom=16,right=16]" },
+  RIGHT: {
+    "elk.direction": "RIGHT",
+    "elk.padding": "[top=72,left=20,bottom=20,right=20]",
+    "elk.spacing.nodeNode": "28",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "52",
+  },
+  DOWN: {
+    "elk.direction": "DOWN",
+    "elk.padding": "[top=68,left=16,bottom=18,right=16]",
+    "elk.spacing.nodeNode": "20",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "42",
+  },
 };
 
 interface ElkInstance {

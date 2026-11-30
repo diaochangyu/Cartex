@@ -14,6 +14,7 @@ export interface InspectorProps {
   bridge: HostBridge;
   draftSeed?: NoteDraftSeed | null;
   onRequestNote?: (target: NoteTarget) => void;
+  onSelectNode?: (id: string) => void;
   onRefresh: () => Promise<void>;
   onError: (msg: string | null) => void;
 }
@@ -36,6 +37,7 @@ export function Inspector({
   bridge,
   draftSeed,
   onRequestNote,
+  onSelectNode,
   onRefresh,
   onError,
 }: InspectorProps) {
@@ -144,6 +146,71 @@ export function Inspector({
           </div>
         ) : null}
       </div>
+
+      {node.kind === "module" ? (
+        <div className="cx-section">
+          <h4>边界与层级</h4>
+          {node.parent ? (
+            <div className="cx-muted" style={{ marginBottom: 6 }}>
+              所属父容器：{" "}
+              {onSelectNode ? (
+                <button
+                  type="button"
+                  className="cx-btn cx-btn-sm"
+                  title={`跳转并聚焦父容器 ${node.parent}`}
+                  onClick={() => onSelectNode(node.parent!)}
+                >
+                  {node.parent}
+                </button>
+              ) : (
+                <code>{node.parent}</code>
+              )}
+            </div>
+          ) : null}
+          {(() => {
+            const childModules = state.nodes.filter((n) => n.kind === "module" && n.parent === node.id);
+            if (childModules.length > 0) {
+              return (
+                <div style={{ marginBottom: 6 }}>
+                  <div className="cx-muted">子模块（{childModules.length}）：</div>
+                  <ul className="cx-list">
+                    {childModules.map((child) => (
+                      <li key={child.id}>
+                        {onSelectNode ? (
+                          <button
+                            type="button"
+                            className="cx-btn cx-btn-sm"
+                            title={`跳转并聚焦子模块 ${child.id}`}
+                            onClick={() => onSelectNode(child.id)}
+                          >
+                            {child.name} ({child.id})
+                          </button>
+                        ) : (
+                          <code>{child.id}</code>
+                        )}{" "}
+                        {child.kind === "module" ? <span className="cx-badge">{child.maturity}</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            }
+            return null;
+          })()}
+          <div className="cx-muted">领地（paths）：</div>
+          {node.paths.length > 0 ? (
+            <ul className="cx-list">
+              {node.paths.map((p) => (
+                <li key={p}>
+                  <code>{p}</code>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="cx-muted">纯容器模块（不直接认领文件，由子模块认领）</div>
+          )}
+        </div>
+      ) : null}
 
       {node.kind === "module" ? (
         <div className="cx-section">
