@@ -76,7 +76,11 @@ describe("schema", () => {
   it("validates note targets", () => {
     const ok = { author: "human", target: { node: "core", interface: "schema" } };
     expect(NoteFrontmatterSchema.parse(ok).status).toBe("open");
+    expect(NoteFrontmatterSchema.parse({ author: "human", target: { system: true } }).target.system).toBe(true);
     expect(NoteFrontmatterSchema.safeParse({ author: "human", target: { node: "a", edge: "a--depends--b" } }).success).toBe(false);
+    expect(NoteFrontmatterSchema.safeParse({ author: "human", target: { system: true, node: "a" } }).success).toBe(false);
+    expect(NoteFrontmatterSchema.safeParse({ author: "human", target: { system: true, interface: "x" } }).success).toBe(false);
+    expect(NoteFrontmatterSchema.safeParse({ author: "human", target: { edge: "" } }).success).toBe(false);
     expect(NoteFrontmatterSchema.safeParse({ author: "human", target: { edge: "a--depends--b", interface: "x" } }).success).toBe(false);
   });
 

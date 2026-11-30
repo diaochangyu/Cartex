@@ -249,6 +249,7 @@ export function validate(graph: IntentGraph, options: ValidateOptions = {}): Iss
   for (const note of graph.notes.values()) {
     const file = `notes/${note.id}.md`;
     const t = note.target;
+    if (t.system === true) continue;
     if (t.edge !== undefined) {
       if (!edges.has(t.edge)) err("note-target", `批注 ${note.id} 挂在不存在的依赖 ${t.edge} 上`, note.id, file);
       continue;

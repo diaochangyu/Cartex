@@ -124,6 +124,21 @@ describe("store", () => {
     expect(store.read().graph.nodes.has("app-b")).toBe(false);
     expect(() => store.deleteNode("app-b")).toThrow(/不存在/);
   });
+
+  it("[AC:core-2] round-trips system-level notes via saveNote and read", () => {
+    const store = new IntentStore(tempCopy());
+    store.saveNote({
+      id: "sys-note-1",
+      target: { system: true },
+      status: "open",
+      author: "human",
+      title: "全局批注",
+      body: "跨模块规则说明\n",
+    });
+    const { graph, issues } = store.read();
+    expect(issues).toEqual([]);
+    expect(graph.notes.get("sys-note-1")?.target).toEqual({ system: true });
+  });
 });
 
 describe("detectRenames", () => {

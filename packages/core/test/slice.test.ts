@@ -78,4 +78,30 @@ describe("slice", () => {
       expect(md).toContain(text);
     }
   });
+
+  it("[AC:core-3] includes open system-level notes after local notes and labels them [全局]", () => {
+    const withSys = {
+      ...g,
+      notes: new Map([
+        ...g.notes,
+        [
+          "n-sys",
+          {
+            id: "n-sys",
+            target: { system: true as const },
+            status: "open" as const,
+            author: "human" as const,
+            title: "全局约定",
+            body: "所有模块保持无副作用导入。\n",
+          },
+        ],
+      ]),
+    };
+    const s = slice(withSys, "app-a");
+    const sysNote = s.notes.find((n) => n.id === "n-sys");
+    expect(sysNote).toMatchObject({ on: "system", title: "全局约定" });
+    // 局部批注排在全局批注之前
+    expect(s.notes[s.notes.length - 1]?.id).toBe("n-sys");
+    expect(renderSliceMarkdown(s)).toContain("[全局]");
+  });
 });

@@ -201,12 +201,16 @@ export const NoteStatusSchema = z.enum(["open", "addressed", "closed", "wontfix"
 
 export const NoteTargetSchema = z
   .strictObject({
+    system: z.literal(true).optional(),
     node: NodeIdSchema.optional(),
-    edge: z.string().optional(),
+    edge: z.string().min(1).optional(),
     interface: LocalIdSchema.optional(),
     criterion: LocalIdSchema.optional(),
   })
-  .refine((t) => (t.node ? 1 : 0) + (t.edge ? 1 : 0) === 1, "批注目标必须且只能指定 node 或 edge 之一")
+  .refine(
+    (t) => (t.system ? 1 : 0) + (t.node ? 1 : 0) + (t.edge ? 1 : 0) === 1,
+    "批注目标必须且只能指定 system: true、node 或 edge 之一",
+  )
   .refine((t) => !(t.interface && t.criterion), "批注目标不能同时指定 interface 与 criterion")
   .refine((t) => t.node || (!t.interface && !t.criterion), "interface / criterion 必须与 node 一起使用");
 

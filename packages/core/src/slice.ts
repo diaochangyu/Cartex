@@ -127,6 +127,7 @@ function detailOf(e: CartexEdge): string | undefined {
 
 function noteOn(note: Note): string {
   const t = note.target;
+  if (t.system === true) return "system";
   if (t.edge !== undefined) return t.edge;
   if (t.interface !== undefined) return `${t.node}#${t.interface}`;
   if (t.criterion !== undefined) return `${t.node} 条款 ${t.criterion}`;
@@ -224,12 +225,17 @@ export function slice(graph: IntentGraph, nodeId: NodeId): ContextSlice {
 
   const ownedData = [...graph.nodes.values()].filter((n) => n.kind === "data" && n.owner === nodeId).map(ref);
 
-  // 批注：挂在本节点（含接口、条款）或相邻依赖上的未关闭批注
+  // 批注：挂在本节点（含接口、条款）、相邻依赖以及系统全局的未关闭批注（局部批注排前、全局批注排后）
   const adjacentEdges = new Set(edges.filter((e) => e.from === nodeId || e.to === nodeId).map((e) => e.id));
   const notes: SliceNote[] = [...graph.notes.values()]
     .filter(isNoteOpen)
-    .filter((n) => n.target.node === nodeId || (n.target.edge !== undefined && adjacentEdges.has(n.target.edge)))
-    .sort((a, b) => a.id.localeCompare(b.id))
+    .filter(
+      (n) =>
+        n.target.system === true ||
+        n.target.node === nodeId ||
+        (n.target.edge !== undefined && adjacentEdges.has(n.target.edge)),
+    )
+    .sort((a, b) => Number(Boolean(a.target.system)) - Number(Boolean(b.target.system)) || a.id.localeCompare(b.id))
     .map((n) => ({
       id: n.id,
       status: n.status,
@@ -375,7 +381,8 @@ export function renderSliceMarkdown(s: ContextSlice): string {
   out.push("## 未关闭的批注", "");
   if (!s.notes.length) out.push("- （无）");
   for (const note of s.notes) {
-    out.push(`- ${code(note.id)} [${note.status}] 挂在 ${code(note.on)}，作者 ${note.author}${note.title ? `：${note.title}` : ""}`);
+    const loc = note.on === "system" ? "[全局]" : `挂在 ${code(note.on)}`;
+    out.push(`- ${code(note.id)} [${note.status}] ${loc}，作者 ${note.author}${note.title ? `：${note.title}` : ""}`);
     if (note.body) out.push(...note.body.split("\n").map((l) => `  > ${l}`));
   }
   out.push("");
