@@ -132,6 +132,12 @@ export function TimelineBar({
 
       {error ? <div className="cx-error-banner">{error}</div> : null}
 
+      {!diff && shallowBoundary && safeIdx === 0 ? (
+        <div className="cx-timeline-diff">
+          <span className="cx-muted">本帧位于浅克隆历史边界，父提交未在本地，已省略相对前驱的差异标注。</span>
+        </div>
+      ) : null}
+
       {diff ? (
         <div className="cx-timeline-diff">
           <span className="cx-muted">本帧变更：</span>

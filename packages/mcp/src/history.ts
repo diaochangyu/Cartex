@@ -287,6 +287,33 @@ function readCartexFilesAtCommit(gitRoot: string, relCartex: string, sha: string
   return files;
 }
 
+function readFirstParentSha(gitRoot: string, sha: string): string | null {
+  try {
+    const raw = runGitText(gitRoot, ["cat-file", "commit", sha]);
+    for (const line of raw.split(/\r?\n/)) {
+      if (line === "") break; // commit header 结束
+      if (line.startsWith("parent ")) {
+        const p = line.slice(7).trim();
+        if (SHA_PATTERN.test(p)) return p;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function commitExistsLocally(gitRoot: string, sha: string): boolean {
+  try {
+    execFileSync("git", ["-C", gitRoot, "cat-file", "-e", `${sha}^{commit}`], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function readCommitMeta(gitRoot: string, sha: string): HistoryCommit {
   const line = runGitText(gitRoot, ["show", "-s", "--format=%H%x1f%h%x1f%aI%x1f%an%x1f%s", sha]).trim();
   const parsed = parseCommitLine(line);
@@ -428,6 +455,9 @@ export function loadCartexSnapshot(
   }
 
   let prevGraph: IntentGraph | null = null;
+  let diffFromSha: string | null = normalizedPrev;
+  let omitDiffForShallowBoundary = false;
+
   if (normalizedPrev) {
     try {
       const prevFiles = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, normalizedPrev);
@@ -440,6 +470,28 @@ export function loadCartexSnapshot(
     } catch {
       prevGraph = null;
     }
+  } else {
+    // 当调用方未提供前驱 SHA 时，区分「真实根提交 / 首次引入 .cartex/」与「浅克隆裁剪边界」
+    const firstParent = readFirstParentSha(ctx.gitRoot, commit.sha);
+    if (firstParent) {
+      if (!commitExistsLocally(ctx.gitRoot, firstParent)) {
+        // 命中浅克隆边界：父提交已被裁剪，绝不伪造全量 +added Diff
+        omitDiffForShallowBoundary = true;
+      } else {
+        try {
+          const parentFiles = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, firstParent);
+          if (parentFiles.has("system.yaml")) {
+            const parentParsed = parseIntentGraphFromMemory(parentFiles, { lenient: true });
+            if (parentParsed.graph.system.name !== "(system.yaml 无效)") {
+              prevGraph = parentParsed.graph;
+              diffFromSha = firstParent;
+            }
+          }
+        } catch {
+          prevGraph = null;
+        }
+      }
+    }
   }
 
   // 历史校验严禁传工作区磁盘路径（root/repoRoot），避免把当前工作区文件错误套用到历史快照
@@ -447,7 +499,7 @@ export function loadCartexSnapshot(
   const alignment = alignmentReport(graph);
   const layout = parseHistoricalLayout(files);
   const needsAutoLayout = computeNeedsAutoLayout(graph, layout);
-  const diff = diffIntentGraphs(prevGraph, graph, normalizedPrev, commit.sha);
+  const diff = omitDiffForShallowBoundary ? undefined : diffIntentGraphs(prevGraph, graph, diffFromSha, commit.sha);
 
   const state: CanvasState = {
     version: 0,
@@ -468,9 +520,9 @@ export function loadCartexSnapshot(
   const result: HistorySnapshotResult = {
     ok: true,
     commit,
-    prevSha: normalizedPrev,
+    prevSha: diffFromSha,
     state,
-    diff,
+    ...(diff !== undefined ? { diff } : {}),
     ...(needsAutoLayout ? { needsAutoLayout: true } : {}),
   };
   cache?.set(cacheKey, result);

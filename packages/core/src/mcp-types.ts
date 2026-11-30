@@ -123,7 +123,8 @@ export type HistorySnapshotResult =
       commit: HistoryCommit;
       prevSha: string | null;
       state: CanvasState;
-      diff: IntentGraphDiff;
+      /** 相对前驱提交的图级 Diff；触及浅克隆裁剪边界且无法读取父提交时省略。 */
+      diff?: IntentGraphDiff;
       /** 历史帧存在未命中该帧 layout.json 的可见节点时为 true，触发 ELK 统一重排。 */
       needsAutoLayout?: boolean;
     }

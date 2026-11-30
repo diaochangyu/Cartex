@@ -586,6 +586,7 @@ export class CartexRuntime {
         // 后台自动扫描异常不中断服务
       }
     }, this._autoRescanConfig.debounceMs);
+    this._autoScanTimer.unref?.();
   }
 
   /** 执行现实图扫描并原子写入 `.cartex/.runtime/reality.json`，受 `_scanRunning` 互斥锁保护。 */

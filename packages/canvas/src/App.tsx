@@ -89,6 +89,39 @@ function collectAncestors(state: CanvasState, nodeId: NodeId): NodeId[] {
   return out;
 }
 
+function hasMissingVisibleLayoutCoords(
+  state: CanvasState,
+  collapsed: ReadonlySet<NodeId>,
+  direction: LayoutDirection,
+): boolean {
+  if (state.nodes.length === 0) return false;
+  const bucket = layoutBucketKey(direction);
+  const rawBucket = state.layout[bucket];
+  if (!rawBucket || typeof rawBucket !== "object" || Array.isArray(rawBucket)) return true;
+  const placed = rawBucket as Record<string, unknown>;
+  const parentOf = new Map<NodeId, NodeId>();
+  for (const n of state.nodes) {
+    if (n.kind === "module" && n.parent) parentOf.set(n.id, n.parent);
+  }
+  const isHiddenByCollapsed = (id: NodeId): boolean => {
+    let cur = parentOf.get(id);
+    const seen = new Set<NodeId>([id]);
+    while (cur) {
+      if (collapsed.has(cur)) return true;
+      if (seen.has(cur)) break;
+      seen.add(cur);
+      cur = parentOf.get(cur);
+    }
+    return false;
+  };
+  for (const n of state.nodes) {
+    if (isHiddenByCollapsed(n.id)) continue;
+    const pos = placed[n.id] as { x?: unknown; y?: unknown } | undefined;
+    if (!pos || typeof pos.x !== "number" || typeof pos.y !== "number") return true;
+  }
+  return false;
+}
+
 export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasAppProps) {
   const [state, setState] = useState<CanvasState | null>(null);
   const [layoutResult, setLayoutResult] = useState<LayoutResult | null>(null);
@@ -143,7 +176,6 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const activeCollapsedIds = isHistoryMode ? historyCollapsedIds : collapsedIds;
   const activeHistoryDiff = isHistoryMode && timelineSnapshot?.ok ? timelineSnapshot.diff : undefined;
   const activeHistoryShortSha = isHistoryMode && timelineSnapshot ? timelineSnapshot.commit.shortSha : undefined;
-  const activeNeedsAutoLayout = isHistoryMode && timelineSnapshot?.ok ? Boolean(timelineSnapshot.needsAutoLayout) : false;
 
   const timelineOpenRef = useRef(timelineOpen);
   timelineOpenRef.current = timelineOpen;
@@ -188,9 +220,13 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const isPinned = isPortrait ? pinnedByMode.portrait : pinnedByMode.landscape;
   const effectiveDirection: LayoutDirection = directionOverride ?? (isPortrait ? "DOWN" : "RIGHT");
   const toolbarCompact = isPortrait || (containerSize.width > 0 && containerSize.width < 760);
+  const activeNeedsAutoLayout = useMemo(() => {
+    if (!isHistoryMode || !activeState) return false;
+    return hasMissingVisibleLayoutCoords(activeState, activeCollapsedIds, effectiveDirection);
+  }, [isHistoryMode, activeState, activeCollapsedIds, effectiveDirection]);
 
-  // 监听容器尺寸，统一按 width < height * 1.15（带滞回）驱动纵横双态
-  useEffect(() => {
+  // 监听容器尺寸，统一按 width < height * 1.15（带滞回）驱动纵横双态（useLayoutEffect 消除首帧横屏闪烁与测试竞态）
+  useLayoutEffect(() => {
     const el = rootRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const measure = () => {
@@ -227,7 +263,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [state !== null && layoutResult !== null]);
+  }, [activeState !== null && layoutResult !== null]);
 
   // 方向切换后平滑适配视口
   const prevDirRef = useRef<LayoutDirection>(effectiveDirection);

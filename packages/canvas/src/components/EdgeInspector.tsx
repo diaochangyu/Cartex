@@ -51,8 +51,12 @@ export function EdgeInspector({
   const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
   const realEdges = edge.underlyingEdges;
   const isDiffVirtual = edge.diff !== undefined;
-  const isAggregated = !isDiffVirtual && realEdges.length > 1;
-  const singleReal = !isDiffVirtual && realEdges.length === 1 ? realEdges[0]! : null;
+  const isHistoryRemoved = edge.kind === "history-removed";
+  const historyRemovedEdgeId = isHistoryRemoved
+    ? edge.id.replace(/^history-removed-/, "").replace(/-\d+$/, "")
+    : null;
+  const isAggregated = !isDiffVirtual && !isHistoryRemoved && realEdges.length > 1;
+  const singleReal = !isDiffVirtual && !isHistoryRemoved && realEdges.length === 1 ? realEdges[0]! : null;
 
   // 默认批注目标：单条真实边直接绑定该边 ID；多条汇总边默认首条真实边；虚拟 diff 边安全回退至 consumer 节点或全局 system
   const defaultTarget: NoteTarget = useMemo(() => {
@@ -93,13 +97,24 @@ export function EdgeInspector({
           {edge.from} → {edge.to}
         </h3>
         <div className="cx-muted">
-          {isDiffVirtual
-            ? `对账差异边（${edge.diff!.kind} · ${edge.diff!.severity}）`
-            : isAggregated
-              ? `折叠汇总依赖（共 ${realEdges.length} 条真实依赖）`
-              : `依赖 ${singleReal?.id ?? edge.id}`}
+          {isHistoryRemoved
+            ? `本帧已删除依赖（${historyRemovedEdgeId ?? `${edge.from} → ${edge.to}`}）`
+            : isDiffVirtual
+              ? `对账差异边（${edge.diff!.kind} · ${edge.diff!.severity}）`
+              : isAggregated
+                ? `折叠汇总依赖（共 ${realEdges.length} 条真实依赖）`
+                : `依赖 ${singleReal?.id ?? edge.id}`}
         </div>
       </div>
+
+      {isHistoryRemoved ? (
+        <div className="cx-section">
+          <h4>历史变更说明</h4>
+          <p className="cx-muted">
+            该依赖（<code>{historyRemovedEdgeId ?? edge.id}</code>）存在于上一帧提交中，在本帧提交中被移除（两端节点仍存活）。
+          </p>
+        </div>
+      ) : null}
 
       {isDiffVirtual && edge.diff ? (
         <div className="cx-section">

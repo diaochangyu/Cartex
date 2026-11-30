@@ -188,7 +188,7 @@ describe("P9 Git history engine & 4-frame evolution + real repo 24+ commits repl
     const snap1 = loadCartexSnapshot(dir, cartex, sha1, null, runtime.historyCache);
     expect(snap1.ok).toBe(true);
     if (snap1.ok) {
-      expect(snap1.diff.summary.addedNodes).toBe(2);
+      expect(snap1.diff?.summary.addedNodes).toBe(2);
       expect(snap1.needsAutoLayout).toBe(true);
       expect(snap1.state.reality).toBeUndefined();
     }
@@ -196,15 +196,15 @@ describe("P9 Git history engine & 4-frame evolution + real repo 24+ commits repl
     const snap2 = loadCartexSnapshot(dir, cartex, sha2, sha1, runtime.historyCache);
     expect(snap2.ok).toBe(true);
     if (snap2.ok) {
-      expect(snap2.diff.summary.addedNodes).toBe(2);
-      expect(snap2.diff.summary.addedEdges).toBe(1);
+      expect(snap2.diff?.summary.addedNodes).toBe(2);
+      expect(snap2.diff?.summary.addedEdges).toBe(1);
     }
 
     const snap3 = loadCartexSnapshot(dir, cartex, sha3, sha2, runtime.historyCache);
     expect(snap3.ok).toBe(true);
     if (snap3.ok) {
-      expect(snap3.diff.rulesChanged).toBe(true);
-      const coreDiff = snap3.diff.nodes.find((n) => n.id === "core");
+      expect(snap3.diff?.rulesChanged).toBe(true);
+      const coreDiff = snap3.diff?.nodes.find((n) => n.id === "core");
       expect(coreDiff?.previousMaturity).toBe("draft");
       expect(coreDiff?.nextMaturity).toBe("locked");
       expect(coreDiff?.changedFields).toContain("contract");
@@ -213,8 +213,8 @@ describe("P9 Git history engine & 4-frame evolution + real repo 24+ commits repl
     const snap4 = loadCartexSnapshot(dir, cartex, sha4, sha3, runtime.historyCache);
     expect(snap4.ok).toBe(true);
     if (snap4.ok) {
-      expect(snap4.diff.summary.removedNodes).toBe(1);
-      expect(snap4.diff.nodes.find((n) => n.id === "legacy")?.kind).toBe("removed");
+      expect(snap4.diff?.summary.removedNodes).toBe(1);
+      expect(snap4.diff?.nodes.find((n) => n.id === "legacy")?.kind).toBe("removed");
     }
 
     // 缓存命中与 retarget 清空
@@ -224,13 +224,20 @@ describe("P9 Git history engine & 4-frame evolution + real repo 24+ commits repl
     runtime.retarget(join(otherDir, ".cartex"), otherDir);
     expect(runtime.historyCache.size).toBe(0);
 
-    // 浅克隆边界检测
+    // 浅克隆边界检测：最老边界帧有被裁剪的父提交，严禁伪造全量 +added diff（diff 必须为 undefined）
     const shallowDir = mkdtempSync(join(tmpdir(), "cartex-shallow-"));
     cleanups.push(() => rmSync(shallowDir, { recursive: true, force: true }));
     git(shallowDir, "clone", "--depth=2", `file://${dir}`, ".");
-    const shallowList = listCartexHistory(shallowDir, join(shallowDir, ".cartex"), 50);
+    const shallowCartex = join(shallowDir, ".cartex");
+    const shallowList = listCartexHistory(shallowDir, shallowCartex, 50);
     expect(shallowList.shallowBoundary).toBe(true);
     expect(shallowList.commits.length).toBeLessThanOrEqual(2);
+    const oldestShallow = shallowList.commits[shallowList.commits.length - 1]!;
+    const boundarySnap = loadCartexSnapshot(shallowDir, shallowCartex, oldestShallow.sha, null);
+    expect(boundarySnap.ok).toBe(true);
+    if (boundarySnap.ok) {
+      expect(boundarySnap.diff).toBeUndefined();
+    }
   });
 
   it("[AC:mcp-2] replays ALL real .cartex/ commits in this repository with zero parse errors", () => {
