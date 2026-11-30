@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import type { NodeId, Note, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
+import { formatNotesForAiPrompt } from "./InlineNotesSection.tsx";
 import { toFileUri } from "./Inspector.tsx";
 
 export function parseEdgeEnds(edgeId: string): { from: NodeId; to: NodeId } | null {
@@ -69,21 +70,31 @@ export function NotePanel({
     }
   };
 
-  const handleCreate = async (ev: React.FormEvent) => {
-    ev.preventDefault();
+  const createNote = async (sendToAi: boolean) => {
     if (!draftBody.trim()) return;
     const target: NoteTarget = selectedNodeId ? { node: selectedNodeId } : { system: true };
     await run(async () => {
-      await bridge.updateNote({
+      const res = await bridge.updateNote({
         action: "create",
         target,
         ...(draftTitle.trim() ? { title: draftTitle.trim() } : {}),
         body: draftBody.trim(),
       });
+      if (sendToAi) {
+        await bridge.sendMessage(formatNotesForAiPrompt([res.note]), "current");
+      }
       setDraftBody("");
       setDraftTitle("");
     });
   };
+
+  const handleCreate = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    await createNote(false);
+  };
+
+  const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
+  const openFilteredNotes = filtered.filter((n) => n.status === "open");
 
   const handleReply = async (noteId: string) => {
     const body = (replyText[noteId] ?? "").trim();
@@ -98,7 +109,18 @@ export function NotePanel({
     <div className="cx-notes" data-no-selection-note="true">
       <div className="cx-inline-notes-head">
         <h4>批注收件箱（{filtered.length}）</h4>
-        {selectedNodeId ? (
+        <div className="cx-actions" style={{ marginTop: 0 }}>
+          {!readOnly && caps.message && openFilteredNotes.length > 0 ? (
+            <button
+              type="button"
+              className="cx-btn cx-btn-primary cx-btn-sm"
+              title={`将当前 ${openFilteredNotes.length} 条未处理批注一并发送给当前对话中的 AI 处理`}
+              onClick={() => void run(() => bridge.sendMessage(formatNotesForAiPrompt(openFilteredNotes), "current"))}
+            >
+              ▶ 批量提交给 AI ({openFilteredNotes.length})
+            </button>
+          ) : null}
+          {selectedNodeId ? (
           <div className="cx-panel-tabs">
             <button
               type="button"
@@ -116,6 +138,7 @@ export function NotePanel({
             </button>
           </div>
         ) : null}
+        </div>
       </div>
 
       {!readOnly ? (
@@ -133,9 +156,22 @@ export function NotePanel({
             value={draftBody}
             onChange={(e) => setDraftBody(e.target.value)}
           />
-          <button type="submit" className="cx-btn cx-btn-primary" disabled={!draftBody.trim()}>
-            {selectedNodeId ? `添加到 ${selectedNodeId}` : "添加全局批注"}
-          </button>
+          <div className="cx-actions" style={{ marginTop: 0 }}>
+            <button type="submit" className={`cx-btn ${caps.message ? "" : "cx-btn-primary"}`} disabled={!draftBody.trim()}>
+              {selectedNodeId ? `添加到 ${selectedNodeId}` : "添加全局批注"}
+            </button>
+            {caps.message ? (
+              <button
+                type="button"
+                className="cx-btn cx-btn-primary"
+                title="保存批注并立即发送到当前对话让 AI 处理"
+                disabled={!draftBody.trim()}
+                onClick={() => void createNote(true)}
+              >
+                ▶ 保存并交给 AI
+              </button>
+            ) : null}
+          </div>
         </form>
       ) : (
         <p className="cx-muted">当前为历史只读快照，批注仅供查阅。</p>
@@ -182,7 +218,17 @@ export function NotePanel({
                   </button>
                 </>
               ) : null}
-              {(bridge.getCapabilities?.() ?? { message: true, updateModelContext: true }).updateModelContext ? (
+              {!readOnly && caps.message && n.status === "open" ? (
+                <button
+                  type="button"
+                  className="cx-btn cx-btn-primary"
+                  title="将此条批注直接发送到当前对话让 AI 立即处理"
+                  onClick={() => void run(() => bridge.sendMessage(formatNotesForAiPrompt([n]), "current"))}
+                >
+                  ▶ 交给 AI
+                </button>
+              ) : null}
+              {caps.updateModelContext ? (
                 <button
                   type="button"
                   className="cx-btn"

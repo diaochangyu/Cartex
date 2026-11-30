@@ -59,6 +59,29 @@ export function formatNoteTargetLabel(target: NoteTarget): string {
   return `节点 ${target.node ?? ""}`;
 }
 
+export function formatNotesForAiPrompt(notes: readonly Note[]): string {
+  if (notes.length === 1) {
+    const n = notes[0]!;
+    return [
+      "请处理以下 Cartex 架构批注（处理完成后请调用 `cartex_note(action: \"address\")` 标记待验收）：",
+      "",
+      `- **${n.id}**（目标：${formatNoteTargetLabel(n.target)}${n.title ? ` · ${n.title}` : ""}）`,
+      n.body.trim(),
+    ].join("\n");
+  }
+  const items = notes.map((n, idx) =>
+    [
+      `${idx + 1}. **${n.id}**（目标：${formatNoteTargetLabel(n.target)}${n.title ? ` · ${n.title}` : ""}）`,
+      n.body.trim(),
+    ].join("\n"),
+  );
+  return [
+    `请一并处理以下 ${notes.length} 条未处理 Cartex 架构批注（每条处理完成后请调用 \`cartex_note(action: "address")\` 标记待验收）：`,
+    "",
+    ...items,
+  ].join("\n\n");
+}
+
 export function InlineNotesSection({
   heading = "关联批注",
   notes,
@@ -123,20 +146,31 @@ export function InlineNotesSection({
     }
   };
 
-  const handleCreate = async (ev: React.FormEvent) => {
-    ev.preventDefault();
+  const createNote = async (sendToAi: boolean) => {
     if (!body.trim()) return;
-    await run(() =>
-      bridge.updateNote({
+    let created: Note | null = null;
+    await run(async () => {
+      const res = await bridge.updateNote({
         action: "create",
         target: selectedTarget,
         ...(title.trim() ? { title: title.trim() } : {}),
         body: body.trim(),
-      }),
-    );
-    setTitle("");
-    setBody("");
-    setComposerOpen(false);
+      });
+      created = res.note;
+      if (sendToAi && created) {
+        await bridge.sendMessage(formatNotesForAiPrompt([created]), "current");
+      }
+    });
+    if (created) {
+      setTitle("");
+      setBody("");
+      setComposerOpen(false);
+    }
+  };
+
+  const handleCreate = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    await createNote(false);
   };
 
   const handleReply = async (id: string) => {
@@ -148,6 +182,7 @@ export function InlineNotesSection({
 
   const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
   const openCount = notes.filter((n) => n.status === "open" || n.status === "addressed").length;
+  const pendingOpenNotes = notes.filter((n) => n.status === "open");
 
   return (
     <div className="cx-section cx-inline-notes" data-no-selection-note="true">
@@ -155,22 +190,35 @@ export function InlineNotesSection({
         <h4>
           {heading}（{openCount}/{notes.length}）
         </h4>
-        {!readOnly ? (
-          <button
-            type="button"
-            className="cx-btn cx-btn-sm"
-            title={composerOpen ? "收起批注输入框" : "展开输入框以添加新批注"}
-            onClick={() => {
-              setComposerOpen((o) => !o);
-              if (!composerOpen) {
-                setSelectedTarget(defaultTarget);
-                focusAndRevealComposer();
-              }
-            }}
-          >
-            {composerOpen ? "收起输入" : "+ 添加批注"}
-          </button>
-        ) : null}
+        <div className="cx-actions" style={{ marginTop: 0 }}>
+          {!readOnly && caps.message && pendingOpenNotes.length > 1 ? (
+            <button
+              type="button"
+              className="cx-btn cx-btn-primary cx-btn-sm"
+              disabled={busy}
+              title={`将当前 ${pendingOpenNotes.length} 条未处理批注一并发送给当前对话中的 AI 处理`}
+              onClick={() => void run(() => bridge.sendMessage(formatNotesForAiPrompt(pendingOpenNotes), "current"))}
+            >
+              ▶ 批量交给 AI ({pendingOpenNotes.length})
+            </button>
+          ) : null}
+          {!readOnly ? (
+            <button
+              type="button"
+              className="cx-btn cx-btn-sm"
+              title={composerOpen ? "收起批注输入框" : "展开输入框以添加新批注"}
+              onClick={() => {
+                setComposerOpen((o) => !o);
+                if (!composerOpen) {
+                  setSelectedTarget(defaultTarget);
+                  focusAndRevealComposer();
+                }
+              }}
+            >
+              {composerOpen ? "收起输入" : "+ 添加批注"}
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {!readOnly && composerOpen ? (
@@ -225,12 +273,23 @@ export function InlineNotesSection({
           <div className="cx-actions">
             <button
               type="submit"
-              className="cx-btn cx-btn-primary cx-btn-sm"
-              title="保存此批注到 .cartex/notes/"
+              className={`cx-btn cx-btn-sm ${caps.message ? "" : "cx-btn-primary"}`}
+              title="仅保存此批注到 .cartex/notes/（可稍后批量交给 AI，支持 Cmd/Ctrl + Enter）"
               disabled={busy || !body.trim()}
             >
               提交批注
             </button>
+            {caps.message ? (
+              <button
+                type="button"
+                className="cx-btn cx-btn-primary cx-btn-sm"
+                title="保存批注并立即发送到当前对话让 AI 处理"
+                disabled={busy || !body.trim()}
+                onClick={() => void createNote(true)}
+              >
+                ▶ 保存并交给 AI
+              </button>
+            ) : null}
             <button
               type="button"
               className="cx-btn cx-btn-sm"
@@ -278,6 +337,17 @@ export function InlineNotesSection({
                       回复
                     </button>
                   </>
+                ) : null}
+                {!readOnly && caps.message && n.status === "open" ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-primary cx-btn-sm"
+                    title="将此条批注直接发送到当前对话让 AI 立即处理"
+                    disabled={busy}
+                    onClick={() => void run(() => bridge.sendMessage(formatNotesForAiPrompt([n]), "current"))}
+                  >
+                    ▶ 交给 AI
+                  </button>
                 ) : null}
                 {caps.updateModelContext ? (
                   <button

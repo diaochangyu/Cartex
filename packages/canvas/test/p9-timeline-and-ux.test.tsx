@@ -392,4 +392,48 @@ describe("P9 Timeline playback, readOnly lock, auto-refresh & ProposalPanel UX",
       );
     }
   });
+
+  it("[AC:canvas-4] supports single and batch Submit-to-AI actions for notes", async () => {
+    const state = makeState({
+      notes: [
+        { id: "n1", target: { system: true }, status: "open", author: "human", title: "规则一", body: "请检查边界" },
+        { id: "n2", target: { system: true }, status: "open", author: "human", title: "规则二", body: "请补全单测" },
+      ],
+    });
+    const bridge = new MockHostBridge(state);
+
+    render(<CartexCanvasApp bridge={bridge} pollIntervalMs={0} />);
+    await waitFor(() => expect(screen.getByTestId("rf-mock")).toBeTruthy());
+
+    // 1. 切到批注收件箱，验证批量提交 2 条 open 批注给 AI
+    fireEvent.click(screen.getAllByRole("button", { name: /批注\(2\)/ })[0]!);
+    const batchBtn = await screen.findByRole("button", { name: /批量提交给 AI \(2\)/ });
+    fireEvent.click(batchBtn);
+    await waitFor(() =>
+      expect(
+        bridge.actions.some(
+          (a) =>
+            a.kind === "sendMessage" &&
+            typeof a.payload.text === "string" &&
+            a.payload.text.includes("n1") &&
+            a.payload.text.includes("n2"),
+        ),
+      ).toBe(true),
+    );
+
+    // 2. 新建单条批注并点击「▶ 保存并交给 AI」
+    const textarea = screen.getByPlaceholderText(/写一条系统级全局批注/);
+    fireEvent.change(textarea, { target: { value: "单条立刻处理" } });
+    fireEvent.click(screen.getByRole("button", { name: "▶ 保存并交给 AI" }));
+    await waitFor(() =>
+      expect(
+        bridge.actions.some(
+          (a) =>
+            a.kind === "sendMessage" &&
+            typeof a.payload.text === "string" &&
+            a.payload.text.includes("单条立刻处理"),
+        ),
+      ).toBe(true),
+    );
+  });
 });
