@@ -3,6 +3,7 @@ import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CanvasState } from "@cartex/core";
+import { EdgeInspector } from "../src/components/EdgeInspector.tsx";
 import { Inspector } from "../src/components/Inspector.tsx";
 import { NotePanel } from "../src/components/NotePanel.tsx";
 import { ProposalPanel } from "../src/components/ProposalPanel.tsx";
@@ -185,5 +186,65 @@ describe("HostBridge & human governance panels", () => {
     expect(screen.getByText("自动布局")).toBeDefined();
     // focusRequest 自动选中 svc 并在画布节点与详情面板同时渲染
     expect(screen.getAllByText("svc").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("[AC:canvas-4] EdgeInspector annotates real/diff edges safely and Inspector creates { system: true } global notes inline", async () => {
+    const state = makeGovernanceState();
+    const bridge = new MockHostBridge(state);
+
+    // 1. Inspector 空选态内联创建系统级全局批注
+    const sysRender = render(
+      <Inspector state={state} node={null} bridge={bridge} onRefresh={async () => {}} onError={() => {}} />,
+    );
+    fireEvent.click(screen.getByText("+ 添加批注"));
+    fireEvent.change(screen.getByPlaceholderText("输入批注内容…"), { target: { value: "全局架构约定" } });
+    fireEvent.click(screen.getByText("提交批注"));
+    await waitFor(() =>
+      expect(
+        bridge.toolCalls.some(
+          (c) => c.name === "cartex_app_update_note" && ((c.input as { target?: { system?: boolean } })?.target?.system === true),
+        ),
+      ).toBe(true),
+    );
+    sysRender.unmount();
+
+    // 2. EdgeInspector 对虚拟 diff 边安全回退至 consumer 节点（绝不提交 diff-... 给服务端）
+    const diffEdge = {
+      id: "diff-diff-violation-svc-core-0",
+      from: "svc",
+      to: "core",
+      label: "未声明依赖",
+      kind: "diff-violation" as const,
+      aggregated: false,
+      misaligned: false,
+      highlighted: true,
+      dashed: true,
+      dimmed: false,
+      openNoteCount: 0,
+      underlyingEdges: [],
+      diff: {
+        kind: "undeclared-dependency" as const,
+        severity: "violation" as const,
+        consumer: "svc",
+        provider: "core",
+        blocksVerified: true,
+        proposable: false,
+        message: "svc 未声明依赖 core",
+      },
+    };
+    const edgeRender = render(
+      <EdgeInspector state={state} edge={diffEdge} bridge={bridge} onRefresh={async () => {}} onError={() => {}} />,
+    );
+    fireEvent.click(screen.getByText("+ 添加批注"));
+    fireEvent.change(screen.getByPlaceholderText("输入批注内容…"), { target: { value: "需要补声明" } });
+    fireEvent.click(screen.getByText("提交批注"));
+    await waitFor(() =>
+      expect(
+        bridge.toolCalls.some(
+          (c) => c.name === "cartex_app_update_note" && ((c.input as { target?: { node?: string } })?.target?.node === "svc"),
+        ),
+      ).toBe(true),
+    );
+    edgeRender.unmount();
   });
 });

@@ -14,6 +14,7 @@ export interface ToolbarProps {
   compact?: boolean;
   direction?: LayoutDirection;
   onToggleDirection?: () => void;
+  onOpenGlobalNote?: () => void;
   error?: string | null;
 }
 
@@ -36,6 +37,7 @@ export function Toolbar({
   compact = false,
   direction = "RIGHT",
   onToggleDirection,
+  onOpenGlobalNote,
   error,
 }: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -162,6 +164,18 @@ export function Toolbar({
               >
                 批注({openNotes})
               </button>
+              {onOpenGlobalNote ? (
+                <button
+                  type="button"
+                  className="cx-btn"
+                  onClick={() => {
+                    onOpenGlobalNote();
+                    setMenuOpen(false);
+                  }}
+                >
+                  💬 全局批注
+                </button>
+              ) : null}
             </div>
             {state.milestones.length > 0 ? (
               <div className="cx-more-milestones">

@@ -1,0 +1,231 @@
+import React, { useMemo, useState } from "react";
+import type { CanvasState, NoteTarget } from "@cartex/core";
+import type { HostBridge } from "../bridge/types.ts";
+import type { ViewEdgeModel } from "../graph/transform.ts";
+import {
+  InlineNotesSection,
+  serializeNoteTarget,
+  type NoteDraftSeed,
+  type NoteTargetOption,
+} from "./InlineNotesSection.tsx";
+
+export interface EdgeInspectorProps {
+  state: CanvasState;
+  edge: ViewEdgeModel;
+  bridge: HostBridge;
+  draftSeed?: NoteDraftSeed | null;
+  onRequestNote?: (target: NoteTarget) => void;
+  onRefresh: () => Promise<void>;
+  onError: (msg: string | null) => void;
+}
+
+export function EdgeInspector({
+  state,
+  edge,
+  bridge,
+  draftSeed,
+  onRequestNote,
+  onRefresh,
+  onError,
+}: EdgeInspectorProps) {
+  const [busy, setBusy] = useState(false);
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    onError(null);
+    try {
+      await fn();
+      await onRefresh();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
+  const realEdges = edge.underlyingEdges;
+  const isDiffVirtual = edge.diff !== undefined;
+  const isAggregated = !isDiffVirtual && realEdges.length > 1;
+  const singleReal = !isDiffVirtual && realEdges.length === 1 ? realEdges[0]! : null;
+
+  // 默认批注目标：单条真实边直接绑定该边 ID；多条汇总边默认首条真实边；虚拟 diff 边安全回退至 consumer 节点或全局 system
+  const defaultTarget: NoteTarget = useMemo(() => {
+    if (singleReal) return { edge: singleReal.id };
+    if (realEdges.length > 0) return { edge: realEdges[0]!.id };
+    if (edge.diff?.consumer) return { node: edge.diff.consumer };
+    return { system: true };
+  }, [singleReal, realEdges, edge.diff]);
+
+  const targetOptions: NoteTargetOption[] | undefined = useMemo(() => {
+    if (realEdges.length > 1) {
+      return realEdges.map((e) => ({
+        key: e.id,
+        label: `依赖 ${e.id}`,
+        target: { edge: e.id },
+      }));
+    }
+    return undefined;
+  }, [realEdges]);
+
+  const realEdgeIds = useMemo(() => new Set(realEdges.map((e) => e.id)), [realEdges]);
+  const relatedNotes = useMemo(() => {
+    if (isDiffVirtual) {
+      if (edge.diff?.consumer) {
+        return state.notes.filter((n) => n.target.node === edge.diff?.consumer);
+      }
+      return state.notes.filter((n) => n.target.system === true);
+    }
+    return state.notes.filter((n) => n.target.edge !== undefined && realEdgeIds.has(n.target.edge));
+  }, [state.notes, isDiffVirtual, edge.diff, realEdgeIds]);
+
+  const misalignedSet = useMemo(() => new Set(state.alignment.misaligned.map((m) => m.edge)), [state.alignment]);
+
+  return (
+    <div className="cx-inspector" data-note-target={serializeNoteTarget(defaultTarget)}>
+      <div className="cx-section">
+        <h3>
+          {edge.from} → {edge.to}
+        </h3>
+        <div className="cx-muted">
+          {isDiffVirtual
+            ? `对账差异边（${edge.diff!.kind} · ${edge.diff!.severity}）`
+            : isAggregated
+              ? `折叠汇总依赖（共 ${realEdges.length} 条真实依赖）`
+              : `依赖 ${singleReal?.id ?? edge.id}`}
+        </div>
+      </div>
+
+      {isDiffVirtual && edge.diff ? (
+        <div className="cx-section">
+          <h4>差异说明</h4>
+          <p>{edge.diff.message}</p>
+          {edge.diff.evidence && edge.diff.evidence.length > 0 ? (
+            <ul className="cx-list">
+              {edge.diff.evidence.map((ev, i) => (
+                <li key={i}>
+                  <button
+                    type="button"
+                    className="cx-link"
+                    disabled={busy}
+                    onClick={() =>
+                      run(() =>
+                        bridge.openFile(
+                          state.repoRoot ? `${state.repoRoot.replace(/\/+$/, "")}/${ev.file}` : ev.file,
+                        ),
+                      )
+                    }
+                  >
+                    {ev.file}:{ev.line}
+                  </button>
+                  {ev.specifier ? <span className="cx-muted"> ({ev.specifier})</span> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <p className="cx-muted">
+            注：对账虚拟边不存在于 `.cartex/edges/`，批注将自动挂载到
+            {edge.diff.consumer ? `使用方模块 ${edge.diff.consumer}` : "系统全局"}。
+          </p>
+        </div>
+      ) : null}
+
+      {singleReal ? (
+        <div className="cx-section">
+          <div className="cx-actions">
+            <span className="cx-badge">{singleReal.kind}</span>
+            {singleReal.kind === "depends" ? <span className="cx-badge">via: {singleReal.via}</span> : null}
+            {singleReal.kind === "accesses" ? <span className="cx-badge">mode: {singleReal.mode}</span> : null}
+            {misalignedSet.has(singleReal.id) ? <span className="cx-badge cx-badge-warn">未对齐</span> : null}
+            {!singleReal.reviewed ? (
+              <button
+                type="button"
+                className="cx-btn cx-btn-primary cx-btn-sm"
+                disabled={busy}
+                onClick={() => run(() => bridge.markReviewed({ entityKind: "edge", id: singleReal.id, reviewed: true }))}
+              >
+                标记已阅
+              </button>
+            ) : null}
+            {caps.updateModelContext ? (
+              <button
+                type="button"
+                className="cx-btn cx-btn-sm"
+                disabled={busy}
+                onClick={() =>
+                  run(() =>
+                    bridge.updateModelContext(
+                      `[Cartex 依赖] ${singleReal.id}（${singleReal.from} → ${singleReal.to}）`,
+                      state.repoRoot
+                        ? `file://${state.repoRoot.replace(/\/+$/, "")}/.cartex/edges/${singleReal.id}.yaml`
+                        : undefined,
+                    ),
+                  )
+                }
+              >
+                📎 附为胶囊
+              </button>
+            ) : null}
+          </div>
+          {singleReal.kind === "depends" && singleReal.uses.length > 0 ? (
+            <div className="cx-muted" style={{ marginTop: 6 }}>
+              用到接口：<code>{singleReal.uses.join(", ")}</code>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {isAggregated ? (
+        <div className="cx-section">
+          <h4>包含的真实依赖（{realEdges.length}）</h4>
+          <ul className="cx-list">
+            {realEdges.map((e) => (
+              <li
+                key={e.id}
+                className="cx-hover-note-row"
+                data-note-target={serializeNoteTarget({ edge: e.id })}
+              >
+                <div className="cx-row-main">
+                  <code>{e.id}</code>
+                  {misalignedSet.has(e.id) ? <span className="cx-badge cx-badge-warn">未对齐</span> : null}
+                  {!e.reviewed ? (
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-sm"
+                      disabled={busy}
+                      onClick={() => run(() => bridge.markReviewed({ entityKind: "edge", id: e.id, reviewed: true }))}
+                    >
+                      标已阅
+                    </button>
+                  ) : null}
+                </div>
+                {onRequestNote ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm cx-inline-note-trigger"
+                    title={`批注依赖 ${e.id}`}
+                    onClick={() => onRequestNote({ edge: e.id })}
+                  >
+                    💬
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <InlineNotesSection
+        heading={isDiffVirtual ? "关联批注" : "连线批注"}
+        notes={relatedNotes}
+        defaultTarget={defaultTarget}
+        {...(targetOptions ? { targetOptions } : {})}
+        {...(draftSeed !== undefined ? { draftSeed } : {})}
+        {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}
+        bridge={bridge}
+        onRefresh={onRefresh}
+        onError={onError}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,130 @@
+import React, { useEffect, useState } from "react";
+import type { NoteTarget } from "@cartex/core";
+import { parseSerializedNoteTarget } from "./InlineNotesSection.tsx";
+
+export interface SelectionNotePopoverProps {
+  containerRef: React.RefObject<HTMLElement | null>;
+  fallbackTarget: NoteTarget;
+  onAnnotateSelection: (target: NoteTarget, quote: string) => void;
+}
+
+interface PopoverState {
+  quote: string;
+  target: NoteTarget;
+  left: number;
+  top: number;
+  below: boolean;
+}
+
+function isEditableOrExcluded(node: Node | null): boolean {
+  const el = node instanceof HTMLElement ? node : node?.parentElement ?? null;
+  if (!el) return true;
+  if (el.closest("input, textarea, select, [contenteditable='true'], [data-no-selection-note]")) {
+    return true;
+  }
+  return false;
+}
+
+export function SelectionNotePopover({
+  containerRef,
+  fallbackTarget,
+  onAnnotateSelection,
+}: SelectionNotePopoverProps) {
+  const [pop, setPop] = useState<PopoverState | null>(null);
+
+  useEffect(() => {
+    const captureSelection = () => {
+      const container = containerRef.current;
+      if (!container) {
+        setPop(null);
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setPop(null);
+        return;
+      }
+      const quote = sel.toString().trim();
+      if (quote.length < 2) {
+        setPop(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const ancestor = range.commonAncestorContainer;
+      if (!container.contains(ancestor)) {
+        setPop(null);
+        return;
+      }
+      if (isEditableOrExcluded(sel.anchorNode) || isEditableOrExcluded(sel.focusNode) || isEditableOrExcluded(ancestor)) {
+        setPop(null);
+        return;
+      }
+
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setPop(null);
+        return;
+      }
+
+      // 统一对 commonAncestorContainer 查找最近 data-note-target：单条款命中 criterion，跨条款自动回退公共父级
+      const ancestorEl = ancestor instanceof HTMLElement ? ancestor : ancestor.parentElement;
+      const targetAttr = ancestorEl?.closest<HTMLElement>("[data-note-target]")?.dataset.noteTarget;
+      const target = (targetAttr ? parseSerializedNoteTarget(targetAttr) : null) ?? fallbackTarget;
+
+      const below = rect.top < 44;
+      const vw = window.innerWidth || 400;
+      const left = Math.max(76, Math.min(vw - 76, rect.left + rect.width / 2));
+      const top = below ? rect.bottom + 6 : rect.top - 34;
+
+      setPop({ quote: quote.slice(0, 300), target, left, top, below });
+    };
+
+    const dismiss = () => setPop(null);
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) setPop(null);
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setPop(null);
+    };
+
+    document.addEventListener("mouseup", captureSelection);
+    document.addEventListener("keyup", captureSelection);
+    document.addEventListener("selectionchange", onSelectionChange);
+    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      document.removeEventListener("mouseup", captureSelection);
+      document.removeEventListener("keyup", captureSelection);
+      document.removeEventListener("selectionchange", onSelectionChange);
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [containerRef, fallbackTarget]);
+
+  if (!pop) return null;
+
+  return (
+    <div
+      className={`cx-selection-popover ${pop.below ? "cx-selection-popover-below" : ""}`}
+      style={{ left: pop.left, top: pop.top }}
+      data-no-selection-note="true"
+    >
+      <button
+        type="button"
+        className="cx-btn cx-btn-primary cx-btn-sm"
+        // 阻止 mousedown 清空浏览器选区导致气泡提前卸载
+        onMouseDown={(ev) => ev.preventDefault()}
+        onClick={() => {
+          const { target, quote } = pop;
+          setPop(null);
+          window.getSelection()?.removeAllRanges();
+          onAnnotateSelection(target, quote);
+        }}
+      >
+        💬 批注选中内容
+      </button>
+    </div>
+  );
+}

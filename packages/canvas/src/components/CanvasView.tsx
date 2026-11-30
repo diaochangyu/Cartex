@@ -110,20 +110,29 @@ function FocusController({
   focusSeq,
   fitTrigger,
   direction,
+  bottomOverlayOpen,
 }: {
   focusNodeId: NodeId | null;
   focusSeq: number;
   fitTrigger: number;
   direction: LayoutDirection;
+  bottomOverlayOpen: boolean;
 }) {
   const rf = useReactFlow();
   useEffect(() => {
     if (!focusNodeId) return;
     const node = rf.getNode(focusNodeId);
     if (node) {
-      rf.fitView({ nodes: [node], duration: 260, padding: 0.4 });
+      if (bottomOverlayOpen) {
+        // 底部浮层覆盖下半屏时，将目标节点定位于上半屏可见区域中央
+        const w = node.measured?.width ?? node.width ?? 156;
+        const h = node.measured?.height ?? node.height ?? 54;
+        rf.setCenter(node.position.x + w / 2, node.position.y + h / 2 + 120, { zoom: 0.9, duration: 260 });
+      } else {
+        rf.fitView({ nodes: [node], duration: 260, padding: 0.4 });
+      }
     }
-  }, [focusNodeId, focusSeq, rf]);
+  }, [focusNodeId, focusSeq, bottomOverlayOpen, rf]);
 
   useEffect(() => {
     if (fitTrigger === 0) return;
@@ -144,8 +153,13 @@ export interface CanvasViewProps {
   compact?: boolean;
   fitTrigger?: number;
   selectedNodeId?: NodeId | null;
+  selectedEdgeId?: string | null;
+  bottomOverlayOpen?: boolean;
   onSelectNode: (id: NodeId | null) => void;
+  onSelectEdge?: (id: string) => void;
   onNodeDoubleClick?: (id: NodeId) => void;
+  onPaneContextMenu?: (pos: { x: number; y: number }) => void;
+  onMoveStart?: () => void;
   onToggleCollapse: (id: NodeId) => void;
   onNodePositionCommit: (id: NodeId, pos: { x: number; y: number }) => void;
 }
@@ -180,8 +194,13 @@ export function CanvasView({
   compact = false,
   fitTrigger = 0,
   selectedNodeId = null,
+  selectedEdgeId = null,
+  bottomOverlayOpen = false,
   onSelectNode,
+  onSelectEdge,
   onNodeDoubleClick,
+  onPaneContextMenu,
+  onMoveStart,
   onToggleCollapse,
   onNodePositionCommit,
 }: CanvasViewProps) {
@@ -198,39 +217,56 @@ export function CanvasView({
     () =>
       view.edges.map((e) => {
         const isHovered = hoveredEdgeId === e.id;
+        const isSelectedEdge = selectedEdgeId !== null && selectedEdgeId === e.id;
         const touchesSelected = selectedNodeId !== null && (e.from === selectedNodeId || e.to === selectedNodeId);
         const isDiffEdge = e.kind.startsWith("diff-");
-        const showLabel = isHovered || touchesSelected || e.highlighted || isDiffEdge;
+        const hasOpenNotes = e.openNoteCount > 0;
+        const showLabel = isSelectedEdge || isHovered || touchesSelected || e.highlighted || isDiffEdge || hasOpenNotes;
         const stroke =
           e.kind === "diff-violation" || e.kind === "diff-penetration"
             ? "#ef4444"
             : e.kind === "diff-undeclared" || e.misaligned
               ? "#f59e0b"
-              : e.highlighted || touchesSelected || isHovered
+              : isSelectedEdge || e.highlighted || touchesSelected || isHovered
                 ? "#3b82f6"
                 : "#64748b";
-        const displayLabel = showLabel ? truncateEdgeLabel(e.label) : undefined;
+        const noteTag = hasOpenNotes ? `💬${e.openNoteCount}` : "";
+        let displayLabel: string | undefined;
+        if (showLabel) {
+          if (isSelectedEdge) {
+            displayLabel = [e.label, noteTag].filter(Boolean).join(" ");
+          } else if (isHovered || touchesSelected || e.highlighted || isDiffEdge) {
+            displayLabel = [truncateEdgeLabel(e.label), noteTag].filter(Boolean).join(" ");
+          } else if (hasOpenNotes) {
+            displayLabel = noteTag;
+          }
+        }
         return {
           id: e.id,
           type: "smoothstep",
           source: e.from,
           target: e.to,
           ...(displayLabel ? { label: displayLabel } : {}),
-          labelStyle: { fill: "var(--cx-text)", fontSize: 10, fontWeight: 500 },
-          labelBgStyle: { fill: "var(--cx-surface)", fillOpacity: 0.92, stroke: "var(--cx-border)", strokeWidth: 0.8 },
+          labelStyle: { fill: "var(--cx-text)", fontSize: 10, fontWeight: isSelectedEdge ? 600 : 500 },
+          labelBgStyle: {
+            fill: "var(--cx-surface)",
+            fillOpacity: 0.94,
+            stroke: isSelectedEdge ? "var(--cx-accent)" : "var(--cx-border)",
+            strokeWidth: isSelectedEdge ? 1.2 : 0.8,
+          },
           labelBgPadding: [4, 2] as [number, number],
           labelBgBorderRadius: 4,
           animated: e.misaligned || isDiffEdge,
           markerEnd: { type: MarkerType.ArrowClosed, color: stroke },
           style: {
             stroke,
-            strokeWidth: e.highlighted || touchesSelected || isHovered ? 2.1 : 1.35,
+            strokeWidth: isSelectedEdge ? 2.6 : e.highlighted || touchesSelected || isHovered ? 2.1 : 1.35,
             ...(e.dashed ? { strokeDasharray: "6 4" } : {}),
-            opacity: e.dimmed && !isHovered ? 0.18 : 1,
+            opacity: e.dimmed && !isHovered && !isSelectedEdge ? 0.18 : 1,
           },
         };
       }),
-    [view.edges, hoveredEdgeId, selectedNodeId],
+    [view.edges, hoveredEdgeId, selectedNodeId, selectedEdgeId],
   );
 
   return (
@@ -247,9 +283,19 @@ export function CanvasView({
         {...(compact ? { proOptions: { hideAttribution: true } } : {})}
         onNodeClick={(_ev, node) => onSelectNode(node.id)}
         onNodeDoubleClick={(_ev, node) => onNodeDoubleClick?.(node.id)}
+        onEdgeClick={(ev, edge) => {
+          ev.stopPropagation();
+          onSelectEdge?.(edge.id);
+        }}
         onEdgeMouseEnter={(_ev, edge) => setHoveredEdgeId(edge.id)}
         onEdgeMouseLeave={() => setHoveredEdgeId(null)}
         onPaneClick={() => onSelectNode(null)}
+        onPaneContextMenu={(ev) => {
+          if (!onPaneContextMenu) return;
+          ev.preventDefault();
+          onPaneContextMenu({ x: ev.clientX, y: ev.clientY });
+        }}
+        onMoveStart={() => onMoveStart?.()}
         onNodeDragStop={(_ev, node) =>
           onNodePositionCommit(node.id, { x: Math.round(node.position.x), y: Math.round(node.position.y) })
         }
@@ -270,6 +316,7 @@ export function CanvasView({
           focusSeq={focusSeq}
           fitTrigger={fitTrigger}
           direction={direction}
+          bottomOverlayOpen={bottomOverlayOpen}
         />
       </ReactFlow>
     </div>

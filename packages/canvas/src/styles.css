@@ -15,8 +15,8 @@
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background: var(--cx-bg); color: var(--cx-text); }
 
-.cx-root { display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; }
-.cx-loading { padding: 24px; font-size: 13px; color: var(--cx-muted); }
+.cx-root { display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; position: relative; }
+.cx-loading { width: 100%; height: 100%; padding: 24px; font-size: 13px; color: var(--cx-muted); }
 
 /* 工具栏 */
 .cx-toolbar {
@@ -64,20 +64,38 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
 .cx-more-milestones { display: flex; flex-wrap: wrap; gap: 6px; }
 .cx-more-details summary { cursor: pointer; }
 
-/* 主区域三档布局 */
+/* 主区域纵横双态布局 */
 .cx-main { flex: 1; display: flex; min-height: 0; position: relative; overflow: hidden; }
-.cx-main-compact { flex-direction: column; }
+.cx-main-portrait { flex-direction: column; }
+.cx-main-landscape { flex-direction: row; }
 .cx-canvas-wrap { flex: 1; min-width: 0; min-height: 0; position: relative; }
 .cx-sidebar {
-  width: 310px; border-left: 1px solid var(--cx-border); background: var(--cx-surface);
+  width: clamp(250px, 34%, 320px); border-left: 1px solid var(--cx-border); background: var(--cx-surface);
   overflow-y: auto; padding: 12px; font-size: 12px;
 }
+.cx-sidebar-flex {
+  padding: 0; overflow: hidden; display: flex; flex-direction: column;
+}
 
-/* 中屏右侧覆盖抽屉 */
+/* 横屏未固定右侧浮层抽屉 */
 .cx-drawer-right {
-  position: absolute; top: 0; right: 0; bottom: 0; width: 320px; max-width: 88%; z-index: 25;
-  border-left: 1px solid var(--cx-border); background: var(--cx-surface);
-  display: flex; flex-direction: column; box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+  position: absolute; top: 8px; right: 8px; bottom: 8px; width: clamp(260px, 36%, 340px); max-width: 88%; z-index: 25;
+  border: 1px solid var(--cx-border); border-radius: 10px; background: var(--cx-surface);
+  display: flex; flex-direction: column; box-shadow: -8px 8px 28px rgba(0, 0, 0, 0.4); overflow: hidden;
+}
+
+/* 竖屏未固定底部浮层（顶部圆角 + 投影，点画布空白收起） */
+.cx-panel-bottom-overlay {
+  position: absolute; left: 6px; right: 6px; bottom: 6px; z-index: 25;
+  border: 1px solid var(--cx-border); border-radius: 12px; background: var(--cx-surface);
+  display: flex; flex-direction: column; min-height: 150px;
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45); overflow: hidden;
+}
+
+/* 竖屏已固定上下分屏（贴边直角，真正分屏不遮画布） */
+.cx-split-bottom {
+  flex-shrink: 0; border-top: 1px solid var(--cx-border); background: var(--cx-surface);
+  display: flex; flex-direction: column; min-height: 150px; z-index: 20;
 }
 
 /* 窄屏 A+B 结合：底部 peek 快捷条 */
@@ -173,6 +191,30 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
   background: var(--cx-bg); color: var(--cx-text); font-size: 12px; font-family: inherit;
 }
 .cx-note-body { white-space: pre-wrap; margin: 4px 0; font-family: inherit; font-size: 12px; }
+
+/* 内联批注、子对象 hover 批注按钮、右键菜单与划词气泡 */
+.cx-inline-notes { border-top: 1px solid var(--cx-border); padding-top: 10px; margin-top: 12px; }
+.cx-inline-notes-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.cx-inline-notes-head h4 { margin: 0; }
+.cx-inline-composer { padding: 8px; border: 1px solid var(--cx-border); border-radius: 8px; background: var(--cx-bg); }
+.cx-composer-target { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.cx-select-sm { padding: 2px 6px; font-size: 11px; }
+.cx-hover-note-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+.cx-row-main { flex: 1; min-width: 0; }
+.cx-row-tail { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.cx-inline-note-trigger { opacity: 0.45; transition: opacity 120ms ease; }
+.cx-hover-note-row:hover .cx-inline-note-trigger,
+.cx-inline-note-trigger:focus-visible { opacity: 1; }
+.cx-context-menu {
+  position: absolute; z-index: 50; padding: 4px; border-radius: 8px;
+  background: var(--cx-surface); border: 1px solid var(--cx-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.cx-selection-popover {
+  position: fixed; z-index: 60; transform: translateX(-50%);
+  padding: 2px; border-radius: 8px; background: var(--cx-surface);
+  border: 1px solid var(--cx-accent); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
 
 /* ReactFlow Controls / MiniMap / Attribution 深浅色主题适配 */
 .react-flow__controls {

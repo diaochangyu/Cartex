@@ -1,0 +1,280 @@
+import React, { useEffect, useRef, useState } from "react";
+import type { Note, NoteTarget } from "@cartex/core";
+import type { HostBridge } from "../bridge/types.ts";
+
+export interface NoteDraftSeed {
+  seq: number;
+  target: NoteTarget;
+  quote?: string;
+}
+
+export interface NoteTargetOption {
+  key: string;
+  label: string;
+  target: NoteTarget;
+}
+
+export interface InlineNotesSectionProps {
+  heading?: string;
+  notes: Note[];
+  defaultTarget: NoteTarget;
+  targetOptions?: NoteTargetOption[];
+  draftSeed?: NoteDraftSeed | null;
+  repoRoot?: string;
+  bridge: HostBridge;
+  onRefresh: () => Promise<void>;
+  onError: (msg: string | null) => void;
+}
+
+export function serializeNoteTarget(t: NoteTarget): string {
+  return JSON.stringify(t);
+}
+
+export function parseSerializedNoteTarget(raw: string): NoteTarget | null {
+  try {
+    const parsed = JSON.parse(raw) as NoteTarget;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (parsed.system === true) return { system: true };
+    if (typeof parsed.edge === "string" && parsed.edge.length > 0) return { edge: parsed.edge };
+    if (typeof parsed.node === "string" && parsed.node.length > 0) {
+      return {
+        node: parsed.node,
+        ...(parsed.interface ? { interface: parsed.interface } : {}),
+        ...(parsed.criterion ? { criterion: parsed.criterion } : {}),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatNoteTargetLabel(target: NoteTarget): string {
+  if (target.system === true) return "[全局] 系统";
+  if (target.edge) return `依赖 ${target.edge}`;
+  if (target.interface) return `${target.node}#${target.interface}`;
+  if (target.criterion) return `${target.node} 条款 ${target.criterion}`;
+  return `节点 ${target.node ?? ""}`;
+}
+
+export function InlineNotesSection({
+  heading = "关联批注",
+  notes,
+  defaultTarget,
+  targetOptions,
+  draftSeed,
+  repoRoot,
+  bridge,
+  onRefresh,
+  onError,
+}: InlineNotesSectionProps) {
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [selectedTarget, setSelectedTarget] = useState<NoteTarget>(defaultTarget);
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [replyText, setReplyText] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastSeedSeqRef = useRef(0);
+
+  const defaultKey = serializeNoteTarget(defaultTarget);
+  useEffect(() => {
+    setSelectedTarget(defaultTarget);
+  }, [defaultKey]);
+
+  useEffect(() => {
+    if (!draftSeed || draftSeed.seq <= lastSeedSeqRef.current) return;
+    lastSeedSeqRef.current = draftSeed.seq;
+    setSelectedTarget(draftSeed.target);
+    setComposerOpen(true);
+    if (draftSeed.quote && draftSeed.quote.trim()) {
+      const quoted = draftSeed.quote
+        .trim()
+        .split("\n")
+        .map((line) => `> ${line}`)
+        .join("\n");
+      setBody((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${quoted}\n\n` : `${quoted}\n\n`));
+    }
+    setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 30);
+  }, [draftSeed]);
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    onError(null);
+    try {
+      await fn();
+      await onRefresh();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreate = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!body.trim()) return;
+    await run(() =>
+      bridge.updateNote({
+        action: "create",
+        target: selectedTarget,
+        ...(title.trim() ? { title: title.trim() } : {}),
+        body: body.trim(),
+      }),
+    );
+    setTitle("");
+    setBody("");
+    setComposerOpen(false);
+  };
+
+  const handleReply = async (id: string) => {
+    const text = (replyText[id] ?? "").trim();
+    if (!text) return;
+    await run(() => bridge.updateNote({ action: "reply", id, body: text }));
+    setReplyText((prev) => ({ ...prev, [id]: "" }));
+  };
+
+  const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
+  const openCount = notes.filter((n) => n.status === "open" || n.status === "addressed").length;
+
+  return (
+    <div className="cx-section cx-inline-notes" data-no-selection-note="true">
+      <div className="cx-inline-notes-head">
+        <h4>
+          {heading}（{openCount}/{notes.length}）
+        </h4>
+        <button
+          type="button"
+          className="cx-btn cx-btn-sm"
+          onClick={() => {
+            setComposerOpen((o) => !o);
+            if (!composerOpen) {
+              setSelectedTarget(defaultTarget);
+              setTimeout(() => textareaRef.current?.focus(), 30);
+            }
+          }}
+        >
+          {composerOpen ? "收起输入" : "+ 添加批注"}
+        </button>
+      </div>
+
+      {composerOpen ? (
+        <form className="cx-note-form cx-inline-composer" onSubmit={(e) => void handleCreate(e)}>
+          <div className="cx-composer-target">
+            <span className="cx-muted">挂载到：</span>
+            {targetOptions && targetOptions.length > 1 ? (
+              <select
+                className="cx-select cx-select-sm"
+                aria-label="选择批注目标"
+                value={serializeNoteTarget(selectedTarget)}
+                onChange={(e) => {
+                  const next = parseSerializedNoteTarget(e.target.value);
+                  if (next) setSelectedTarget(next);
+                }}
+              >
+                {targetOptions.map((opt) => (
+                  <option key={opt.key} value={serializeNoteTarget(opt.target)}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="cx-badge">{formatNoteTargetLabel(selectedTarget)}</span>
+            )}
+          </div>
+          <input
+            className="cx-input"
+            placeholder="批注标题（可选）"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            disabled={busy}
+          />
+          <textarea
+            ref={textareaRef}
+            className="cx-textarea"
+            rows={3}
+            placeholder="输入批注内容…"
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            disabled={busy}
+          />
+          <div className="cx-actions">
+            <button type="submit" className="cx-btn cx-btn-primary cx-btn-sm" disabled={busy || !body.trim()}>
+              提交批注
+            </button>
+            <button
+              type="button"
+              className="cx-btn cx-btn-sm"
+              onClick={() => {
+                setComposerOpen(false);
+              }}
+            >
+              取消
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      {notes.length === 0 ? (
+        <p className="cx-muted">暂无批注（可点击上方「+ 添加批注」或划选详情文字直接批注）。</p>
+      ) : (
+        notes.map((n) => {
+          const noteUri = repoRoot ? `file://${repoRoot.replace(/\/+$/, "")}/.cartex/notes/${n.id}.md` : undefined;
+          return (
+            <div key={n.id} className="cx-card cx-inline-note-card">
+              <div className="cx-card-head">
+                <strong>{n.title ?? n.id}</strong>
+                <span className="cx-badge">{n.status}</span>
+                <span className="cx-muted">{formatNoteTargetLabel(n.target)}</span>
+              </div>
+              <pre className="cx-note-body">{n.body}</pre>
+              <div className="cx-actions">
+                <input
+                  className="cx-input"
+                  placeholder="回复内容…"
+                  value={replyText[n.id] ?? ""}
+                  onChange={(e) => setReplyText((prev) => ({ ...prev, [n.id]: e.target.value }))}
+                  disabled={busy}
+                />
+                <button
+                  type="button"
+                  className="cx-btn cx-btn-sm"
+                  disabled={busy || !(replyText[n.id] ?? "").trim()}
+                  onClick={() => void handleReply(n.id)}
+                >
+                  回复
+                </button>
+                {caps.updateModelContext ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    disabled={busy}
+                    onClick={() => run(() => bridge.updateModelContext(`[Cartex 批注 ${n.id}] ${n.body.trim()}`, noteUri))}
+                  >
+                    附为胶囊
+                  </button>
+                ) : null}
+                {n.status === "open" || n.status === "addressed" ? (
+                  <>
+                    <button type="button" className="cx-btn cx-btn-sm" disabled={busy} onClick={() => run(() => bridge.updateNote({ action: "close", id: n.id }))}>
+                      关闭
+                    </button>
+                    <button type="button" className="cx-btn cx-btn-sm" disabled={busy} onClick={() => run(() => bridge.updateNote({ action: "wontfix", id: n.id }))}>
+                      Wontfix
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="cx-btn cx-btn-sm" disabled={busy} onClick={() => run(() => bridge.updateNote({ action: "reopen", id: n.id }))}>
+                    重开
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}

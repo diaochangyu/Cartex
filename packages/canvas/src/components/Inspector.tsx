@@ -1,13 +1,21 @@
-import React from "react";
-import type { CanvasState, CartexNode } from "@cartex/core";
+import React, { useMemo } from "react";
+import type { CanvasState, CartexNode, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
+import {
+  InlineNotesSection,
+  serializeNoteTarget,
+  type NoteDraftSeed,
+  type NoteTargetOption,
+} from "./InlineNotesSection.tsx";
 
 export interface InspectorProps {
   state: CanvasState;
   node: CartexNode | null;
   bridge: HostBridge;
+  draftSeed?: NoteDraftSeed | null;
+  onRequestNote?: (target: NoteTarget) => void;
   onRefresh: () => Promise<void>;
-  onError: (msg: string) => void;
+  onError: (msg: string | null) => void;
 }
 
 export function resolveRepoFilePath(repoRoot: string | undefined, relOrAbs: string): string {
@@ -16,17 +24,79 @@ export function resolveRepoFilePath(repoRoot: string | undefined, relOrAbs: stri
   return `${repoRoot.replace(/\/+$/, "")}/${relOrAbs.replace(/^\/+/, "")}`;
 }
 
-export function Inspector({ state, node, bridge, onRefresh, onError }: InspectorProps) {
+export function Inspector({
+  state,
+  node,
+  bridge,
+  draftSeed,
+  onRequestNote,
+  onRefresh,
+  onError,
+}: InspectorProps) {
+  const systemNotes = useMemo(
+    () => state.notes.filter((n) => n.target.system === true),
+    [state.notes],
+  );
+
+  const nodeNotes = useMemo(
+    () => (node ? state.notes.filter((n) => n.target.node === node.id) : []),
+    [state.notes, node],
+  );
+
+  const targetOptions: NoteTargetOption[] = useMemo(() => {
+    if (!node) return [];
+    const opts: NoteTargetOption[] = [
+      { key: `node:${node.id}`, label: `节点 ${node.id}`, target: { node: node.id } },
+    ];
+    if (node.kind !== "spike") {
+      for (const iface of node.interfaces) {
+        opts.push({
+          key: `iface:${iface.id}`,
+          label: `接口 ${node.id}#${iface.id}`,
+          target: { node: node.id, interface: iface.id },
+        });
+      }
+    }
+    if (node.kind === "module") {
+      for (const c of node.criteria) {
+        opts.push({
+          key: `crit:${c.id}`,
+          label: `条款 ${c.id}`,
+          target: { node: node.id, criterion: c.id },
+        });
+      }
+    }
+    return opts;
+  }, [node]);
+
   if (!node) {
     return (
-      <div className="cx-panel-empty">
-        <p>点击画布中的节点查看详情与治理操作。</p>
-        <p className="cx-muted">原则（未自动检测）：</p>
-        <ul>
-          {state.system.principles.map((p, i) => (
-            <li key={i}>{p}</li>
-          ))}
-        </ul>
+      <div className="cx-panel-empty" data-note-target={serializeNoteTarget({ system: true })}>
+        <div className="cx-section">
+          <h3>{state.system.name}</h3>
+          {state.system.summary ? <p>{state.system.summary}</p> : null}
+          <p className="cx-muted">点击画布中的节点或连线查看详情，或右键空白处添加全局批注。</p>
+        </div>
+
+        <div className="cx-section">
+          <h4>原则（未自动检测）</h4>
+          <ul className="cx-list">
+            {state.system.principles.map((p, i) => (
+              <li key={i}>· {p}</li>
+            ))}
+          </ul>
+        </div>
+
+        <InlineNotesSection
+          heading="全局批注"
+          notes={systemNotes}
+          defaultTarget={{ system: true }}
+          {...(draftSeed !== undefined ? { draftSeed } : {})}
+          {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}
+          bridge={bridge}
+          onRefresh={onRefresh}
+          onError={onError}
+        />
       </div>
     );
   }
@@ -46,7 +116,7 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
   const unreviewedEdges = state.edges.filter((e) => !e.reviewed && (e.from === node.id || e.to === node.id));
 
   return (
-    <div className="cx-inspector">
+    <div className="cx-inspector" data-note-target={serializeNoteTarget({ node: node.id })}>
       <div className="cx-section">
         <h3>
           {node.name} <span className="cx-badge">{maturity ?? node.kind}</span>
@@ -105,15 +175,27 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
           <h4>待阅关联依赖（{unreviewedEdges.length}）</h4>
           <ul className="cx-list">
             {unreviewedEdges.map((e) => (
-              <li key={e.id}>
-                <code>{e.id}</code>
-                <button
-                  type="button"
-                  className="cx-link"
-                  onClick={() => run(() => bridge.markReviewed({ entityKind: "edge", id: e.id, reviewed: true }))}
-                >
-                  标记已阅
-                </button>
+              <li key={e.id} className="cx-hover-note-row" data-note-target={serializeNoteTarget({ edge: e.id })}>
+                <div className="cx-row-main">
+                  <code>{e.id}</code>
+                  <button
+                    type="button"
+                    className="cx-link"
+                    onClick={() => run(() => bridge.markReviewed({ entityKind: "edge", id: e.id, reviewed: true }))}
+                  >
+                    标记已阅
+                  </button>
+                </div>
+                {onRequestNote ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm cx-inline-note-trigger"
+                    title={`批注依赖 ${e.id}`}
+                    onClick={() => onRequestNote({ edge: e.id })}
+                  >
+                    💬
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -178,9 +260,14 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
           <ul className="cx-list">
             {node.criteria.map((c) => {
               const cStatus = cov?.criteria.find((x) => x.criterion === c.id)?.status;
+              const critTarget: NoteTarget = { node: node.id, criterion: c.id };
               return (
-                <li key={c.id} className="cx-criterion">
-                  <label>
+                <li
+                  key={c.id}
+                  className="cx-criterion cx-hover-note-row"
+                  data-note-target={serializeNoteTarget(critTarget)}
+                >
+                  <label className="cx-row-main">
                     <input
                       type="checkbox"
                       checked={c.confirmed}
@@ -190,7 +277,19 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
                     />
                     <strong>{c.id}</strong>: {c.text}
                   </label>
-                  {cStatus ? <span className="cx-badge">{cStatus}</span> : null}
+                  <div className="cx-row-tail">
+                    {cStatus ? <span className="cx-badge">{cStatus}</span> : null}
+                    {onRequestNote ? (
+                      <button
+                        type="button"
+                        className="cx-btn cx-btn-sm cx-inline-note-trigger"
+                        title={`批注条款 ${c.id}`}
+                        onClick={() => onRequestNote(critTarget)}
+                      >
+                        💬
+                      </button>
+                    ) : null}
+                  </div>
                 </li>
               );
             })}
@@ -202,20 +301,39 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
         <div className="cx-section">
           <h4>接口与契约</h4>
           <ul className="cx-list">
-            {node.interfaces.map((iface) => (
-              <li key={iface.id}>
-                <strong>{iface.id}</strong> [{iface.level}]：{iface.summary}
-                {iface.contract ? (
-                  <button
-                    type="button"
-                    className="cx-link"
-                    onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, `.cartex/${iface.contract}`)))}
-                  >
-                    打开契约
-                  </button>
-                ) : null}
-              </li>
-            ))}
+            {node.interfaces.map((iface) => {
+              const ifaceTarget: NoteTarget = { node: node.id, interface: iface.id };
+              return (
+                <li
+                  key={iface.id}
+                  className="cx-hover-note-row"
+                  data-note-target={serializeNoteTarget(ifaceTarget)}
+                >
+                  <div className="cx-row-main">
+                    <strong>{iface.id}</strong> [{iface.level}]：{iface.summary}
+                    {iface.contract ? (
+                      <button
+                        type="button"
+                        className="cx-link"
+                        onClick={() => run(() => bridge.openFile(resolveRepoFilePath(state.repoRoot, `.cartex/${iface.contract}`)))}
+                      >
+                        打开契约
+                      </button>
+                    ) : null}
+                  </div>
+                  {onRequestNote ? (
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-sm cx-inline-note-trigger"
+                      title={`批注接口 ${node.id}#${iface.id}`}
+                      onClick={() => onRequestNote(ifaceTarget)}
+                    >
+                      💬
+                    </button>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : null}
@@ -262,6 +380,18 @@ export function Inspector({ state, node, bridge, onRefresh, onError }: Inspector
           </button>
         </div>
       ) : null}
+
+      <InlineNotesSection
+        heading="关联批注"
+        notes={nodeNotes}
+        defaultTarget={{ node: node.id }}
+        targetOptions={targetOptions}
+        {...(draftSeed !== undefined ? { draftSeed } : {})}
+        {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}
+        bridge={bridge}
+        onRefresh={onRefresh}
+        onError={onError}
+      />
     </div>
   );
 }

@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CanvasMode, CanvasState, NodeId } from "@cartex/core";
+import type { CanvasMode, CanvasState, NodeId, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "./bridge/types.ts";
 import { CanvasView } from "./components/CanvasView.tsx";
+import { EdgeInspector } from "./components/EdgeInspector.tsx";
+import { type NoteDraftSeed } from "./components/InlineNotesSection.tsx";
 import { Inspector } from "./components/Inspector.tsx";
-import { NotePanel } from "./components/NotePanel.tsx";
+import { NotePanel, parseEdgeEnds } from "./components/NotePanel.tsx";
 import { ProposalPanel } from "./components/ProposalPanel.tsx";
+import { SelectionNotePopover } from "./components/SelectionNotePopover.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
 import { transformCanvasView } from "./graph/transform.ts";
 import { computeElkLayout, layoutBucketKey, type LayoutDirection, type LayoutResult } from "./layout/elk.ts";
@@ -14,9 +17,21 @@ export interface CartexCanvasAppProps {
   pollIntervalMs?: number;
 }
 
-type ViewportTier = "compact" | "medium" | "wide";
-type PanelSnap = "closed" | "peek" | "split" | "full";
+type PanelSnap = "closed" | "peek" | "open" | "full";
 type SideTab = "inspector" | "proposals" | "notes";
+type CanvasSelection = { kind: "node"; id: NodeId } | { kind: "edge"; id: string } | null;
+
+/**
+ * 统一纵横态判定：仅依据 `width < height * 1.15`（带 1.12 / 1.18 小幅滞回防止临界拖拽抖动）。
+ * 未测量到有效尺寸（如 jsdom 首帧 0×0）时返回 `false`（横屏默认）。
+ */
+export function computeIsPortrait(width: number, height: number, prev: boolean | null): boolean {
+  if (width <= 0 || height <= 0) return false;
+  const ratio = width / height;
+  if (prev === null) return ratio < 1.15;
+  if (prev) return ratio <= 1.18;
+  return ratio < 1.12;
+}
 
 function readCollapsedFromLayout(layout: Record<string, unknown>): Set<NodeId> {
   const raw = layout.collapsed;
@@ -47,21 +62,32 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [layoutResult, setLayoutResult] = useState<LayoutResult | null>(null);
   const [mode, setMode] = useState<CanvasMode>("overview");
   const [axisFilter, setAxisFilter] = useState("");
-  const [selectedNodeId, setSelectedNodeId] = useState<NodeId | null>(null);
+  const [selection, setSelection] = useState<CanvasSelection>(null);
   const [focusNodeId, setFocusNodeId] = useState<NodeId | null>(null);
   const [focusSeq, setFocusSeq] = useState(0);
   const [fitTrigger, setFitTrigger] = useState(0);
   const [collapsedIds, setCollapsedIds] = useState<Set<NodeId>>(new Set());
   const [sideTab, setSideTab] = useState<SideTab>("inspector");
-  const [panelSnap, setPanelSnap] = useState<PanelSnap>("closed");
+  const [panelSnap, setPanelSnap] = useState<PanelSnap>("open");
+  const [pinnedByMode, setPinnedByMode] = useState<{ portrait: boolean; landscape: boolean }>({
+    portrait: false,
+    landscape: true,
+  });
   const [splitPercent, setSplitPercent] = useState(45);
   const [directionOverride, setDirectionOverride] = useState<LayoutDirection | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
+  const [isPortrait, setIsPortrait] = useState(false);
+  const [draftSeed, setDraftSeed] = useState<NoteDraftSeed | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
+  const panelScrollRef = useRef<HTMLDivElement | null>(null);
+  const firstMeasuredRef = useRef(false);
+  const portraitRef = useRef<boolean | null>(null);
+  const draftSeqRef = useRef(0);
   const versionRef = useRef<number | undefined>(undefined);
   const prevRepoRootRef = useRef<string | undefined>(undefined);
   const lastFocusSeqRef = useRef(0);
@@ -69,33 +95,35 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const inFlightRef = useRef(false);
   const pendingRefreshRef = useRef(false);
 
-  const viewport: ViewportTier =
-    containerSize.width <= 0
-      ? "wide"
-      : containerSize.width < 640
-        ? "compact"
-        : containerSize.width < 960
-          ? "medium"
-          : "wide";
+  const selectedNodeId: NodeId | null = selection?.kind === "node" ? selection.id : null;
+  const selectedEdgeId: string | null = selection?.kind === "edge" ? selection.id : null;
 
-  const autoDirection: LayoutDirection =
-    viewport === "compact" || (containerSize.width > 0 && containerSize.height / containerSize.width > 1.15)
-      ? "DOWN"
-      : "RIGHT";
-  const effectiveDirection: LayoutDirection = directionOverride ?? autoDirection;
+  const isPinned = isPortrait ? pinnedByMode.portrait : pinnedByMode.landscape;
+  const effectiveDirection: LayoutDirection = directionOverride ?? (isPortrait ? "DOWN" : "RIGHT");
+  const toolbarCompact = isPortrait || (containerSize.width > 0 && containerSize.width < 760);
 
-  // 监听容器尺寸，驱动三档断点与 ELK 方向自适应
+  // 监听容器尺寸，统一按 width < height * 1.15（带滞回）驱动纵横双态
   useEffect(() => {
     const el = rootRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const measure = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setContainerSize((prev) =>
-          Math.abs(prev.width - rect.width) < 4 && Math.abs(prev.height - rect.height) < 4
-            ? prev
-            : { width: Math.round(rect.width), height: Math.round(rect.height) },
-        );
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      setContainerSize((prev) =>
+        Math.abs(prev.width - w) < 4 && Math.abs(prev.height - h) < 4 ? prev : { width: w, height: h },
+      );
+      const nextPortrait = computeIsPortrait(w, h, portraitRef.current);
+      if (portraitRef.current !== nextPortrait) {
+        portraitRef.current = nextPortrait;
+        setIsPortrait(nextPortrait);
+      }
+      if (!firstMeasuredRef.current) {
+        firstMeasuredRef.current = true;
+        if (nextPortrait) {
+          setPanelSnap("closed");
+        }
       }
     };
     measure();
@@ -113,16 +141,21 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     }
   }, [effectiveDirection]);
 
-  // Esc 收起窄屏/中屏抽屉
+  // Esc：优先关闭右键菜单，其次仅在未固定浮层态时收起面板
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && viewport !== "wide" && panelSnap !== "closed") {
+      if (ev.key !== "Escape") return;
+      if (contextMenu) {
+        setContextMenu(null);
+        return;
+      }
+      if (!isPinned && panelSnap !== "closed") {
         setPanelSnap("closed");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewport, panelSnap]);
+  }, [contextMenu, isPinned, panelSnap]);
 
   const applyIncomingState = useCallback((next: CanvasState) => {
     const repoChanged = prevRepoRootRef.current !== undefined && next.repoRoot !== prevRepoRootRef.current;
@@ -134,11 +167,12 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       setCollapsedIds(readCollapsedFromLayout(next.layout));
     }
     if (repoChanged) {
-      setSelectedNodeId(null);
+      setSelection(null);
       setFocusNodeId(null);
       setAxisFilter("");
       setActionError(null);
-      setPanelSnap("closed");
+      setContextMenu(null);
+      if (portraitRef.current) setPanelSnap("closed");
       setFitTrigger((t) => t + 1);
     }
     if (next.focusRequest && next.focusRequest.seq > lastFocusSeqRef.current) {
@@ -146,7 +180,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       setMode(next.focusRequest.mode);
       if (next.focusRequest.mode === "proposals" && !next.focusRequest.focus) {
         setSideTab("proposals");
-        setPanelSnap("split");
+        setPanelSnap("open");
       }
       if (next.focusRequest.focus) {
         const ancestors = collectAncestors(next, next.focusRequest.focus);
@@ -157,10 +191,12 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
             return copy;
           });
         }
-        setSelectedNodeId(next.focusRequest.focus);
+        setSelection({ kind: "node", id: next.focusRequest.focus });
         setFocusNodeId(next.focusRequest.focus);
         setFocusSeq((s) => s + 1);
-        setPanelSnap((prev) => (prev === "closed" ? (next.focusRequest?.mode === "proposals" ? "split" : "peek") : prev));
+        setPanelSnap((prev) =>
+          prev === "closed" ? (next.focusRequest?.mode === "proposals" ? "open" : "peek") : prev,
+        );
       }
     }
   }, []);
@@ -194,20 +230,17 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     const unsubFocus = bridge.onFocus((focus, nextMode) => {
       if (nextMode) {
         setMode(nextMode);
-        if (nextMode === "proposals") {
+        if (nextMode === "proposals" && !focus) {
           setSideTab("proposals");
-          setPanelSnap("split");
+          setPanelSnap("open");
         }
       }
       if (focus) {
-        setSelectedNodeId(focus);
+        setSelection({ kind: "node", id: focus });
         setFocusNodeId(focus);
         setFocusSeq((s) => s + 1);
-        if (nextMode !== "proposals") {
-          setPanelSnap((prev) => (prev === "closed" ? "peek" : prev));
-        }
+        setPanelSnap((prev) => (prev === "closed" ? (nextMode === "proposals" ? "open" : "peek") : prev));
       }
-      // cartex_canvas 仅返回轻量聚焦元数据，此处触发即时刷新以同步新节点并展开折叠祖先
       if (active) void refreshNow();
     });
     const unsubPush = bridge.onStatePush((pushed) => {
@@ -313,7 +346,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     [state, collapsedIds, effectiveDirection, bridge],
   );
 
-  // 窄屏上下分屏抓手拖拽调高（25%～82%）
+  // 竖屏上下分屏抓手拖拽调高（25%～82%）
   const startSplitResize = useCallback((ev: React.PointerEvent<HTMLDivElement>) => {
     ev.preventDefault();
     const mainEl = mainRef.current;
@@ -325,7 +358,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       const fromBottom = rect.bottom - moveEv.clientY;
       const pct = Math.round(Math.min(82, Math.max(25, (fromBottom / rect.height) * 100)));
       setSplitPercent(pct);
-      setPanelSnap(pct >= 75 ? "full" : "split");
+      setPanelSnap(pct >= 75 ? "full" : "open");
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
@@ -335,20 +368,107 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     window.addEventListener("pointerup", onUp);
   }, []);
 
+  const expandAncestorsFor = useCallback(
+    (nodeIds: readonly NodeId[]) => {
+      if (!state) return;
+      const toExpand: NodeId[] = [];
+      for (const nid of nodeIds) {
+        toExpand.push(...collectAncestors(state, nid));
+      }
+      if (toExpand.length > 0) {
+        setCollapsedIds((prev) => {
+          const copy = new Set(prev);
+          for (const a of toExpand) copy.delete(a);
+          return copy;
+        });
+      }
+    },
+    [state],
+  );
+
+  const openNoteFor = useCallback(
+    (target: NoteTarget, quote?: string) => {
+      setContextMenu(null);
+      if (target.system === true) {
+        setSelection(null);
+      } else if (target.node) {
+        expandAncestorsFor([target.node]);
+        setSelection({ kind: "node", id: target.node });
+      } else if (target.edge) {
+        const parsed = parseEdgeEnds(target.edge);
+        if (parsed) expandAncestorsFor([parsed.from, parsed.to]);
+        setSelection({ kind: "edge", id: target.edge });
+      }
+      setSideTab("inspector");
+      setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
+      draftSeqRef.current += 1;
+      setDraftSeed({ seq: draftSeqRef.current, target, ...(quote !== undefined ? { quote } : {}) });
+    },
+    [expandAncestorsFor],
+  );
+
+  const jumpToNoteTarget = useCallback(
+    (target: NoteTarget) => {
+      setContextMenu(null);
+      if (target.system === true) {
+        setSelection(null);
+        setSideTab("inspector");
+        setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
+        return;
+      }
+      if (target.node) {
+        expandAncestorsFor([target.node]);
+        setSelection({ kind: "node", id: target.node });
+        setFocusNodeId(target.node);
+        setFocusSeq((s) => s + 1);
+        setSideTab("inspector");
+        setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
+        return;
+      }
+      if (target.edge) {
+        const parsed = parseEdgeEnds(target.edge);
+        if (parsed) {
+          expandAncestorsFor([parsed.from, parsed.to]);
+          setFocusNodeId(parsed.from);
+          setFocusSeq((s) => s + 1);
+        }
+        setSelection({ kind: "edge", id: target.edge });
+        setSideTab("inspector");
+        setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
+      }
+    },
+    [expandAncestorsFor],
+  );
+
   const view = useMemo(() => {
     if (!state || !layoutResult) return null;
     return transformCanvasView(state, layoutResult, {
       mode,
       selectedNodeId,
+      selectedEdgeId,
       axisFilter,
       collapsedIds,
     });
-  }, [state, layoutResult, mode, selectedNodeId, axisFilter, collapsedIds]);
+  }, [state, layoutResult, mode, selectedNodeId, selectedEdgeId, axisFilter, collapsedIds]);
 
   const selectedNode = useMemo(
     () => (state && selectedNodeId ? state.nodes.find((n) => n.id === selectedNodeId) ?? null : null),
     [state, selectedNodeId],
   );
+
+  const selectedEdge = useMemo(
+    () => (view && selectedEdgeId ? view.edges.find((e) => e.id === selectedEdgeId) ?? null : null),
+    [view, selectedEdgeId],
+  );
+
+  const fallbackNoteTarget: NoteTarget = useMemo(() => {
+    if (selectedNode) return { node: selectedNode.id };
+    if (selectedEdge) {
+      if (selectedEdge.underlyingEdges.length > 0) return { edge: selectedEdge.underlyingEdges[0]!.id };
+      if (selectedEdge.diff?.consumer) return { node: selectedEdge.diff.consumer };
+    }
+    return { system: true };
+  }, [selectedNode, selectedEdge]);
 
   const displayError = actionError ?? pollError;
 
@@ -364,36 +484,74 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const activeProposals = state.proposals.filter((p) => p.status === "pending" || p.status === "applied").length;
   const openNotes = state.notes.filter((n) => n.status === "open" || n.status === "addressed").length;
   const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
-  const isCompact = viewport === "compact";
-  const isMedium = viewport === "medium";
+  const panelOpen = panelSnap === "open" || panelSnap === "full";
+  const bottomOverlayOpen = isPortrait && panelOpen && !isPinned;
+
+  const togglePin = () => {
+    const key = isPortrait ? "portrait" : "landscape";
+    setPinnedByMode((prev) => {
+      const nextVal = !prev[key];
+      if (nextVal && (panelSnap === "closed" || panelSnap === "peek")) {
+        setPanelSnap("open");
+      }
+      return { ...prev, [key]: nextVal };
+    });
+  };
 
   const handleModeChange = (nextMode: CanvasMode) => {
     setMode(nextMode);
     if (nextMode === "proposals" && activeProposals > 0) {
       setSideTab("proposals");
-      if (viewport !== "wide") setPanelSnap("split");
+      setPanelSnap("open");
     }
   };
 
   const handleOpenSideTab = (tab: SideTab) => {
     setSideTab(tab);
-    if (viewport !== "wide") {
-      setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "split" : prev));
-    }
+    setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
+  };
+
+  const handlePaneContextMenu = (pos: { x: number; y: number }) => {
+    const rootRect = rootRef.current?.getBoundingClientRect();
+    const maxX = (rootRect?.width ?? 360) - 150;
+    const maxY = (rootRect?.height ?? 600) - 48;
+    const relX = pos.x - (rootRect?.left ?? 0);
+    const relY = pos.y - (rootRect?.top ?? 0);
+    setContextMenu({
+      x: Math.max(8, Math.min(maxX, relX)),
+      y: Math.max(8, Math.min(maxY, relY)),
+    });
   };
 
   const panelBody =
     sideTab === "inspector" ? (
-      <Inspector
-        state={state}
-        node={selectedNode}
-        bridge={bridge}
-        onRefresh={async () => {
-          setActionError(null);
-          await refreshNow();
-        }}
-        onError={setActionError}
-      />
+      selectedEdge ? (
+        <EdgeInspector
+          state={state}
+          edge={selectedEdge}
+          bridge={bridge}
+          draftSeed={draftSeed}
+          onRequestNote={(t) => openNoteFor(t)}
+          onRefresh={async () => {
+            setActionError(null);
+            await refreshNow();
+          }}
+          onError={setActionError}
+        />
+      ) : (
+        <Inspector
+          state={state}
+          node={selectedNode}
+          bridge={bridge}
+          draftSeed={draftSeed}
+          onRequestNote={(t) => openNoteFor(t)}
+          onRefresh={async () => {
+            setActionError(null);
+            await refreshNow();
+          }}
+          onError={setActionError}
+        />
+      )
     ) : sideTab === "proposals" ? (
       <ProposalPanel
         proposals={state.proposals}
@@ -410,6 +568,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         selectedNodeId={selectedNodeId}
         {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}
         bridge={bridge}
+        onJumpToTarget={jumpToNoteTarget}
         onRefresh={async () => {
           setActionError(null);
           await refreshNow();
@@ -425,8 +584,53 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     : null;
   const selectedFileUri = selectedNode ? toFileUri(state.repoRoot, `.cartex/nodes/${selectedNode.id}.yaml`) : undefined;
 
+  const panelChrome = (
+    <div className="cx-panel-chrome">
+      <div className="cx-panel-tabs">
+        <button type="button" className={`cx-tab ${sideTab === "inspector" ? "active" : ""}`} onClick={() => setSideTab("inspector")}>
+          {selectedEdge ? "连线详情" : "详情"}
+        </button>
+        <button type="button" className={`cx-tab ${sideTab === "proposals" ? "active" : ""}`} onClick={() => setSideTab("proposals")}>
+          提议({activeProposals})
+        </button>
+        <button type="button" className={`cx-tab ${sideTab === "notes" ? "active" : ""}`} onClick={() => setSideTab("notes")}>
+          批注({openNotes})
+        </button>
+      </div>
+      <div className="cx-panel-controls">
+        <button
+          type="button"
+          className={`cx-btn cx-btn-sm ${isPinned ? "active" : ""}`}
+          title={isPinned ? "已固定为分屏（点击取消固定为浮层）" : "当前为浮层（点击固定为分屏）"}
+          onClick={togglePin}
+        >
+          📌
+        </button>
+        {isPortrait ? (
+          <button
+            type="button"
+            className="cx-btn cx-btn-sm"
+            title={panelSnap === "full" ? "还原分屏高度" : "展开至 82%"}
+            onClick={() => setPanelSnap(panelSnap === "full" ? "open" : "full")}
+          >
+            {panelSnap === "full" ? "▼" : "▲"}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="cx-btn cx-btn-sm"
+          aria-label="收起面板回到全幅画布"
+          title="收起面板回到全幅画布"
+          onClick={() => setPanelSnap("closed")}
+        >
+          ×
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <div ref={rootRef} className={`cx-root cx-vp-${viewport}`}>
+    <div ref={rootRef} className={`cx-root ${isPortrait ? "cx-vp-portrait" : "cx-vp-landscape"}`}>
       <Toolbar
         state={state}
         mode={mode}
@@ -436,170 +640,215 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         onAutoLayout={() => void handleAutoLayout()}
         onToggleSideTab={handleOpenSideTab}
         sideTab={sideTab}
-        compact={viewport !== "wide"}
+        compact={toolbarCompact}
         direction={effectiveDirection}
         onToggleDirection={() => setDirectionOverride(effectiveDirection === "DOWN" ? "RIGHT" : "DOWN")}
+        onOpenGlobalNote={() => openNoteFor({ system: true })}
         error={displayError}
       />
 
-      <main ref={mainRef} className={`cx-main cx-main-${viewport}`}>
+      <main ref={mainRef} className={`cx-main ${isPortrait ? "cx-main-portrait" : "cx-main-landscape"}`}>
         <CanvasView
           view={view}
           focusNodeId={focusNodeId}
           focusSeq={focusSeq}
           direction={effectiveDirection}
-          compact={isCompact}
+          compact={isPortrait}
           fitTrigger={fitTrigger}
           selectedNodeId={selectedNodeId}
+          selectedEdgeId={selectedEdgeId}
+          bottomOverlayOpen={bottomOverlayOpen}
           onSelectNode={(id) => {
-            setSelectedNodeId(id);
+            setContextMenu(null);
             if (id) {
+              setSelection({ kind: "node", id });
               setSideTab("inspector");
-              if (viewport !== "wide") {
-                // A+B 结合：默认从 closed 进 peek（不遮图）；若已展开 split/full，连续点节点保持分屏不收起
+              if (isPortrait) {
                 setPanelSnap((prev) => (prev === "closed" ? "peek" : prev));
+              } else if (panelSnap === "closed") {
+                setPanelSnap("open");
               }
-            } else if (viewport !== "wide" && panelSnap === "peek") {
-              setPanelSnap("closed");
+            } else {
+              setSelection(null);
+              if (!isPinned && panelSnap !== "closed") {
+                setPanelSnap("closed");
+              }
+            }
+          }}
+          onSelectEdge={(edgeId) => {
+            setContextMenu(null);
+            setSelection({ kind: "edge", id: edgeId });
+            setSideTab("inspector");
+            if (isPortrait) {
+              setPanelSnap((prev) => (prev === "closed" ? "peek" : prev));
+            } else if (panelSnap === "closed") {
+              setPanelSnap("open");
             }
           }}
           onNodeDoubleClick={(id) => {
-            setSelectedNodeId(id);
+            setContextMenu(null);
+            setSelection({ kind: "node", id });
             setSideTab("inspector");
-            if (viewport !== "wide") setPanelSnap("split");
+            setPanelSnap("open");
           }}
+          onPaneContextMenu={handlePaneContextMenu}
+          onMoveStart={() => setContextMenu(null)}
           onToggleCollapse={handleToggleCollapse}
           onNodePositionCommit={(id, pos) => void handleNodePositionCommit(id, pos)}
         />
 
-        {/* 宽屏（>=960px）：经典右侧常驻双栏 */}
-        {viewport === "wide" ? <aside className="cx-sidebar">{panelBody}</aside> : null}
-
-        {/* 中屏（640-959px）：右侧按需滑出覆盖抽屉，不挤压画布 */}
-        {isMedium && panelSnap !== "closed" ? (
-          <aside className="cx-drawer-right">
-            <div className="cx-panel-chrome">
-              <div className="cx-panel-tabs">
-                <button type="button" className={`cx-tab ${sideTab === "inspector" ? "active" : ""}`} onClick={() => setSideTab("inspector")}>
-                  详情
-                </button>
-                <button type="button" className={`cx-tab ${sideTab === "proposals" ? "active" : ""}`} onClick={() => setSideTab("proposals")}>
-                  提议({activeProposals})
-                </button>
-                <button type="button" className={`cx-tab ${sideTab === "notes" ? "active" : ""}`} onClick={() => setSideTab("notes")}>
-                  批注({openNotes})
-                </button>
-              </div>
-              <button type="button" className="cx-btn cx-btn-icon" aria-label="收起面板" onClick={() => setPanelSnap("closed")}>
-                ×
-              </button>
-            </div>
-            <div className="cx-panel-scroll">{panelBody}</div>
-          </aside>
-        ) : null}
-
-        {/* 窄屏（<640px，aux_pane）：A+B 结合——单击进 48px peek 快捷条，展开即变为可拖拽调高的固定上下分屏 */}
-        {isCompact && panelSnap === "peek" && selectedNode ? (
+        {/* 竖屏 peek 快捷条（支持节点与连线） */}
+        {isPortrait && panelSnap === "peek" && (selectedNode || selectedEdge) ? (
           <div className="cx-peek-bar">
-            <div className="cx-peek-info">
-              <span className={`cx-dot cx-dot-${selectedMaturity ?? "draft"}`} />
-              <strong className="cx-peek-name">{selectedNode.name}</strong>
-              <span className="cx-badge">{selectedMaturity}</span>
-            </div>
-            <div className="cx-peek-actions">
-              {caps.updateModelContext ? (
-                <button
-                  type="button"
-                  className="cx-btn cx-btn-sm"
-                  title="附为上下文胶囊"
-                  onClick={() =>
-                    void bridge
-                      .updateModelContext(
-                        `[Cartex 节点] ${selectedNode.id}（${selectedNode.name}，${selectedMaturity ?? selectedNode.kind}）：${selectedNode.summary ?? ""}`,
-                        selectedFileUri,
-                      )
-                      .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
-                  }
-                >
-                  📎胶囊
-                </button>
-              ) : null}
-              {caps.message ? (
-                <button
-                  type="button"
-                  className="cx-btn cx-btn-sm"
-                  title="发送到本会话"
-                  onClick={() =>
-                    void bridge
-                      .sendMessage(`请使用 cartex_slice("${selectedNode.id}") 查看模块 ${selectedNode.id} 的上下文并协助处理。`, "current")
-                      .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
-                  }
-                >
-                  💬会话
-                </button>
-              ) : null}
-              <button type="button" className="cx-btn cx-btn-sm cx-btn-primary" onClick={() => setPanelSnap("split")}>
-                ▲详情
-              </button>
-              <button
-                type="button"
-                className="cx-btn cx-btn-sm"
-                aria-label="收起快捷条"
-                onClick={() => {
-                  setPanelSnap("closed");
-                  setSelectedNodeId(null);
-                }}
-              >
-                ×
-              </button>
-            </div>
+            {selectedNode ? (
+              <>
+                <div className="cx-peek-info">
+                  <span className={`cx-dot cx-dot-${selectedMaturity ?? "draft"}`} />
+                  <strong className="cx-peek-name">{selectedNode.name}</strong>
+                  <span className="cx-badge">{selectedMaturity}</span>
+                </div>
+                <div className="cx-peek-actions">
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    title="给当前节点写批注"
+                    onClick={() => openNoteFor({ node: selectedNode.id })}
+                  >
+                    💬批注
+                  </button>
+                  {caps.updateModelContext ? (
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-sm"
+                      title="附为上下文胶囊"
+                      onClick={() =>
+                        void bridge
+                          .updateModelContext(
+                            `[Cartex 节点] ${selectedNode.id}（${selectedNode.name}，${selectedMaturity ?? selectedNode.kind}）：${selectedNode.summary ?? ""}`,
+                            selectedFileUri,
+                          )
+                          .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+                      }
+                    >
+                      📎
+                    </button>
+                  ) : null}
+                  {caps.message ? (
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-sm"
+                      title="发送到本会话"
+                      onClick={() =>
+                        void bridge
+                          .sendMessage(`请使用 cartex_slice("${selectedNode.id}") 查看模块 ${selectedNode.id} 的上下文并协助处理。`, "current")
+                          .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+                      }
+                    >
+                      ➤
+                    </button>
+                  ) : null}
+                  <button type="button" className="cx-btn cx-btn-sm cx-btn-primary" onClick={() => setPanelSnap("open")}>
+                    ▲详情
+                  </button>
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    aria-label="收起快捷条"
+                    onClick={() => {
+                      setPanelSnap("closed");
+                      setSelection(null);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              </>
+            ) : selectedEdge ? (
+              <>
+                <div className="cx-peek-info">
+                  <strong className="cx-peek-name">
+                    {selectedEdge.from} → {selectedEdge.to}
+                  </strong>
+                  {selectedEdge.openNoteCount > 0 ? <span className="cx-badge">💬{selectedEdge.openNoteCount}</span> : null}
+                </div>
+                <div className="cx-peek-actions">
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    onClick={() => openNoteFor(fallbackNoteTarget)}
+                  >
+                    💬批注
+                  </button>
+                  <button type="button" className="cx-btn cx-btn-sm cx-btn-primary" onClick={() => setPanelSnap("open")}>
+                    ▲详情
+                  </button>
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    aria-label="收起快捷条"
+                    onClick={() => {
+                      setPanelSnap("closed");
+                      setSelection(null);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              </>
+            ) : null}
           </div>
         ) : null}
 
-        {isCompact && (panelSnap === "split" || panelSnap === "full") ? (
+        {/* 竖屏底部面板：未固定 = 底部浮层（圆角+阴影，点空白收起）；已固定 = 上下分屏（可拖抓手调高） */}
+        {isPortrait && panelOpen ? (
           <aside
-            className="cx-split-bottom"
+            className={isPinned ? "cx-split-bottom" : "cx-panel-bottom-overlay"}
             style={{ height: panelSnap === "full" ? "82%" : `${splitPercent}%` }}
           >
             <div className="cx-resize-handle" title="上下拖动调节高度" onPointerDown={startSplitResize}>
               <span className="cx-resize-pill" />
             </div>
-            <div className="cx-panel-chrome">
-              <div className="cx-panel-tabs">
-                <button type="button" className={`cx-tab ${sideTab === "inspector" ? "active" : ""}`} onClick={() => setSideTab("inspector")}>
-                  详情
-                </button>
-                <button type="button" className={`cx-tab ${sideTab === "proposals" ? "active" : ""}`} onClick={() => setSideTab("proposals")}>
-                  提议({activeProposals})
-                </button>
-                <button type="button" className={`cx-tab ${sideTab === "notes" ? "active" : ""}`} onClick={() => setSideTab("notes")}>
-                  批注({openNotes})
-                </button>
-              </div>
-              <div className="cx-panel-controls">
-                <button
-                  type="button"
-                  className="cx-btn cx-btn-sm"
-                  title={panelSnap === "full" ? "还原分屏高度" : "展开至 82%"}
-                  onClick={() => setPanelSnap(panelSnap === "full" ? "split" : "full")}
-                >
-                  {panelSnap === "full" ? "▼" : "▲"}
-                </button>
-                <button
-                  type="button"
-                  className="cx-btn cx-btn-sm"
-                  aria-label="收起分屏回到全幅画布"
-                  title="收起分屏回到全幅画布 (Esc)"
-                  onClick={() => setPanelSnap("closed")}
-                >
-                  ×
-                </button>
-              </div>
+            {panelChrome}
+            <div ref={panelScrollRef} className="cx-panel-scroll">
+              {panelBody}
             </div>
-            <div className="cx-panel-scroll">{panelBody}</div>
+          </aside>
+        ) : null}
+
+        {/* 横屏右侧面板：已固定 = 经典右侧分屏；未固定 = 右侧浮层抽屉 */}
+        {!isPortrait && panelOpen ? (
+          <aside className={isPinned ? "cx-sidebar cx-sidebar-flex" : "cx-drawer-right"}>
+            {panelChrome}
+            <div ref={panelScrollRef} className="cx-panel-scroll">
+              {panelBody}
+            </div>
           </aside>
         ) : null}
       </main>
+
+      {/* 画布空白处右键菜单 */}
+      {contextMenu ? (
+        <div
+          className="cx-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          data-no-selection-note="true"
+        >
+          <button
+            type="button"
+            className="cx-btn cx-btn-sm"
+            onClick={() => openNoteFor({ system: true })}
+          >
+            💬 添加全局批注
+          </button>
+        </div>
+      ) : null}
+
+      {/* 面板划词即评浮动气泡 */}
+      <SelectionNotePopover
+        containerRef={panelScrollRef}
+        fallbackTarget={fallbackNoteTarget}
+        onAnnotateSelection={(target, quote) => openNoteFor(target, quote)}
+      />
     </div>
   );
 }

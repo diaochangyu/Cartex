@@ -1,18 +1,25 @@
 import React, { useState } from "react";
-import type { NodeId, Note } from "@cartex/core";
+import type { NodeId, Note, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
 import { resolveRepoFilePath } from "./Inspector.tsx";
+
+export function parseEdgeEnds(edgeId: string): { from: NodeId; to: NodeId } | null {
+  const m = /^([a-z0-9-]+)--(?:depends|accesses|informs)--([a-z0-9-]+)$/.exec(edgeId);
+  return m ? { from: m[1]!, to: m[2]! } : null;
+}
 
 export interface NotePanelProps {
   notes: readonly Note[];
   selectedNodeId: NodeId | null;
   repoRoot?: string;
   bridge: HostBridge;
+  onJumpToTarget?: (target: NoteTarget) => void;
   onRefresh: () => Promise<void>;
   onError: (msg: string) => void;
 }
 
 function formatTarget(n: Note): string {
+  if (n.target.system === true) return "[全局] 系统";
   if (n.target.edge) return `edge:${n.target.edge}`;
   const base = n.target.node ?? "";
   if (n.target.interface) return `${base}#${n.target.interface}`;
@@ -20,14 +27,34 @@ function formatTarget(n: Note): string {
   return base;
 }
 
-export function NotePanel({ notes, selectedNodeId, repoRoot, bridge, onRefresh, onError }: NotePanelProps) {
+function edgeTouchesNode(edgeId: string, nodeId: NodeId): boolean {
+  const parsed = parseEdgeEnds(edgeId);
+  return parsed !== null && (parsed.from === nodeId || parsed.to === nodeId);
+}
+
+export function NotePanel({
+  notes,
+  selectedNodeId,
+  repoRoot,
+  bridge,
+  onJumpToTarget,
+  onRefresh,
+  onError,
+}: NotePanelProps) {
   const [draftBody, setDraftBody] = useState("");
   const [draftTitle, setDraftTitle] = useState("");
+  const [scope, setScope] = useState<"all" | "selected">("all");
   const [replyText, setReplyText] = useState<Record<string, string>>({});
 
-  const filtered = selectedNodeId
-    ? notes.filter((n) => n.target.node === selectedNodeId || (n.target.edge && n.target.edge.includes(selectedNodeId)))
-    : [...notes];
+  const effectiveScope = selectedNodeId ? scope : "all";
+  const filtered =
+    effectiveScope === "selected" && selectedNodeId
+      ? notes.filter(
+          (n) =>
+            n.target.node === selectedNodeId ||
+            (n.target.edge !== undefined && edgeTouchesNode(n.target.edge, selectedNodeId)),
+        )
+      : [...notes];
 
   const run = async (fn: () => Promise<unknown>) => {
     try {
@@ -40,11 +67,12 @@ export function NotePanel({ notes, selectedNodeId, repoRoot, bridge, onRefresh, 
 
   const handleCreate = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    if (!selectedNodeId || !draftBody.trim()) return;
+    if (!draftBody.trim()) return;
+    const target: NoteTarget = selectedNodeId ? { node: selectedNodeId } : { system: true };
     await run(async () => {
       await bridge.updateNote({
         action: "create",
-        target: { node: selectedNodeId },
+        target,
         ...(draftTitle.trim() ? { title: draftTitle.trim() } : {}),
         body: draftBody.trim(),
       });
@@ -63,30 +91,47 @@ export function NotePanel({ notes, selectedNodeId, repoRoot, bridge, onRefresh, 
   };
 
   return (
-    <div className="cx-notes">
-      <h4>批注{selectedNodeId ? `（${selectedNodeId}）` : "（全部）"}</h4>
-      {selectedNodeId ? (
-        <form className="cx-note-form" onSubmit={handleCreate}>
-          <input
-            className="cx-input"
-            placeholder="标题（可选）"
-            value={draftTitle}
-            onChange={(e) => setDraftTitle(e.target.value)}
-          />
-          <textarea
-            className="cx-textarea"
-            rows={2}
-            placeholder={`为 ${selectedNodeId} 写批注…`}
-            value={draftBody}
-            onChange={(e) => setDraftBody(e.target.value)}
-          />
-          <button type="submit" className="cx-btn cx-btn-primary" disabled={!draftBody.trim()}>
-            添加批注
-          </button>
-        </form>
-      ) : (
-        <p className="cx-muted">选中画布节点后可新建批注。</p>
-      )}
+    <div className="cx-notes" data-no-selection-note="true">
+      <div className="cx-inline-notes-head">
+        <h4>批注收件箱（{filtered.length}）</h4>
+        {selectedNodeId ? (
+          <div className="cx-panel-tabs">
+            <button
+              type="button"
+              className={`cx-tab ${effectiveScope === "all" ? "active" : ""}`}
+              onClick={() => setScope("all")}
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              className={`cx-tab ${effectiveScope === "selected" ? "active" : ""}`}
+              onClick={() => setScope("selected")}
+            >
+              {selectedNodeId}
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      <form className="cx-note-form" onSubmit={handleCreate}>
+        <input
+          className="cx-input"
+          placeholder="标题（可选）"
+          value={draftTitle}
+          onChange={(e) => setDraftTitle(e.target.value)}
+        />
+        <textarea
+          className="cx-textarea"
+          rows={2}
+          placeholder={selectedNodeId ? `为 ${selectedNodeId} 写批注…` : "写一条系统级全局批注…"}
+          value={draftBody}
+          onChange={(e) => setDraftBody(e.target.value)}
+        />
+        <button type="submit" className="cx-btn cx-btn-primary" disabled={!draftBody.trim()}>
+          {selectedNodeId ? `添加到 ${selectedNodeId}` : "添加全局批注"}
+        </button>
+      </form>
 
       {filtered.length === 0 ? <p className="cx-muted">暂无批注。</p> : null}
       {filtered.map((n) => {
@@ -98,7 +143,16 @@ export function NotePanel({ notes, selectedNodeId, repoRoot, bridge, onRefresh, 
               <span className="cx-badge">{n.status}</span>
               <span className="cx-badge">{n.author}</span>
             </div>
-            <div className="cx-muted">目标：{formatTarget(n)}</div>
+            <div className="cx-muted">
+              目标：
+              {onJumpToTarget ? (
+                <button type="button" className="cx-link" onClick={() => onJumpToTarget(n.target)}>
+                  {formatTarget(n)}
+                </button>
+              ) : (
+                formatTarget(n)
+              )}
+            </div>
             <pre className="cx-note-body">{n.body}</pre>
             <div className="cx-actions">
               <input

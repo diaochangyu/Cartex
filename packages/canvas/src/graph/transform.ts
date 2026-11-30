@@ -31,6 +31,11 @@ export interface ViewEdgeModel {
   highlighted: boolean;
   dashed: boolean;
   dimmed: boolean;
+  openNoteCount: number;
+  /** 底层真实的意图边列表（普通边为 1 条，折叠汇总边为 1..N 条，diff 虚拟边为空数组）。 */
+  underlyingEdges: CartexEdge[];
+  /** 若为 diff 视图叠加的虚拟差异边，附带原始差异对象。 */
+  diff?: Diff;
 }
 
 export interface TransformedView {
@@ -141,11 +146,12 @@ export function transformCanvasView(
   options: {
     mode: CanvasMode;
     selectedNodeId: NodeId | null;
+    selectedEdgeId?: string | null;
     axisFilter: string;
     collapsedIds: ReadonlySet<NodeId>;
   },
 ): TransformedView {
-  const { mode, selectedNodeId, axisFilter, collapsedIds } = options;
+  const { mode, selectedNodeId, selectedEdgeId = null, axisFilter, collapsedIds } = options;
   const repOf = (id: NodeId): NodeId => layoutResult.representativeOf[id] ?? id;
 
   // 契约文件路径 → 所属节点 ID（用于 proposals 视图高亮 write_contract）
@@ -164,12 +170,25 @@ export function transformCanvasView(
     misalignedByRep.set(r, (misalignedByRep.get(r) ?? 0) + 1);
   }
 
+  const edgeById = new Map(state.edges.map((e) => [e.id, e]));
   const openNotesByRep = new Map<NodeId, number>();
+  const openNotesByEdge = new Map<string, number>();
   for (const note of state.notes) {
     if (note.status !== "open" && note.status !== "addressed") continue;
     if (note.target.node) {
       const r = repOf(note.target.node);
       openNotesByRep.set(r, (openNotesByRep.get(r) ?? 0) + 1);
+    } else if (note.target.edge) {
+      openNotesByEdge.set(note.target.edge, (openNotesByEdge.get(note.target.edge) ?? 0) + 1);
+      // 若该边位于已折叠容器内部（被聚合隐藏），将其未关闭批注计入代表节点，避免折叠后隐身
+      const edge = edgeById.get(note.target.edge);
+      if (edge) {
+        const rf = repOf(edge.from);
+        const rt = repOf(edge.to);
+        if (rf === rt) {
+          openNotesByRep.set(rf, (openNotesByRep.get(rf) ?? 0) + 1);
+        }
+      }
     }
   }
 
@@ -289,6 +308,12 @@ export function transformCanvasView(
       highlighted = agg.from === selectedNodeId || agg.to === selectedNodeId;
     }
 
+    const isSelectedEdge = selectedEdgeId !== null && selectedEdgeId === agg.id;
+    if (isSelectedEdge) {
+      highlighted = true;
+      dimmed = false;
+    }
+
     const baseLabel = edgeLabel(agg);
     const suffix =
       mode === "diff"
@@ -300,6 +325,7 @@ export function transformCanvasView(
         : misaligned
           ? " [未对齐]"
           : "";
+    const openNoteCount = agg.edges.reduce((sum, e) => sum + (openNotesByEdge.get(e.id) ?? 0), 0);
 
     return {
       id: agg.id,
@@ -312,6 +338,8 @@ export function transformCanvasView(
       highlighted,
       dashed: first.kind === "informs" || (mode === "diff" && (isUnrealized || isUnobservable)),
       dimmed,
+      openNoteCount,
+      underlyingEdges: agg.edges,
     };
   });
 
@@ -334,6 +362,9 @@ export function transformCanvasView(
         highlighted: true,
         dashed: true,
         dimmed: false,
+        openNoteCount: 0,
+        underlyingEdges: [],
+        diff: d,
       });
     };
     state.reconcile.diffs.forEach((d, idx) => {

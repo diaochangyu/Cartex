@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CanvasState } from "@cartex/core";
+import { computeIsPortrait } from "../src/App.tsx";
 import { aggregateCollapsedGraph, computeElkLayout, transformCanvasView } from "../src/index.ts";
 
 function sampleState(): CanvasState {
@@ -253,5 +254,48 @@ describe("Four view modes & axis filtering", () => {
     expect(downSaved.positions.base).toMatchObject({ x: 11, y: 22 });
     const rightSaved = await computeElkLayout(state.nodes, state.edges, bothLayout, new Set(), false, { direction: "RIGHT" });
     expect(rightSaved.positions.base).toMatchObject({ x: 42, y: 88 });
+  });
+
+  it("[AC:canvas-2] computeIsPortrait obeys width < height * 1.15 with hysteresis and handles 0x0", () => {
+    expect(computeIsPortrait(0, 0, null)).toBe(false);
+    expect(computeIsPortrait(640, 900, null)).toBe(true); // 0.71 < 1.15
+    expect(computeIsPortrait(900, 800, null)).toBe(true); // 1.125 < 1.15
+    expect(computeIsPortrait(960, 800, null)).toBe(false); // 1.20 >= 1.15
+    expect(computeIsPortrait(560, 420, null)).toBe(false); // 1.33 >= 1.15
+    // 滞回区间 1.12 ~ 1.18 保持原态不抖动
+    expect(computeIsPortrait(115, 100, true)).toBe(true);
+    expect(computeIsPortrait(115, 100, false)).toBe(false);
+    expect(computeIsPortrait(119, 100, true)).toBe(false);
+    expect(computeIsPortrait(111, 100, false)).toBe(true);
+  });
+
+  it("[AC:canvas-1] [AC:canvas-2] rolls up edge openNoteCount on aggregated edges, folded internal edges, and marks diff virtual edges", async () => {
+    const state = sampleState();
+    state.notes = [
+      { id: "ne1", target: { edge: "child-a--depends--base" }, status: "open", author: "human", body: "跨容器边批注" },
+      { id: "ne2", target: { edge: "child-b--depends--child-a" }, status: "open", author: "human", body: "容器内部边批注" },
+    ];
+    const collapsed = new Set(["grp"]);
+    const laid = await computeElkLayout(state.nodes, state.edges, state.layout, collapsed);
+    const diffView = transformCanvasView(state, laid, {
+      mode: "diff",
+      selectedNodeId: null,
+      selectedEdgeId: "agg:grp-->base",
+      axisFilter: "",
+      collapsedIds: collapsed,
+    });
+
+    const aggEdge = diffView.edges.find((e) => e.id === "agg:grp-->base");
+    expect(aggEdge?.openNoteCount).toBe(1);
+    expect(aggEdge?.underlyingEdges.map((e) => e.id).sort()).toEqual(["child-a--depends--base", "child-b--depends--base"]);
+    expect(aggEdge?.highlighted).toBe(true);
+
+    // 容器内部边 child-b--depends--child-a 被折叠隐藏后，其未关闭批注计入代表节点 grp
+    expect(diffView.nodes.find((n) => n.id === "grp")?.openNoteCount).toBe(1);
+
+    // diff 虚拟边 underlyingEdges 为空且携带 diff 对象
+    const virt = diffView.edges.find((e) => e.kind === "diff-violation");
+    expect(virt?.underlyingEdges).toEqual([]);
+    expect(virt?.diff?.consumer).toBe("app");
   });
 });
