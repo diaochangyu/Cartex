@@ -84,6 +84,20 @@ describe("validate", () => {
     expect(codes).toContain("hierarchy");
   });
 
+  it("accepts system-level notes with target { system: true }", () => {
+    const g = loadFixture();
+    const notes = new Map(g.notes);
+    notes.set("n-sys", {
+      id: "n-sys",
+      target: { system: true },
+      status: "open",
+      author: "human",
+      title: "全局批注",
+      body: "系统级说明",
+    });
+    expect(validate({ ...g, notes })).toEqual([]);
+  });
+
   it("reserves kind as a built-in axis and accepts kind:<种类> selectors", () => {
     const g = loadFixture();
     const reserved = { ...g.system, axes: { ...g.system.axes, kind: { values: ["x"] } } };

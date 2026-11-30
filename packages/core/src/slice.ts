@@ -127,7 +127,7 @@ function detailOf(e: CartexEdge): string | undefined {
 
 function noteOn(note: Note): string {
   const t = note.target;
-  if (t.system === true) return "system";
+  if (t.system === true) return "[system]";
   if (t.edge !== undefined) return t.edge;
   if (t.interface !== undefined) return `${t.node}#${t.interface}`;
   if (t.criterion !== undefined) return `${t.node} 条款 ${t.criterion}`;
@@ -381,7 +381,7 @@ export function renderSliceMarkdown(s: ContextSlice): string {
   out.push("## 未关闭的批注", "");
   if (!s.notes.length) out.push("- （无）");
   for (const note of s.notes) {
-    const loc = note.on === "system" ? "[全局]" : `挂在 ${code(note.on)}`;
+    const loc = note.on === "[system]" ? "[全局]" : `挂在 ${code(note.on)}`;
     out.push(`- ${code(note.id)} [${note.status}] ${loc}，作者 ${note.author}${note.title ? `：${note.title}` : ""}`);
     if (note.body) out.push(...note.body.split("\n").map((l) => `  > ${l}`));
   }

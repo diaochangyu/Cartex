@@ -99,9 +99,41 @@ describe("slice", () => {
     };
     const s = slice(withSys, "app-a");
     const sysNote = s.notes.find((n) => n.id === "n-sys");
-    expect(sysNote).toMatchObject({ on: "system", title: "全局约定" });
+    expect(sysNote).toMatchObject({ on: "[system]", title: "全局约定" });
     // 局部批注排在全局批注之前
     expect(s.notes[s.notes.length - 1]?.id).toBe("n-sys");
     expect(renderSliceMarkdown(s)).toContain("[全局]");
+
+    // 即使存在合法节点 ID "system"，其节点级批注也不会被误标为 [全局]
+    const nodesWithSystem = new Map(g.nodes);
+    nodesWithSystem.set("system", {
+      id: "system",
+      kind: "module",
+      name: "System Module",
+      summary: "系统模块",
+      maturity: "draft",
+      origin: "human",
+      reviewed: true,
+      axes: {},
+      paths: ["src/system/**"],
+      public: ["src/system/index.ts"],
+      docs: [],
+      interfaces: [],
+      criteria: [],
+    });
+    const notesWithBoth = new Map(withSys.notes);
+    notesWithBoth.set("n-node-sys", {
+      id: "n-node-sys",
+      target: { node: "system" },
+      status: "open",
+      author: "human",
+      body: "system 模块自身批注",
+    });
+    const sysNodeSlice = slice({ ...g, nodes: nodesWithSystem, notes: notesWithBoth }, "system");
+    expect(sysNodeSlice.notes.find((n) => n.id === "n-node-sys")?.on).toBe("system");
+    expect(sysNodeSlice.notes.find((n) => n.id === "n-sys")?.on).toBe("[system]");
+    const md = renderSliceMarkdown(sysNodeSlice);
+    expect(md).toContain("挂在 `system`");
+    expect(md).toContain("`n-sys` [open] [全局]");
   });
 });
