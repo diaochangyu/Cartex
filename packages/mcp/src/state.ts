@@ -68,7 +68,7 @@ export function findExistingCartexDir(inputDir?: string): string | null {
 /** 从给定路径定位 `.cartex/`：接受 `.cartex` 目录本身、仓库根目录，或向上查找。 */
 export function resolveCartexDir(inputDir?: string): string {
   const start = resolve(inputDir ?? process.cwd());
-  return findExistingCartexDir(start) ?? join(start, ".cartex");
+  return findExistingCartexDir(start) ?? (basename(start) === ".cartex" ? start : join(start, ".cartex"));
 }
 
 function parseFileRootUri(uri: string): string | null {

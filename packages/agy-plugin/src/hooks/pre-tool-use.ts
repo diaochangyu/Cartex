@@ -12,6 +12,7 @@ import {
   matchesAnyPathPattern,
   matchOwnedModules,
   recordActiveWorkspace,
+  resolveUninitializedWorkspace,
 } from "./cartex-state.ts";
 import { resolveWorkspaceRoot } from "./session-start.ts";
 
@@ -668,7 +669,13 @@ export function handlePreToolUse(input: PreToolUseInput): PreToolUseOutput {
   const baseDir = resolveBaseDir(input, toolArgs);
   const workspaceRoot = resolveWorkspaceRoot(input);
   const primaryLoc = findCartexDir(baseDir) ?? findCartexDir(workspaceRoot);
-  if (primaryLoc) recordActiveWorkspace(primaryLoc);
+  if (primaryLoc) {
+    recordActiveWorkspace(primaryLoc);
+  } else {
+    // 无 .cartex/ 的工作区也要在 PreToolUse 时同步活跃工作区指针（仅用 workspaceRoot，防临时子目录误切）
+    const uninit = resolveUninitializedWorkspace(workspaceRoot);
+    if (uninit) recordActiveWorkspace(uninit);
+  }
 
   // 门禁 2：拦截命令行直接修改 .cartex/**（含 .cartex/.runtime/**）以及写入待审 locked 模块源码
   if (COMMAND_TOOL_SUFFIX_RE.test(normalizedName)) {

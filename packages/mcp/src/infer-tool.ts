@@ -66,9 +66,21 @@ export function inspectProtectedCartex(cartexDir: string): { exists: boolean; pr
   if (hasNonEmptyDir(join(cartexDir, "milestones"))) {
     reasons.push("存在里程碑定义目录 milestones/");
   }
+  if (!hasSystem) {
+    for (const sub of ["nodes", "edges", "notes"] as const) {
+      if (hasNonEmptyDir(join(cartexDir, sub))) {
+        reasons.push(`缺少 system.yaml 但 ${sub}/ 非空（Fail-closed 保护）`);
+      }
+    }
+  }
 
   if (hasSystem) {
-    const { graph } = new IntentStore(cartexDir).read();
+    const { graph, issues } = new IntentStore(cartexDir).read();
+    const readErrors = issues.filter((i) => i.severity === "error");
+    if (readErrors.length > 0) {
+      reasons.push(`现有 .cartex/ 存在 ${readErrors.length} 处解析错误（Fail-closed 保护，请先人工修复）`);
+    }
+
     const nonDraftModules = [...graph.nodes.values()]
       .filter((n): n is Extract<typeof n, { kind: "module" }> => n.kind === "module" && n.maturity !== "draft")
       .map((n) => `${n.id}(${n.maturity})`);
@@ -84,6 +96,12 @@ export function inspectProtectedCartex(cartexDir: string): { exists: boolean; pr
     const humanEdges = [...graph.edges.values()].filter((e) => e.origin === "human").map((e) => e.id);
     if (humanEdges.length > 0) {
       reasons.push(`存在人工创建的依赖（origin: human）：${humanEdges.slice(0, 6).join("、")}`);
+    }
+
+    const reviewedNodes = [...graph.nodes.values()].filter((n) => n.reviewed).map((n) => n.id);
+    const reviewedEdges = [...graph.edges.values()].filter((e) => e.reviewed).map((e) => e.id);
+    if (reviewedNodes.length > 0 || reviewedEdges.length > 0) {
+      reasons.push(`存在人工已审阅实体（reviewed: true）：节点 ${reviewedNodes.length} 个、依赖 ${reviewedEdges.length} 条`);
     }
 
     const humanNotes = [...graph.notes.values()].filter((n) => n.author === "human").map((n) => n.id);

@@ -1,14 +1,11 @@
 // SessionStart Hook：定位目标仓库 .cartex/，注入紧凑架构上下文或无图冷启动引导提示。
-import { existsSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
 import type { SessionStartInput, SessionStartOutput } from "../types.ts";
 import {
-  canonicalizePath,
   countMisalignedEdges,
   findCartexDir,
   loadCartexSnapshot,
   recordActiveWorkspace,
+  resolveUninitializedWorkspace,
 } from "./cartex-state.ts";
 
 export function resolveWorkspaceRoot(input: { workspacePaths?: string[]; cwd?: string }): string | undefined {
@@ -28,23 +25,13 @@ export function resolveWorkspaceRoot(input: { workspacePaths?: string[]; cwd?: s
   return candidates[0];
 }
 
-function isRecordableUninitializedRoot(dir: string): boolean {
-  const canon = canonicalizePath(dir);
-  if (!existsSync(canon) || !statSync(canon).isDirectory()) return false;
-  if (dirname(canon) === canon) return false;
-  if (canon === canonicalizePath(homedir())) return false;
-  return true;
-}
-
 export function handleSessionStart(input: SessionStartInput): SessionStartOutput {
   const workspaceRoot = resolveWorkspaceRoot(input);
   const loc = findCartexDir(workspaceRoot);
 
   if (!loc) {
-    if (workspaceRoot && isRecordableUninitializedRoot(workspaceRoot)) {
-      const repoRoot = canonicalizePath(workspaceRoot);
-      recordActiveWorkspace({ repoRoot, cartexDir: join(repoRoot, ".cartex") });
-    }
+    const uninit = resolveUninitializedWorkspace(workspaceRoot);
+    if (uninit) recordActiveWorkspace(uninit);
     return {
       injectSteps: [
         {

@@ -301,6 +301,23 @@ export function transformCanvasView(
     });
   }
 
+  // 若展开的父容器内存在任意非 dimmed 的可见后代，则该父容器框本身不应被置为 dimmed（防外框半透明压暗子内容）
+  const visibleById = new Map(rawNodes.map((vn) => [vn.id, vn]));
+  for (const vn of rawNodes) {
+    if (vn.highlight === "dimmed") continue;
+    let p = vn.parentId;
+    const visited = new Set<NodeId>([vn.id]);
+    while (p && !visited.has(p)) {
+      visited.add(p);
+      const pNode = visibleById.get(p);
+      if (pNode && pNode.highlight === "dimmed") {
+        pNode.highlight = "none";
+        dimmedNodes.delete(pNode.id);
+      }
+      p = pNode?.parentId;
+    }
+  }
+
   const nodes = sortParentBeforeChild(rawNodes);
 
   const unrealizedEdges = new Set(
@@ -322,6 +339,7 @@ export function transformCanvasView(
     if (mode === "impact" && impactSummary) {
       const relevant = new Set([
         repOf(impactSummary.target),
+        ...[...impactTargetSubtree].map(repOf),
         ...impactDirectStaleReps,
         ...impactDirectMisalignedReps,
         ...impactMayBeAffectedReps,

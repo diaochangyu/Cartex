@@ -33,7 +33,7 @@ import {
   type Rule,
   type System,
 } from "@cartex/core";
-import { claimFiles, scan, scanFileGraph } from "@cartex/probes";
+import { claimFiles, isTestFile, scan, scanFileGraph } from "@cartex/probes";
 import { InferRefinementSchema, buildHeuristicRefinement } from "./refinement.ts";
 import { prepareInferTask } from "./skeleton.ts";
 
@@ -274,8 +274,65 @@ export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, o
       throw new CartexError("empty-paths", `模块 ${m.id} 的 paths（${paths.join(", ")}）没有匹配任何源码文件`);
     }
 
-    const defaultPublic = chosenUnits.flatMap((u) => u.publicEntries).filter((p) => matchedFiles.includes(p));
-    const pub = (m.public?.length ? m.public : defaultPublic).filter((p) => matchedFiles.includes(p));
+    const matchedSet = new Set(matchedFiles);
+    const nonTestMatched = matchedFiles.filter((f) => !isTestFile(f));
+    const nonTestSet = new Set(nonTestMatched);
+
+    // 1. 若显式提供 m.public，支持精确路径与 glob（校验命中模块内非测试文件且不越界匹配模块外源码）
+    const explicitPub: string[] = [];
+    for (const pat of m.public ?? []) {
+      const cleanPat = normalize(pat).replace(/\\/g, "/");
+      if (!cleanPat || cleanPat.startsWith("../")) continue;
+      if (nonTestMatched.length > 0 && isTestFile(cleanPat)) continue;
+      const pm = picomatch(cleanPat, { dot: true });
+      const hitsInside = (nonTestMatched.length > 0 ? nonTestMatched : matchedFiles).some((f) => pm(f));
+      const leaksOutside = fg.sourceFiles.some((f) => !matchedSet.has(f) && pm(f));
+      if (hitsInside && !leaksOutside) explicitPub.push(cleanPat);
+    }
+
+    // 2. 推导默认 public：优先 subDirs/shallowDirs 直属 index.* → 单元 publicEntries（排除测试文件）→ 被外部非测试源码实际引用的多入口文件
+    let pub = explicitPub;
+    if (!pub.length) {
+      const INDEX_NAMES = ["index.ts", "index.tsx", "index.mts", "index.cts", "index.js", "index.jsx", "index.mjs", "index.cjs"];
+      const dirIndexEntries: string[] = [];
+      for (const d of [...(m.subDirs ?? []), ...(m.shallowDirs ?? [])]) {
+        const cleanD = normalize(d).replace(/\\/g, "/").replace(/\/+$/, "");
+        const prefix = cleanD === "." ? "" : `${cleanD}/`;
+        for (const idx of INDEX_NAMES) {
+          const cand = `${prefix}${idx}`;
+          if (nonTestSet.has(cand)) {
+            dirIndexEntries.push(cand);
+            break;
+          }
+        }
+      }
+      const unitEntries = chosenUnits.flatMap((u) => u.publicEntries).filter((p) => nonTestSet.has(p));
+
+      // 统计被模块外非测试源码直接引用的本模块非测试文件
+      const externallyImported = new Set<string>();
+      for (const e of fg.fileEdges) {
+        if (!isTestFile(e.from) && !matchedSet.has(e.from) && nonTestSet.has(e.to)) {
+          externallyImported.add(e.to);
+        }
+      }
+
+      const barrelEntries = [...new Set([...dirIndexEntries, ...unitEntries])];
+      if (barrelEntries.length > 0 && externallyImported.size <= barrelEntries.length) {
+        pub = barrelEntries;
+      } else if (externallyImported.size > 5) {
+        // 多入口目录（如 components/、utils/、middleware/、helper/）：对外直接暴露模块 paths
+        pub = paths;
+      } else if (externallyImported.size > 0) {
+        pub = [...new Set([...barrelEntries, ...externallyImported])].sort();
+      } else if (barrelEntries.length > 0) {
+        pub = barrelEntries;
+      } else if (nonTestMatched.length > 0) {
+        pub = nonTestMatched.slice(0, 1);
+      } else {
+        pub = matchedFiles.slice(0, 1);
+      }
+    }
+
     const interfaces = (m.interfaces?.length ? m.interfaces : [{ id: "public-api", summary: `${m.name} 对外能力` }]).map((i) => ({
       id: i.id,
       level: "L0" as const,
@@ -293,7 +350,7 @@ export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, o
       reviewed: false,
       axes: resolveInheritedAxes(m.id),
       paths,
-      public: pub.length ? pub : matchedFiles.slice(0, 1),
+      public: pub,
       docs: sanitizeDocLinks(root, m.id, m.docs, droppedDocLinks),
       interfaces,
       criteria: [],

@@ -516,6 +516,17 @@ describe("PreToolUse 纵深门禁 [AC:agy-plugin-2]", () => {
       };
       expect(ptr.repoRoot).toContain("child-repo");
       expect(ptr.cartexDir.endsWith("/.cartex")).toBe(true);
+
+      // P1-2：切到有 .cartex 的窗口 A 后，再切回无 .cartex 的窗口 B 触发 PreToolUse，应自动更新 active-workspace.json
+      const repoA = createFixtureRepo({ coreMaturity: "draft" });
+      handlePreToolUse({ workspacePaths: [repoA], toolCall: { name: "read_file", args: { Path: join(repoA, "packages/core/src/index.ts") } } });
+      const ptrA = JSON.parse(readFileSync(join(dataDir, "active-workspace.json"), "utf8")) as { repoRoot: string };
+      expect(ptrA.repoRoot.endsWith(repoA)).toBe(true);
+
+      handlePreToolUse({ workspacePaths: [join(child, "src")], toolCall: { name: "cartex_infer", args: { action: "prepare" } } });
+      const ptrB = JSON.parse(readFileSync(join(dataDir, "active-workspace.json"), "utf8")) as { repoRoot: string };
+      // 自动对齐到 child 的 .git 根
+      expect(ptrB.repoRoot.endsWith(child)).toBe(true);
     } finally {
       if (prevDataDir === undefined) delete process.env.CARTEX_DATA_DIR;
       else process.env.CARTEX_DATA_DIR = prevDataDir;

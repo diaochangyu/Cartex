@@ -277,11 +277,16 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       if (next.focusRequest.focus) {
         const ancestors = collectAncestors(next, next.focusRequest.focus);
         if (ancestors.length) {
-          setCollapsedIds((prev) => {
-            const copy = new Set(prev);
-            for (const a of ancestors) copy.delete(a);
-            return copy;
-          });
+          const copy = new Set(collapsedIdsRef.current);
+          let changed = false;
+          for (const a of ancestors) {
+            if (copy.delete(a)) changed = true;
+          }
+          if (changed) {
+            collapsedIdsRef.current = copy;
+            latestLayoutRef.current = { ...latestLayoutRef.current, collapsed: [...copy].sort() };
+            setCollapsedIds(copy);
+          }
         }
         setSelection({ kind: "node", id: next.focusRequest.focus });
         setFocusNodeId(next.focusRequest.focus);
@@ -337,11 +342,16 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         if (stateRef.current) {
           const ancestors = collectAncestors(stateRef.current, focus);
           if (ancestors.length) {
-            setCollapsedIds((prev) => {
-              const copy = new Set(prev);
-              for (const a of ancestors) copy.delete(a);
-              return copy;
-            });
+            const copy = new Set(collapsedIdsRef.current);
+            let changed = false;
+            for (const a of ancestors) {
+              if (copy.delete(a)) changed = true;
+            }
+            if (changed) {
+              collapsedIdsRef.current = copy;
+              latestLayoutRef.current = { ...latestLayoutRef.current, collapsed: [...copy].sort() };
+              setCollapsedIds(copy);
+            }
           }
         }
         setSelection({ kind: "node", id: focus });
@@ -420,7 +430,9 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       past: hist.past.slice(0, -1),
       future: [currentSnap, ...hist.future].slice(0, MAX_LAYOUT_HISTORY),
     });
-    setCollapsedIds(readCollapsedFromLayout(targetLayout));
+    const nextCollapsed = readCollapsedFromLayout(targetLayout);
+    collapsedIdsRef.current = nextCollapsed;
+    setCollapsedIds(nextCollapsed);
     await persistLayout(cloneLayout(targetLayout));
   }, [persistLayout]);
 
@@ -433,7 +445,9 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       past: [...hist.past, currentSnap].slice(-MAX_LAYOUT_HISTORY),
       future: hist.future.slice(1),
     });
-    setCollapsedIds(readCollapsedFromLayout(targetLayout));
+    const nextCollapsed = readCollapsedFromLayout(targetLayout);
+    collapsedIdsRef.current = nextCollapsed;
+    setCollapsedIds(nextCollapsed);
     await persistLayout(cloneLayout(targetLayout));
   }, [persistLayout]);
 
@@ -547,34 +561,41 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       const next = new Set(collapsedIdsRef.current);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      collapsedIdsRef.current = next;
-      setCollapsedIds(next);
       const curState = stateRef.current;
-      if (curState) {
-        void computeElkLayout(curState.nodes, curState.edges, latestLayoutRef.current, next, true, {
-          direction: effectiveDirection,
-        })
-          .then((res) => {
-            setLayoutResult(res);
-            const bucket = layoutBucketKey(effectiveDirection);
-            const rawExisting = latestLayoutRef.current[bucket];
-            const existingNodes: Record<string, unknown> =
-              rawExisting && typeof rawExisting === "object" && !Array.isArray(rawExisting)
-                ? { ...(rawExisting as Record<string, unknown>) }
-                : {};
-            for (const [nid, box] of Object.entries(res.positions)) {
-              existingNodes[nid] = { x: box.x, y: box.y };
-            }
-            const nextLayout = { ...latestLayoutRef.current, [bucket]: existingNodes, collapsed: [...next].sort() };
-            if (JSON.stringify(nextLayout) !== JSON.stringify(latestLayoutRef.current)) {
-              pushLayoutUndoSnapshot();
-              void persistLayout(nextLayout);
-            }
-          })
-          .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+      if (!curState) {
+        collapsedIdsRef.current = next;
+        setCollapsedIds(next);
+        return;
       }
+      const prevSnap = cloneLayout(latestLayoutRef.current);
+      void computeElkLayout(curState.nodes, curState.edges, prevSnap, next, true, {
+        direction: effectiveDirection,
+      })
+        .then((res) => {
+          const bucket = layoutBucketKey(effectiveDirection);
+          const rawExisting = prevSnap[bucket];
+          const existingNodes: Record<string, unknown> =
+            rawExisting && typeof rawExisting === "object" && !Array.isArray(rawExisting)
+              ? { ...(rawExisting as Record<string, unknown>) }
+              : {};
+          for (const [nid, box] of Object.entries(res.positions)) {
+            existingNodes[nid] = { x: box.x, y: box.y };
+          }
+          const nextLayout = { ...prevSnap, [bucket]: existingNodes, collapsed: [...next].sort() };
+          collapsedIdsRef.current = next;
+          setCollapsedIds(next);
+          setLayoutResult(res);
+          if (JSON.stringify(nextLayout) !== JSON.stringify(prevSnap)) {
+            setLayoutHistory((prev) => ({
+              past: [...prev.past, prevSnap].slice(-MAX_LAYOUT_HISTORY),
+              future: [],
+            }));
+            void persistLayout(nextLayout);
+          }
+        })
+        .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
     },
-    [effectiveDirection, pushLayoutUndoSnapshot, persistLayout],
+    [effectiveDirection, persistLayout],
   );
 
   const handleNodePositionCommit = useCallback(
@@ -1271,16 +1292,57 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
       <main ref={mainRef} className={`cx-main ${isPortrait ? "cx-main-portrait" : "cx-main-landscape"}`}>
         {state.uninitialized || state.nodes.length === 0 ? (
-          <div className="cx-empty-workspace" role="status" style={{ padding: 32, maxWidth: 520, margin: "48px auto" }}>
-            <h3>{state.uninitialized ? "当前工作区尚未初始化 Cartex 架构地图" : "架构地图暂无节点"}</h3>
-            <p className="cx-muted">
-              工作区：<code>{state.repoRoot ?? "（未知）"}</code>
-            </p>
-            <p>
-              请在对话中调用 <code>cartex_infer(action: &quot;prepare&quot;)</code> 提取确定性代码骨架，完成语义精化后调用{" "}
-              <code>cartex_infer(action: &quot;apply&quot;)</code> 落盘，画布将自动热重载并按默认折叠展示。
-            </p>
-          </div>
+          (() => {
+            const parseErrors = state.issues.filter((i) => i.severity === "error");
+            if (!state.uninitialized && parseErrors.length > 0) {
+              return (
+                <div className="cx-empty-workspace" role="alert" style={{ padding: 32, maxWidth: 560, margin: "48px auto" }}>
+                  <h3>.cartex/ 架构意图图解析异常</h3>
+                  <p className="cx-muted">
+                    工作区：<code>{state.repoRoot ?? "（未知）"}</code>
+                  </p>
+                  <p>检测到 {parseErrors.length} 处解析错误，请先修复 `.cartex/` 文件后再刷新画布：</p>
+                  <ul className="cx-list">
+                    {parseErrors.slice(0, 5).map((err, idx) => (
+                      <li key={idx}>
+                        <code>{err.file ?? err.code}</code>：{err.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            }
+            return (
+              <div className="cx-empty-workspace" role="status" style={{ padding: 32, maxWidth: 520, margin: "48px auto" }}>
+                <h3>{state.uninitialized ? "当前工作区尚未初始化 Cartex 架构地图" : "架构地图暂无节点"}</h3>
+                <p className="cx-muted">
+                  工作区：<code>{state.repoRoot ?? "（未知）"}</code>
+                </p>
+                <p>
+                  请在对话中调用 <code>cartex_infer(action: &quot;prepare&quot;)</code> 提取确定性代码骨架，完成语义精化后调用{" "}
+                  <code>cartex_infer(action: &quot;apply&quot;)</code> 落盘，画布将自动热重载并按默认折叠展示。
+                </p>
+                {state.uninitialized && caps.message ? (
+                  <div className="cx-actions" style={{ marginTop: 16 }}>
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-primary"
+                      onClick={() =>
+                        void bridge
+                          .sendMessage(
+                            '请对当前工作区执行 Cartex 冷启动：先调用 cartex_infer(action: "prepare")，完成语义精化后调用 cartex_infer(action: "apply")，再调用 cartex_canvas 打开画布。',
+                            "current",
+                          )
+                          .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+                      }
+                    >
+                      一键发送冷启动指令到对话
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })()
         ) : (
         <CanvasView
           view={view}

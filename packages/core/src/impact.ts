@@ -96,17 +96,46 @@ function entry(graph: IntentGraph, node: NodeId, distance: number, effect?: Impa
   return { node, ...(maturity ? { maturity } : {}), effect: effect ?? effectOf(maturity), distance, roles: [], via: [], uses: [] };
 }
 
-/** 直接使用方（一跳）。 */
-function directConsumers(graph: IntentGraph, target: ImpactTarget): ImpactEntry[] {
+/** 收集模块及其全部后代模块 ID（用于纯容器父模块聚合影响范围）。 */
+function collectModuleSubtree(graph: IntentGraph, rootId: NodeId): Set<NodeId> {
+  const childrenByParent = new Map<NodeId, NodeId[]>();
+  for (const n of graph.nodes.values()) {
+    if (n.kind === "module" && n.parent) {
+      childrenByParent.set(n.parent, [...(childrenByParent.get(n.parent) ?? []), n.id]);
+    }
+  }
+  const result = new Set<NodeId>([rootId]);
+  const queue: NodeId[] = [rootId];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    for (const child of childrenByParent.get(cur) ?? []) {
+      if (!result.has(child)) {
+        result.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return result;
+}
+
+/** 直接使用方（一跳）；目标省略 interface 且为纯容器父模块时自动聚合全部后代模块的外部入边。 */
+function directConsumers(
+  graph: IntentGraph,
+  target: ImpactTarget,
+  targetSet: ReadonlySet<NodeId> = target.interface === undefined ? collectModuleSubtree(graph, target.node) : new Set([target.node]),
+): ImpactEntry[] {
   const byNode = new Map<NodeId, ImpactEntry>();
-  for (const e of incoming(graph, target.node)) {
-    if (!edgeUsesInterface(e, target.interface)) continue;
-    const item = byNode.get(e.from) ?? entry(graph, e.from, 1);
-    const role = roleOf(e)!;
-    if (!item.roles.includes(role)) item.roles.push(role);
-    item.via.push(e.id);
-    if (e.kind !== "informs") for (const u of e.uses) if (!item.uses.includes(u)) item.uses.push(u);
-    byNode.set(e.from, item);
+  for (const tid of targetSet) {
+    for (const e of incoming(graph, tid)) {
+      if (targetSet.has(e.from)) continue;
+      if (!edgeUsesInterface(e, target.interface)) continue;
+      const item = byNode.get(e.from) ?? entry(graph, e.from, 1);
+      const role = roleOf(e)!;
+      if (!item.roles.includes(role)) item.roles.push(role);
+      if (!item.via.includes(e.id)) item.via.push(e.id);
+      if (e.kind !== "informs") for (const u of e.uses) if (!item.uses.includes(u)) item.uses.push(u);
+      byNode.set(e.from, item);
+    }
   }
   return [...byNode.values()].sort((a, b) => a.node.localeCompare(b.node));
 }
@@ -114,10 +143,11 @@ function directConsumers(graph: IntentGraph, target: ImpactTarget): ImpactEntry[
 export function impact(graph: IntentGraph, target: ImpactTarget | string): ImpactResult {
   const t = typeof target === "string" ? parseImpactTarget(target) : target;
   checkTarget(graph, t);
-  const direct = directConsumers(graph, t);
+  const targetSet = t.interface === undefined ? collectModuleSubtree(graph, t.node) : new Set<NodeId>([t.node]);
+  const direct = directConsumers(graph, t, targetSet);
 
   // 更远的使用方：沿使用关系反向做 BFS
-  const seen = new Set<NodeId>([t.node, ...direct.map((s) => s.node)]);
+  const seen = new Set<NodeId>([...targetSet, ...direct.map((s) => s.node)]);
   const mayBeAffected: ImpactEntry[] = [];
   let frontier = direct.map((s) => s.node);
   for (let distance = 2; frontier.length; distance++) {

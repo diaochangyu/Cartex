@@ -176,5 +176,36 @@ describe("cartex_infer, governance hard gate, uninitialized state & .git boundar
     const parsed = readActiveWorkspaceFile(ptrFile);
     expect(parsed).toEqual({ repoRoot: childRoot, cartexDir: join(childRoot, ".cartex") });
     expect(readFileSync(ptrFile, "utf8")).toContain("child-repo");
+
+    // P1-1：未初始化 <repo>/.cartex 绝不产生 .cartex/.cartex 双重目录，且正确推导 repoRoot
+    const { runtime } = createCartexMcpServer({ cartexDir: join(childRoot, ".cartex") });
+    expect(runtime.cartexDir).toBe(join(childRoot, ".cartex"));
+    expect(runtime.repoRoot).toBe(childRoot);
+  });
+
+  it("[AC:mcp-1] fails closed on corrupted .cartex/ or reviewed entities even with force: true", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "cartex-mcp-failclosed-"));
+    writeFiles(repo, {
+      "package.json": JSON.stringify({ name: "broken-repo" }),
+      "src/core/index.ts": "export const core = 1;\n",
+      ".cartex/system.yaml": "schema: cartex/v0\nname: Broken\nsummary: [unclosed\n",
+    });
+
+    const { client, close } = await connectTestMcp(join(repo, ".cartex"), repo);
+    try {
+      const refinement = {
+        generatorId: "test-agent:1",
+        system: { name: "Fixed", summary: "Fixed" },
+        modules: [{ id: "core", name: "Core", summary: "Core", unitIds: ["dir:src"] }],
+      };
+      const blockedCorrupt = await client.callTool({
+        name: "cartex_infer",
+        arguments: { action: "apply", refinement, force: true },
+      });
+      expect(blockedCorrupt.isError).toBe(true);
+      expect(JSON.stringify(blockedCorrupt.content)).toContain("Fail-closed");
+    } finally {
+      await close();
+    }
   });
 });

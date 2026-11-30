@@ -74,6 +74,26 @@ export function findCartexDir(workspaceRoot?: string): CartexLocation | null {
   }
 }
 
+/** 为尚无 `.cartex/` 的合法工作区计算待记录的活跃位置（拒绝 `/` 与 `$HOME`，若位于 Git 子目录则向上对齐到 `.git` 根）。 */
+export function resolveUninitializedWorkspace(workspaceRoot?: string): CartexLocation | null {
+  if (!workspaceRoot || workspaceRoot.trim().length === 0) return null;
+  const canon = canonicalizePath(workspaceRoot);
+  if (!existsSync(canon) || !statSync(canon).isDirectory()) return null;
+  const home = canonicalizePath(homedir());
+  if (dirname(canon) === canon || canon === home) return null;
+
+  let repoRoot = canon;
+  for (let dir = canon; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) {
+      if (dirname(dir) !== dir && dir !== home) repoRoot = dir;
+      break;
+    }
+    const parent = dirname(dir);
+    if (parent === dir || parent === home) break;
+  }
+  return { repoRoot, cartexDir: join(repoRoot, ".cartex") };
+}
+
 /** 解析 Hook 与 MCP Server 共享的活跃工作区指针文件路径（优先 PLUGIN_DATA，其次 ~/.cache/cartex）。 */
 export function resolveActiveWorkspaceFile(): string | null {
   const raw = process.env.CARTEX_DATA_DIR ?? process.env.PLUGIN_DATA;

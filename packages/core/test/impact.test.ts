@@ -88,4 +88,29 @@ describe("propagateStale", () => {
   it("returns nothing when nobody uses the contract", () => {
     expect(propagateStale(g, [{ node: "app-b" }])).toEqual([]);
   });
+
+  it("aggregates descendant leaf consumers when impact() targets a pure container parent", () => {
+    const g2 = loadFixture();
+    const base = g2.nodes.get("base-lib")!;
+    if (base.kind === "module") {
+      g2.nodes.set("platform", {
+        id: "platform",
+        kind: "module",
+        name: "Platform",
+        summary: "Pure container",
+        maturity: "draft",
+        origin: "inferred",
+        reviewed: false,
+        axes: {},
+        paths: [],
+        public: [],
+        interfaces: [],
+        criteria: [],
+        docs: [],
+      });
+      g2.nodes.set("base-lib", { ...base, parent: "platform" });
+    }
+    const r = impact(g2, "platform");
+    expect(r.direct.map((d) => d.node)).toEqual(["app-a", "app-b"]);
+  });
 });

@@ -175,6 +175,29 @@ describe("P8 canvas nested layout, parent impact, full-ancestor search, Inspecto
     expect(view.nodes.find((n) => n.id === "platform")?.highlight).toBe("selected");
     expect(view.nodes.find((n) => n.id === "jsx-dom")?.highlight).toBe("selected");
     expect(view.nodes.find((n) => n.id === "app")?.highlight).toBe("direct-stale");
+    // P1-4：展开纯容器时，触发影响的入边 app--depends--jsx-dom 必须高亮而非 dimmed
+    const impactEdge = view.edges.find((e) => e.id === "app--depends--jsx-dom");
+    expect(impactEdge?.highlighted).toBe(true);
+    expect(impactEdge?.dimmed).toBe(false);
+  });
+
+  it("does not dim an expanded parent container when a visible descendant is active under axis filter or proposals", async () => {
+    const state = makeNestedState({
+      layout: {},
+      nodes: makeNestedState().nodes.map((n) =>
+        n.id === "jsx-dom" && n.kind === "module" ? { ...n, axes: { layer: "view" } } : n,
+      ),
+    });
+    const layoutRes = await computeElkLayout(state.nodes, state.edges, {}, new Set(), true, { direction: "RIGHT" });
+    const view = transformCanvasView(state, layoutRes, {
+      mode: "overview",
+      selectedNodeId: null,
+      axisFilter: "layer:view",
+      collapsedIds: new Set(),
+    });
+    expect(view.nodes.find((n) => n.id === "jsx-dom")?.highlight).toBe("none");
+    expect(view.nodes.find((n) => n.id === "jsx")?.highlight).toBe("none");
+    expect(view.nodes.find((n) => n.id === "platform")?.highlight).toBe("none");
   });
 
   it("searches across full 3-layer ancestor chain in NodeSearchPopover", () => {

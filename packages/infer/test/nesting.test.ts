@@ -197,4 +197,50 @@ describe("arbitrary-depth pure-container parent, shallowDirs, axes inheritance, 
     expect(task.units.map((u) => u.unitId)).toEqual(["dir:app", "dir:components", "pkg:packages/ui", "pkg:packages/utils"]);
     expect(task.candidateExternals.length).toBe(40);
   });
+
+  it("never picks *.test.* as public entry, preserves valid public globs, and promotes multi-entry directories", () => {
+    const root = mkdtempSync(join(tmpdir(), "cartex-infer-public-"));
+    writeFiles(root, {
+      "src/utils/accept.test.ts": "export const t = 1;\n",
+      "src/utils/accept.ts": "export const accept = 1;\n",
+      "src/utils/a.ts": "export const a = 1;\n",
+      "src/utils/b.ts": "export const b = 2;\n",
+      "src/utils/c.ts": "export const c = 3;\n",
+      "src/utils/d.ts": "export const d = 4;\n",
+      "src/utils/e.ts": "export const e = 5;\n",
+      "src/utils/f.ts": "export const f = 6;\n",
+      "src/app/index.ts": [
+        'import { a } from "../utils/a.ts";',
+        'import { b } from "../utils/b.ts";',
+        'import { c } from "../utils/c.ts";',
+        'import { d } from "../utils/d.ts";',
+        'import { e } from "../utils/e.ts";',
+        'import { f } from "../utils/f.ts";',
+        "export const all = [a, b, c, d, e, f];",
+      ].join("\n"),
+    });
+
+    const outDir = join(root, ".cartex");
+    const task = prepareInferTask(root);
+    applyInferRefinement(
+      root,
+      {
+        generatorId: "t",
+        system: { name: "PubTest", summary: "PubTest" },
+        modules: [
+          { id: "utils", name: "Utils", summary: "Multi-entry utils", unitIds: ["dir:src/utils"] },
+          { id: "app", name: "App", summary: "App", unitIds: ["dir:src/app"], public: ["src/app/**"] },
+        ],
+      },
+      { outDir, task },
+    );
+
+    const { graph } = readIntentGraph(outDir);
+    const utilsNode = graph.nodes.get("utils");
+    const appNode = graph.nodes.get("app");
+    // 绝不选 accept.test.ts，且被外部引用 >5 个文件时自动提升为 paths
+    expect(utilsNode?.kind === "module" && utilsNode.public).toEqual(["src/utils/**"]);
+    // 合法的 m.public glob 被完整保留
+    expect(appNode?.kind === "module" && appNode.public).toEqual(["src/app/**"]);
+  });
 });
