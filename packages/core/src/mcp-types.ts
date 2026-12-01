@@ -213,6 +213,14 @@ export interface VerifyRunResult {
   claimConflicts: { file: string; claimants: NodeId[] }[];
 }
 
+/** 画布顶部/冷启动页可切换的工作区候选项。 */
+export interface WorkspaceOption {
+  repoRoot: string;
+  name: string;
+  initialized: boolean;
+  active: boolean;
+}
+
 /** 画布轮询获取的完整状态快照（ADR-0009）。 */
 export interface CanvasState {
   version: number;
@@ -241,6 +249,10 @@ export interface CanvasState {
   realityStale?: boolean;
   /** 当前是否存在个人覆盖布局 `.cartex/.runtime/ui-state.json`。 */
   hasPersonalLayoutOverride?: boolean;
+  /** 当前可用的工作区候选列表（来自 roots/list 与 known-workspaces.json），供画布一键切换。 */
+  availableWorkspaces?: WorkspaceOption[];
+  /** 当前工作区是否已由用户在画布手动锁定（锁定后免疫外部 active-workspace.json 与 roots 自动跳转）。 */
+  workspacePinned?: boolean;
 }
 
 /** AI 可调用的 8 个 MCP 工具的纯类型 RPC 协议。 */
@@ -347,7 +359,7 @@ export interface McpModelToolProtocol {
 /** 仅画布可调用的 11 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
 export interface McpAppToolProtocol {
   cartex_app_get_state: {
-    input: { sinceVersion?: number };
+    input: { sinceVersion?: number; switchRepoRoot?: string; pinWorkspace?: boolean };
     output: { changed: false; version: number } | { changed: true; version: number; state: CanvasState };
   };
   cartex_app_review_proposal: {

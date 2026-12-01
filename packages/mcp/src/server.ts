@@ -161,6 +161,19 @@ export function createCartexMcpServer(options: CartexServerOptions): CartexMcpIn
       try {
         const { roots } = await server.server.listRoots(undefined, { timeout: 5000 });
         if (seq !== syncSeq) return;
+        const rootPaths: string[] = [];
+        for (const r of roots) {
+          if (typeof r.uri === "string" && r.uri.startsWith("file://")) {
+            try {
+              const { fileURLToPath } = await import("node:url");
+              rootPaths.push(fileURLToPath(r.uri));
+            } catch {
+              // ignore invalid file URI
+            }
+          }
+        }
+        runtime.setClientRootPaths(rootPaths);
+        if (runtime.isWorkspacePinned()) return;
         const selected = selectCartexDirFromRoots(roots);
         if (selected) {
           runtime.markRootsActive();
@@ -173,6 +186,10 @@ export function createCartexMcpServer(options: CartexServerOptions): CartexMcpIn
     runtime.trackSync(task);
     return task;
   };
+
+  if (options.allowDynamicRoots) {
+    runtime.setRootsRefresher(() => syncFromClientRoots());
+  }
 
   const prevOnInitialized = server.server.oninitialized;
   server.server.oninitialized = () => {

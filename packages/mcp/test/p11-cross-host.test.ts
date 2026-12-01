@@ -1,4 +1,7 @@
 // P11 跨宿主安全隔离、读写双 Token Web 画布服务与 Streamable HTTP 多会话 MCP 测试。
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { EXTENSION_ID } from "@modelcontextprotocol/ext-apps/server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -11,6 +14,7 @@ import {
   MODEL_TOOL_NAMES,
   CartexRuntime,
   createCartexMcpServer,
+  selectInitialWorkspace,
   startHttpMcpServer,
   startWebCanvasServer,
 } from "../src/index.ts";
@@ -272,5 +276,66 @@ describe("P11 Streamable HTTP MCP Server (ChatGPT Desktop)", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
     });
     expect(evilRes.status).toBe(403);
+  });
+});
+
+describe("P11.1 Workspace initial fallback, switcher & pin lock", () => {
+  it("[AC:mcp-2] prefers initialized known workspace over stale uninitialized active-workspace.json on boot, and honors switchRepoRoot + pinWorkspace", async () => {
+    const repoCartex = createFixtureRepo();
+    const repoOther = createFixtureRepo();
+    const uninitDir = mkdtempSync(join(tmpdir(), "cartex-uninit-doc-"));
+    const dataDir = mkdtempSync(join(tmpdir(), "cartex-plugin-data-"));
+    cleanups.push(repoCartex.cleanup, repoOther.cleanup, () => rmSync(uninitDir, { recursive: true, force: true }), () => rmSync(dataDir, { recursive: true, force: true }));
+
+    const activeFile = join(dataDir, "active-workspace.json");
+    const knownFile = join(dataDir, "known-workspaces.json");
+    // 复现用户场景：active-workspace.json 残留未初始化的文档项目，而 known-workspaces.json 记录了已初始化的 Cartex 项目
+    writeFileSync(activeFile, JSON.stringify({ repoRoot: uninitDir, cartexDir: join(uninitDir, ".cartex") }));
+    writeFileSync(
+      knownFile,
+      JSON.stringify([
+        { repoRoot: uninitDir, cartexDir: join(uninitDir, ".cartex"), updatedAt: new Date().toISOString() },
+        { repoRoot: repoCartex.repoRoot, cartexDir: repoCartex.cartexDir, updatedAt: new Date().toISOString() },
+        { repoRoot: repoOther.repoRoot, cartexDir: repoOther.cartexDir, updatedAt: new Date().toISOString() },
+      ]),
+    );
+
+    // 1. 启动选择优先命中已初始化的 repoCartex，而非未初始化的 uninitDir
+    const initial = selectInitialWorkspace(activeFile);
+    expect(initial?.repoRoot).toBe(repoCartex.repoRoot);
+
+    // 2. MCP App 画布可列出全部候选项目、一键切换并锁定免疫外部指针覆写
+    const instance = createCartexMcpServer({
+      cartexDir: initial!.cartexDir,
+      repoRoot: initial!.repoRoot,
+      activeWorkspaceFile: activeFile,
+      appToolsMode: "enabled",
+    });
+    cleanups.push(() => instance.close());
+
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "switcher-test", version: "1.0.0" });
+    await Promise.all([instance.server.connect(st), client.connect(ct)]);
+    cleanups.push(() => client.close());
+
+    const first = await client.callTool({ name: "cartex_app_get_state", arguments: {} });
+    const firstState = (first.structuredContent as { state: { repoRoot: string; availableWorkspaces?: { repoRoot: string }[] } }).state;
+    expect(firstState.repoRoot).toBe(repoCartex.repoRoot);
+    expect(firstState.availableWorkspaces?.some((w) => w.repoRoot === repoOther.repoRoot)).toBe(true);
+
+    // 切换到 repoOther 并锁定
+    const switched = await client.callTool({
+      name: "cartex_app_get_state",
+      arguments: { switchRepoRoot: repoOther.repoRoot, pinWorkspace: true },
+    });
+    const switchedState = (switched.structuredContent as { state: { repoRoot: string; workspacePinned?: boolean } }).state;
+    expect(switchedState.repoRoot).toBe(repoOther.repoRoot);
+    expect(switchedState.workspacePinned).toBe(true);
+
+    // 外部覆写 active-workspace.json 为 repoCartex（即使已初始化），因已锁定仍绝不跳转
+    await new Promise((r) => setTimeout(r, 20));
+    writeFileSync(activeFile, JSON.stringify({ repoRoot: repoCartex.repoRoot, cartexDir: repoCartex.cartexDir }));
+    expect(instance.runtime.syncActiveWorkspace()).toBe(false);
+    expect(instance.runtime.repoRoot).toBe(repoOther.repoRoot);
   });
 });

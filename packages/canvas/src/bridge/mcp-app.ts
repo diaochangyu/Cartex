@@ -98,6 +98,14 @@ export class McpAppHostBridge implements HostBridge {
     );
   }
 
+  switchWorkspace(repoRoot: string): Promise<AppGetStateOutput> {
+    return this.callTool<AppGetStateOutput>("cartex_app_get_state", { switchRepoRoot: repoRoot });
+  }
+
+  setWorkspacePinned(pinned: boolean): Promise<AppGetStateOutput> {
+    return this.callTool<AppGetStateOutput>("cartex_app_get_state", { pinWorkspace: pinned });
+  }
+
   reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput> {
     return this.callTool<AppReviewProposalOutput>("cartex_app_review_proposal", input as unknown as Record<string, unknown>);
   }

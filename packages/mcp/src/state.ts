@@ -27,6 +27,7 @@ import {
   type Proposal,
   type RealityGraph,
   type ReconcileResult,
+  type WorkspaceOption,
 } from "@cartex/core";
 import { listSourceFiles, scan, writeRealitySnapshot } from "@cartex/probes";
 import { SnapshotLruCache, readGitHeadSha } from "./history.ts";
@@ -152,6 +153,44 @@ export function readActiveWorkspaceFile(filePath: string): { cartexDir: string; 
   } catch {
     return null;
   }
+}
+
+/** 读取同目录的 known-workspaces.json 历史访问项目列表。 */
+export function readKnownWorkspaces(activeWorkspaceFile?: string): { cartexDir: string; repoRoot: string }[] {
+  if (!activeWorkspaceFile) return [];
+  const knownFile = join(dirname(activeWorkspaceFile), "known-workspaces.json");
+  if (!existsSync(knownFile)) return [];
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(knownFile, "utf8"));
+    if (!Array.isArray(parsed)) return [];
+    const out: { cartexDir: string; repoRoot: string }[] = [];
+    for (const item of parsed) {
+      if (!isPlainObject(item)) continue;
+      const repoRoot = typeof item.repoRoot === "string" && item.repoRoot.trim() ? resolve(item.repoRoot) : null;
+      const cartexDir = typeof item.cartexDir === "string" && item.cartexDir.trim() ? resolve(item.cartexDir) : null;
+      if (!repoRoot || !existsSync(repoRoot) || isForbiddenRoot(repoRoot)) continue;
+      out.push({ repoRoot, cartexDir: cartexDir ?? join(repoRoot, ".cartex") });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 启动期初始工作区选择：
+ * 1. 若 active-workspace.json 指向已初始化 `.cartex/` 的项目，优先选中；
+ * 2. 若 active-workspace.json 指向未初始化项目，但 known-workspaces.json 中存在最近活跃的已初始化项目，优先选中后者；
+ * 3. 否则回退 active-workspace.json。
+ */
+export function selectInitialWorkspace(activeWorkspaceFile?: string): { cartexDir: string; repoRoot: string } | null {
+  if (!activeWorkspaceFile) return null;
+  const active = readActiveWorkspaceFile(activeWorkspaceFile);
+  if (active && isCartexDir(active.cartexDir)) return active;
+  const known = readKnownWorkspaces(activeWorkspaceFile);
+  const initializedKnown = known.find((k) => isCartexDir(k.cartexDir));
+  if (initializedKnown) return initializedKnown;
+  return active;
 }
 
 /** 纯内存投影：将 `alignmentReport.shouldBeStale` 中的 `locked`/`verified` 节点在克隆图上投影为 `stale`，绝不写盘。 */
@@ -299,6 +338,10 @@ export class CartexRuntime {
   private _activeWorkspaceMtime = -1;
   private _rootsActive = false;
   private _rootsSyncedAt = 0;
+  private _workspacePinned = false;
+  private _clientRootPaths: string[] = [];
+  private _rootsRefresher: (() => Promise<void>) | null = null;
+  private _lastRootsRefreshAt = 0;
 
   // 以时间戳起步，避免进程重启后 version 归 1 导致长连接画布错过轮询更新
   private _version = Date.now();
@@ -342,12 +385,103 @@ export class CartexRuntime {
     this._rootsSyncedAt = Date.now();
   }
 
+  setClientRootPaths(paths: readonly string[]): void {
+    this._clientRootPaths = paths.map((p) => resolve(p));
+  }
+
+  setRootsRefresher(fn: (() => Promise<void>) | null): void {
+    this._rootsRefresher = fn;
+  }
+
+  async maybeRefreshRoots(): Promise<void> {
+    if (this._workspacePinned || !this._rootsRefresher) return;
+    const now = Date.now();
+    if (now - this._lastRootsRefreshAt < 3000) return;
+    this._lastRootsRefreshAt = now;
+    await this._rootsRefresher();
+  }
+
+  isWorkspacePinned(): boolean {
+    return this._workspacePinned;
+  }
+
+  setWorkspacePinned(pinned: boolean): void {
+    if (this._workspacePinned === pinned) return;
+    this._workspacePinned = pinned;
+    this.bumpVersion();
+  }
+
+  /** 由画布显式切换工作区，并同步更新活跃工作区指针与已知工作区列表。 */
+  switchWorkspace(targetRepoRoot: string): boolean {
+    const resolvedRoot = resolve(targetRepoRoot);
+    if (!existsSync(resolvedRoot)) {
+      throw new CartexError("not-found", `目标工作区目录不存在：${resolvedRoot}`);
+    }
+    const nextCartexDir = isCartexDir(resolvedRoot)
+      ? resolvedRoot
+      : findExistingCartexDir(resolvedRoot) ?? join(resolvedRoot, ".cartex");
+    const effectiveRoot = isCartexDir(resolvedRoot) ? dirname(resolvedRoot) : resolvedRoot;
+    const changed = this.retarget(nextCartexDir, effectiveRoot);
+    if (this._activeWorkspaceFile) {
+      try {
+        const now = new Date().toISOString();
+        mkdirSync(dirname(this._activeWorkspaceFile), { recursive: true });
+        writeFileSync(
+          this._activeWorkspaceFile,
+          `${JSON.stringify({ cartexDir: nextCartexDir, repoRoot: effectiveRoot, updatedAt: now }, null, 2)}\n`,
+          "utf8",
+        );
+        this._activeWorkspaceMtime = statSync(this._activeWorkspaceFile).mtimeMs;
+        const knownFile = join(dirname(this._activeWorkspaceFile), "known-workspaces.json");
+        const prev = readKnownWorkspaces(this._activeWorkspaceFile).filter((k) => k.repoRoot !== effectiveRoot);
+        const nextKnown = [{ cartexDir: nextCartexDir, repoRoot: effectiveRoot, updatedAt: now }, ...prev.map((k) => ({ ...k, updatedAt: now }))].slice(0, 16);
+        writeFileSync(knownFile, `${JSON.stringify(nextKnown, null, 2)}\n`, "utf8");
+      } catch {
+        // 写指针失败不影响内存切换
+      }
+    }
+    if (!changed) this.bumpVersion();
+    return changed;
+  }
+
+  /** 列出画布可一键切换的候选工作区（聚合当前工作区、roots/list 与 known-workspaces.json）。 */
+  listAvailableWorkspaces(): WorkspaceOption[] {
+    const seen = new Map<string, WorkspaceOption>();
+    const addCandidate = (repoRoot: string, cartexDir?: string) => {
+      const resolvedRoot = resolve(repoRoot);
+      if (!existsSync(resolvedRoot) || seen.has(resolvedRoot)) return;
+      const cDir = cartexDir ?? join(resolvedRoot, ".cartex");
+      seen.set(resolvedRoot, {
+        repoRoot: resolvedRoot,
+        name: basename(resolvedRoot) || resolvedRoot,
+        initialized: isCartexDir(cDir),
+        active: resolvedRoot === this._repoRoot,
+      });
+    };
+
+    addCandidate(this._repoRoot, this._cartexDir);
+    for (const p of this._clientRootPaths) addCandidate(p);
+    for (const k of readKnownWorkspaces(this._activeWorkspaceFile)) addCandidate(k.repoRoot, k.cartexDir);
+    if (this._activeWorkspaceFile) {
+      const act = readActiveWorkspaceFile(this._activeWorkspaceFile);
+      if (act) addCandidate(act.repoRoot, act.cartexDir);
+    }
+
+    return [...seen.values()].sort((a, b) => {
+      if (a.initialized !== b.initialized) return a.initialized ? -1 : 1;
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
   /**
    * 检测活跃工作区指针文件变更并切换工作区：
+   * 0. 若用户在画布手动锁定了工作区（`_workspacePinned === true`），绝不自动跳转；
    * 1. 若指针文件 mtime 新于最近一次 roots 同步，允许在两个已初始化 Cartex 项目间切换；
    * 2. 若当前已绑定初始化好的 `.cartex/` 项目，绝不允许被未初始化 `.cartex/` 的后台项目抢占跳转。
    */
   syncActiveWorkspace(): boolean {
+    if (this._workspacePinned) return false;
     if (!this._activeWorkspaceFile) return false;
     if (!existsSync(this._activeWorkspaceFile)) return false;
     try {
@@ -794,6 +928,8 @@ export class CartexRuntime {
         issues: [],
         ...(focusRequest ? { focusRequest } : {}),
         ...(headSha ? { headSha } : {}),
+        availableWorkspaces: this.listAvailableWorkspaces(),
+        workspacePinned: this._workspacePinned,
       };
     }
 
@@ -831,6 +967,8 @@ export class CartexRuntime {
       ...(headSha ? { headSha } : {}),
       ...(this._realityStale ? { realityStale: true } : {}),
       hasPersonalLayoutOverride: this.hasPersonalLayoutOverride(),
+      availableWorkspaces: this.listAvailableWorkspaces(),
+      workspacePinned: this._workspacePinned,
     };
   }
 }

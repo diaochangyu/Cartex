@@ -5,7 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { AppToolsMode } from "@cartex/core";
 import { startHttpMcpServer } from "./http-mcp.ts";
 import { createCartexMcpServer } from "./server.ts";
-import { findExistingCartexDir, readActiveWorkspaceFile } from "./state.ts";
+import { findExistingCartexDir, selectInitialWorkspace } from "./state.ts";
 
 function readFlag(name: string): string | undefined {
   const prefix = `--${name}=`;
@@ -42,7 +42,7 @@ const dataDir = explicitDir === undefined ? resolveExplicitDataDir() : undefined
 const activeWorkspaceFile = dataDir ? join(dataDir, "active-workspace.json") : undefined;
 const bridged =
   explicitDir === undefined && cwdCartexDir === null && activeWorkspaceFile
-    ? readActiveWorkspaceFile(activeWorkspaceFile)
+    ? selectInitialWorkspace(activeWorkspaceFile)
     : null;
 const dir = explicitDir ?? cwdCartexDir ?? bridged?.cartexDir ?? process.cwd();
 const transport = (readFlag("transport") ?? process.env.CARTEX_MCP_TRANSPORT ?? "stdio").toLowerCase();

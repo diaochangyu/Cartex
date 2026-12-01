@@ -40,8 +40,10 @@ export {
   mergeLayouts,
   projectShouldBeStale,
   readActiveWorkspaceFile,
+  readKnownWorkspaces,
   resolveCartexDir,
   selectCartexDirFromRoots,
+  selectInitialWorkspace,
   type AutoRescanConfig,
 } from "./state.ts";
 export {

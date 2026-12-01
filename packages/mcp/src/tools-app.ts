@@ -47,6 +47,8 @@ function errResult(e: unknown): AppToolCallResult {
 const APP_TOOL_SHAPES = {
   cartex_app_get_state: {
     sinceVersion: z.number().int().nonnegative().optional(),
+    switchRepoRoot: z.string().min(1).optional(),
+    pinWorkspace: z.boolean().optional(),
   },
   cartex_app_review_proposal: {
     proposalId: z.string().regex(PROPOSAL_ID_PATTERN, "proposalId 格式无效"),
@@ -128,10 +130,26 @@ export async function executeAppTool(
 
     switch (key) {
       case "cartex_app_get_state": {
-        const { sinceVersion } = parsedArgs as { sinceVersion?: number };
+        const { sinceVersion, switchRepoRoot, pinWorkspace } = parsedArgs as {
+          sinceVersion?: number;
+          switchRepoRoot?: string;
+          pinWorkspace?: boolean;
+        };
+        let forcedFull = false;
+        if (switchRepoRoot !== undefined) {
+          runtime.switchWorkspace(switchRepoRoot);
+          forcedFull = true;
+        }
+        if (pinWorkspace !== undefined) {
+          runtime.setWorkspacePinned(pinWorkspace);
+          forcedFull = true;
+        }
+        if (!forcedFull) {
+          await runtime.maybeRefreshRoots();
+        }
         runtime.onCanvasPoll();
         const version = runtime.getVersion();
-        if (sinceVersion !== undefined && sinceVersion === version) {
+        if (!forcedFull && sinceVersion !== undefined && sinceVersion === version) {
           const unchanged = { changed: false, version } satisfies McpAppToolProtocol["cartex_app_get_state"]["output"];
           return {
             content: [{ type: "text", text: "unchanged" }],

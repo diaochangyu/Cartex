@@ -188,6 +188,18 @@ export class WebHostBridge implements HostBridge {
     return out;
   }
 
+  async switchWorkspace(repoRoot: string): Promise<AppGetStateOutput> {
+    const out = await this.callTool<AppGetStateOutput>("cartex_app_get_state", { switchRepoRoot: repoRoot });
+    this.lastVersion = out.version;
+    return out;
+  }
+
+  async setWorkspacePinned(pinned: boolean): Promise<AppGetStateOutput> {
+    const out = await this.callTool<AppGetStateOutput>("cartex_app_get_state", { pinWorkspace: pinned });
+    this.lastVersion = out.version;
+    return out;
+  }
+
   reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput> {
     return this.callTool("cartex_app_review_proposal", input as unknown as Record<string, unknown>);
   }

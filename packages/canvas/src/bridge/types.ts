@@ -38,6 +38,10 @@ export interface HostBridge {
   /** 订阅桥接层发出的非错误提示（如 Web 模式剪贴板复制成功 Toast）。 */
   onNotice?(cb: (message: string) => void): () => void;
   getState(sinceVersion?: number): Promise<AppGetStateOutput>;
+  /** 显式切换画布绑定的目标工作区根目录。 */
+  switchWorkspace?(repoRoot: string): Promise<AppGetStateOutput>;
+  /** 锁定或解锁当前工作区（锁定后免疫后台项目自动跳转）。 */
+  setWorkspacePinned?(pinned: boolean): Promise<AppGetStateOutput>;
   reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput>;
   setMaturity(input: AppSetMaturityInput): Promise<AppSetMaturityOutput>;
   confirmCriterion(input: AppConfirmCriterionInput): Promise<AppConfirmCriterionOutput>;

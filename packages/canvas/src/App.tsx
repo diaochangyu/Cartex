@@ -1756,6 +1756,54 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         />
       ) : null}
 
+      {!isHistoryMode &&
+      bridge.switchWorkspace &&
+      ((activeState.availableWorkspaces?.length ?? 0) > 1 || activeState.workspacePinned) ? (
+        <div className="cx-mode-banner cx-mode-banner-overview" role="region" aria-label="工作区切换">
+          <strong>项目</strong>
+          <select
+            className="cx-select cx-select-sm"
+            aria-label="切换 Cartex 工作区"
+            value={activeState.repoRoot ?? ""}
+            onChange={(ev) => {
+              const nextRoot = ev.target.value;
+              if (!nextRoot || !bridge.switchWorkspace) return;
+              void bridge
+                .switchWorkspace(nextRoot)
+                .then((res) => {
+                  if (res.changed) applyIncomingState(res.state);
+                })
+                .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+            }}
+          >
+            {(activeState.availableWorkspaces ?? []).map((ws) => (
+              <option key={ws.repoRoot} value={ws.repoRoot}>
+                {ws.name}
+                {ws.initialized ? "" : "（未初始化）"}
+              </option>
+            ))}
+          </select>
+          {bridge.setWorkspacePinned ? (
+            <button
+              type="button"
+              className={`cx-btn cx-btn-sm ${activeState.workspacePinned ? "cx-btn-primary" : ""}`}
+              title={activeState.workspacePinned ? "已锁定当前项目（免疫其他项目自动跳转），点击解锁" : "锁定当前项目，防止被后台运行的其他项目抢占跳转"}
+              onClick={() => {
+                if (!bridge.setWorkspacePinned) return;
+                void bridge
+                  .setWorkspacePinned(!activeState.workspacePinned)
+                  .then((res) => {
+                    if (res.changed) applyIncomingState(res.state);
+                  })
+                  .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+              }}
+            >
+              {activeState.workspacePinned ? "📌 已锁定项目" : "📌 锁定项目"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {isBridgeReadOnly && !isHistoryMode ? (
         <div className="cx-mode-banner cx-mode-banner-overview" role="status">
           <strong>只读预览</strong>
@@ -1820,7 +1868,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                       onClick={() =>
                         void bridge
                           .sendMessage(
-                            '请对当前工作区执行 Cartex 冷启动：先调用 cartex_infer(action: "prepare")，完成语义精化后调用 cartex_infer(action: "apply")，再调用 cartex_canvas 打开画布。',
+                            `请对当前工作区执行 Cartex 冷启动：先调用 cartex_infer(action: "prepare"${activeState.repoRoot ? `, repoRoot: ${JSON.stringify(activeState.repoRoot)}` : ""})，完成语义精化后调用 cartex_infer(action: "apply"${activeState.repoRoot ? `, repoRoot: ${JSON.stringify(activeState.repoRoot)}` : ""})，再调用 cartex_canvas 打开画布。`,
                             "current",
                           )
                           .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
@@ -1828,6 +1876,32 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                     >
                       一键发送冷启动指令到对话
                     </button>
+                  </div>
+                ) : null}
+                {activeState.uninitialized &&
+                bridge.switchWorkspace &&
+                (activeState.availableWorkspaces ?? []).some((w) => w.initialized && w.repoRoot !== activeState.repoRoot) ? (
+                  <div className="cx-actions" style={{ marginTop: 12 }}>
+                    <span className="cx-muted">或切换到已有 Cartex 项目：</span>
+                    {(activeState.availableWorkspaces ?? [])
+                      .filter((w) => w.initialized && w.repoRoot !== activeState.repoRoot)
+                      .map((w) => (
+                        <button
+                          key={w.repoRoot}
+                          type="button"
+                          className="cx-btn cx-btn-sm"
+                          onClick={() =>
+                            void bridge
+                              .switchWorkspace!(w.repoRoot)
+                              .then((res) => {
+                                if (res.changed) applyIncomingState(res.state);
+                              })
+                              .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+                          }
+                        >
+                          📁 切换到 {w.name}
+                        </button>
+                      ))}
                   </div>
                 ) : null}
               </div>

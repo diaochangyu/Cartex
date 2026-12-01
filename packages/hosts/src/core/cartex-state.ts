@@ -113,11 +113,36 @@ export interface RecordWorkspaceOptions {
   allowOverwriteInitialized?: boolean;
 }
 
+/** 将工作区追加记录至同目录的 known-workspaces.json（上限 16 条），供画布启动兜底与一键切换。 */
+function recordKnownWorkspace(activeFilePath: string, loc: CartexLocation): void {
+  const knownFile = join(dirname(activeFilePath), "known-workspaces.json");
+  try {
+    let entries: { cartexDir: string; repoRoot: string; updatedAt: string }[] = [];
+    if (existsSync(knownFile)) {
+      const parsed = JSON.parse(readFileSync(knownFile, "utf8")) as unknown;
+      if (Array.isArray(parsed)) {
+        entries = parsed.filter(
+          (e): e is { cartexDir: string; repoRoot: string; updatedAt: string } =>
+            Boolean(e && typeof e === "object" && typeof (e as { repoRoot?: unknown }).repoRoot === "string"),
+        );
+      }
+    }
+    const now = new Date().toISOString();
+    const filtered = entries.filter((e) => e.repoRoot !== loc.repoRoot);
+    filtered.unshift({ cartexDir: loc.cartexDir, repoRoot: loc.repoRoot, updatedAt: now });
+    mkdirSync(dirname(knownFile), { recursive: true });
+    writeFileSync(knownFile, `${JSON.stringify(filtered.slice(0, 16), null, 2)}\n`, "utf8");
+  } catch {
+    // 忽略已知工作区缓存写入失败
+  }
+}
+
 /** 将当前会话命中的工作区写入共享指针文件，供全局 MCP Server 自动发现并切换。 */
 export function recordActiveWorkspace(loc: CartexLocation, options: RecordWorkspaceOptions = {}): void {
   const filePath = resolveActiveWorkspaceFile(options.allowGlobalCache ?? true);
   if (!filePath) return;
   try {
+    recordKnownWorkspace(filePath, loc);
     const nextInitialized = existsSync(join(loc.cartexDir, "system.yaml"));
     if (existsSync(filePath)) {
       const prev = JSON.parse(readFileSync(filePath, "utf8")) as { cartexDir?: string; repoRoot?: string };
