@@ -28,6 +28,8 @@ export interface TimelineBarProps {
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
+  /** 挂载位置：top（嵌入顶部统一时光机面板，浮卡向下弹出）或 bottom（独立底部 Dock，浮卡向上弹出）。 */
+  placement?: "top" | "bottom";
   /** 窄侧边栏紧凑模式。 */
   compact?: boolean;
   /** 竖屏 Inspector 展开时自动收折为 32px 单行迷你步进条，支持边看详情边翻帧。 */
@@ -159,6 +161,7 @@ export function TimelineBar({
   hasMore = false,
   loadingMore = false,
   onLoadMore,
+  placement = "bottom",
   compact = false,
   miniMode = false,
   onExpandDock,
@@ -271,9 +274,11 @@ export function TimelineBar({
       ? ((Math.abs(safeIdx - baselineIdx) + 1) / frames.length) * 100
       : 0;
 
+  const DockTag = placement === "top" ? "div" : "footer";
+
   return (
-    <footer
-      className={`cx-tm-dock ${compact ? "cx-tm-dock-compact" : ""}`}
+    <DockTag
+      className={`cx-tm-dock ${placement === "top" ? "cx-tm-dock-top" : ""} ${compact ? "cx-tm-dock-compact" : ""}`}
       role="region"
       aria-label="架构历史时间轴"
       data-no-selection-note="true"
@@ -425,7 +430,7 @@ export function TimelineBar({
           <div className="cx-tm-track-wrap">
             {hoveredFrame ? (
               <div
-                className="cx-tm-tooltip"
+                className={`cx-tm-tooltip ${placement === "top" ? "cx-tm-tooltip-down" : ""}`}
                 style={{ left: `${Math.max(12, Math.min(88, hoverPct))}%` }}
                 role="tooltip"
               >
@@ -534,6 +539,6 @@ export function TimelineBar({
           ) : null}
         </div>
       ) : null}
-    </footer>
+    </DockTag>
   );
 }

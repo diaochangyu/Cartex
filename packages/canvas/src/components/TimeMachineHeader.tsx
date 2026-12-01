@@ -4,6 +4,8 @@ import type { LayoutDirection } from "../layout/elk.ts";
 
 export interface TimeMachineHeaderProps {
   compact: boolean;
+  /** 嵌入统一顶部时光机容器（.cx-tm-studio）时以 div 渲染，避免嵌套 header。 */
+  embedded?: boolean;
   compareMode: "step" | "range";
   onCompareModeChange: (next: "step" | "range") => void;
   layoutMode: "unified" | "native";
@@ -29,6 +31,7 @@ export interface TimeMachineHeaderProps {
  */
 export function TimeMachineHeader({
   compact,
+  embedded = false,
   compareMode,
   onCompareModeChange,
   layoutMode,
@@ -61,8 +64,10 @@ export function TimeMachineHeader({
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [menuOpen]);
 
+  const Container = embedded ? "div" : "header";
+
   return (
-    <header className={`cx-toolbar cx-tm-header ${compact ? "cx-toolbar-compact" : ""}`} data-no-selection-note="true">
+    <Container className={`cx-toolbar cx-tm-header ${compact ? "cx-toolbar-compact" : ""}`} data-no-selection-note="true">
       <div className="cx-toolbar-row cx-toolbar-row-compact">
         <div className="cx-tm-header-left">
           <span className="cx-badge cx-badge-warn" title="只读架构时光机模式：所有写操作已锁定保护">
@@ -245,6 +250,6 @@ export function TimeMachineHeader({
           ) : null}
         </div>
       </div>
-    </header>
+    </Container>
   );
 }

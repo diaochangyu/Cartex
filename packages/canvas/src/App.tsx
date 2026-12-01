@@ -1242,21 +1242,57 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         if (!isPinned && panelSnap !== "closed") {
           ev.preventDefault();
           setPanelSnap("closed");
+          return;
+        }
+        if (timelineOpenRef.current) {
+          ev.preventDefault();
+          handleExitTimeline();
         }
         return;
       }
 
       if (isEditableTarget(ev.target)) return;
 
-      // 历史回放模式下的左右方向键步进（已避开所有输入控件含 <input type="range">）
+      // 历史回放模式下的 Space 播放/暂停（避开聚焦在按钮/标签等交互控件上的原生 Space 触发）
+      if (
+        timelineOpenRef.current &&
+        (ev.key === " " || ev.code === "Space") &&
+        !ev.metaKey &&
+        !ev.ctrlKey &&
+        !ev.altKey &&
+        !(ev.target instanceof Element && ev.target.closest("button, a, select, input, textarea, [role='button'], [role='tab']"))
+      ) {
+        ev.preventDefault();
+        handleTogglePlayHistory();
+        return;
+      }
+
+      // 历史回放模式下的左右方向键步进（尊重关键帧、单模块过滤与 WORKING 端点）
       if (timelineOpenRef.current && (ev.key === "ArrowLeft" || ev.key === "ArrowRight") && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
         const list = historyListRef.current;
-        if (list && list.commits.length > 1) {
-          const chronological = [...list.commits].reverse();
+        if (list && list.commits.length > 0) {
+          const atlas = historyAtlasRef.current;
+          const atlasMap = new Map((atlas?.commits ?? []).map((c) => [c.sha, c]));
+          const includeWorking = Boolean(atlas?.hasWorkingChanges) || historyCompareModeRef.current === "range";
+          const frames: { sha: string; matches: boolean }[] = [...list.commits].reverse().map((c) => {
+            const a = atlasMap.get(c.sha);
+            const matchNode = !historyFilterNodeId || (a ? a.touchedNodeIds.includes(historyFilterNodeId) : true);
+            const matchKey = !historyKeyFramesOnly || (a ? a.isMilestoneFrame : true);
+            return { sha: c.sha, matches: matchNode && matchKey };
+          });
+          if (includeWorking) frames.push({ sha: "WORKING", matches: true });
           const curSha = selectedHistoryShaRef.current;
-          const idx = curSha ? chronological.findIndex((c) => c.sha === curSha) : chronological.length - 1;
-          const nextIdx = ev.key === "ArrowLeft" ? idx - 1 : idx + 1;
-          const target = chronological[nextIdx];
+          const idx = curSha ? frames.findIndex((f) => f.sha === curSha) : frames.length - 1;
+          const safeIdx = idx >= 0 ? idx : frames.length - 1;
+          const step = ev.key === "ArrowLeft" ? -1 : 1;
+          let targetIdx = -1;
+          for (let i = safeIdx + step; i >= 0 && i < frames.length; i += step) {
+            if (frames[i]!.matches) {
+              targetIdx = i;
+              break;
+            }
+          }
+          const target = targetIdx >= 0 ? frames[targetIdx] : undefined;
           if (target) {
             ev.preventDefault();
             void loadHistorySnapshot(target.sha, list.commits, list.oldestPrevSha);
@@ -1305,6 +1341,10 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     handleUndoLayout,
     handleRedoLayout,
     loadHistorySnapshot,
+    handleExitTimeline,
+    handleTogglePlayHistory,
+    historyFilterNodeId,
+    historyKeyFramesOnly,
   ]);
 
   const handleAutoLayout = useCallback(async () => {
@@ -2215,26 +2255,58 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   return (
     <div ref={rootRef} className={`cx-root ${isPortrait ? "cx-vp-portrait" : "cx-vp-landscape"}`}>
       {isHistoryMode ? (
-        <TimeMachineHeader
-          compact={toolbarCompact}
-          compareMode={historyCompareMode}
-          onCompareModeChange={handleCompareModeChange}
-          layoutMode={historyLayoutMode}
-          onLayoutModeChange={setHistoryLayoutMode}
-          direction={effectiveDirection}
-          onToggleDirection={() => setDirectionOverride(effectiveDirection === "DOWN" ? "RIGHT" : "DOWN")}
-          keyFramesOnly={historyKeyFramesOnly}
-          onToggleKeyFramesOnly={() => setHistoryKeyFramesOnly((v) => !v)}
-          filterNodeId={historyFilterNodeId}
-          onClearFilterNode={() => setHistoryFilterNodeId(null)}
-          mode={mode}
-          onToggleImpactMode={() => setMode((m) => (m === "impact" ? "overview" : "impact"))}
-          hasNewCommits={hasNewCommits}
-          canAskAi={Boolean(caps.message)}
-          onCopyChangelog={handleCopyChangelog}
-          onAskAiAnalyze={handleAskAiAnalyzeHistory}
-          onExitHistory={handleExitTimeline}
-        />
+        <header className="cx-tm-studio" data-no-selection-note="true">
+          <TimeMachineHeader
+            embedded
+            compact={toolbarCompact}
+            compareMode={historyCompareMode}
+            onCompareModeChange={handleCompareModeChange}
+            layoutMode={historyLayoutMode}
+            onLayoutModeChange={setHistoryLayoutMode}
+            direction={effectiveDirection}
+            onToggleDirection={() => setDirectionOverride(effectiveDirection === "DOWN" ? "RIGHT" : "DOWN")}
+            keyFramesOnly={historyKeyFramesOnly}
+            onToggleKeyFramesOnly={() => setHistoryKeyFramesOnly((v) => !v)}
+            filterNodeId={historyFilterNodeId}
+            onClearFilterNode={() => setHistoryFilterNodeId(null)}
+            mode={mode}
+            onToggleImpactMode={() => setMode((m) => (m === "impact" ? "overview" : "impact"))}
+            hasNewCommits={hasNewCommits}
+            canAskAi={Boolean(caps.message)}
+            onCopyChangelog={handleCopyChangelog}
+            onAskAiAnalyze={handleAskAiAnalyzeHistory}
+            onExitHistory={handleExitTimeline}
+          />
+          <TimelineBar
+            placement="top"
+            commits={historyList?.commits ?? []}
+            {...(historyAtlas ? { atlasCommits: historyAtlas.commits } : {})}
+            selectedSha={selectedHistorySha}
+            compareMode={historyCompareMode}
+            baselineSha={historyBaselineSha}
+            onSelectBaselineSha={handleSelectBaselineSha}
+            hasWorkingChanges={Boolean(historyAtlas?.hasWorkingChanges)}
+            keyFramesOnly={historyKeyFramesOnly}
+            filterNodeId={historyFilterNodeId}
+            playing={historyPlaying}
+            onTogglePlay={handleTogglePlayHistory}
+            playbackSpeed={historyPlaybackSpeed}
+            onCycleSpeed={() => setHistoryPlaybackSpeed((s) => (s === 1 ? 2 : s === 2 ? 0.5 : 1))}
+            hasMore={Boolean(historyAtlas?.hasMore)}
+            loadingMore={historyLoadingMore}
+            onLoadMore={() => void handleLoadMoreHistory()}
+            compact={toolbarCompact}
+            showExitButton={false}
+            loading={timelineLoading}
+            error={timelineError}
+            {...(historyList?.warning !== undefined ? { warning: historyList.warning } : {})}
+            shallowBoundary={Boolean(historyList?.shallowBoundary)}
+            hasNewCommits={hasNewCommits}
+            diff={activeHistoryDiff ?? null}
+            onSelectSha={handleSelectHistorySha}
+            onExitHistory={handleExitTimeline}
+          />
+        </header>
       ) : (
         <Toolbar
           state={activeState}
@@ -2487,39 +2559,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         ) : null}
       </main>
 
-      {/* 时光机模式：底部沉浸式热力时间轨 Dock（竖屏展开详情时自动收折为 32px 单行步进条，取代原常驻底栏） */}
-      {isHistoryMode ? (
-        <TimelineBar
-          commits={historyList?.commits ?? []}
-          {...(historyAtlas ? { atlasCommits: historyAtlas.commits } : {})}
-          selectedSha={selectedHistorySha}
-          compareMode={historyCompareMode}
-          baselineSha={historyBaselineSha}
-          onSelectBaselineSha={handleSelectBaselineSha}
-          hasWorkingChanges={Boolean(historyAtlas?.hasWorkingChanges)}
-          keyFramesOnly={historyKeyFramesOnly}
-          filterNodeId={historyFilterNodeId}
-          playing={historyPlaying}
-          onTogglePlay={handleTogglePlayHistory}
-          playbackSpeed={historyPlaybackSpeed}
-          onCycleSpeed={() => setHistoryPlaybackSpeed((s) => (s === 1 ? 2 : s === 2 ? 0.5 : 1))}
-          hasMore={Boolean(historyAtlas?.hasMore)}
-          loadingMore={historyLoadingMore}
-          onLoadMore={() => void handleLoadMoreHistory()}
-          compact={toolbarCompact}
-          miniMode={isPortrait && panelOpen}
-          onExpandDock={() => setPanelSnap("closed")}
-          showExitButton={false}
-          loading={timelineLoading}
-          error={timelineError}
-          {...(historyList?.warning !== undefined ? { warning: historyList.warning } : {})}
-          shallowBoundary={Boolean(historyList?.shallowBoundary)}
-          hasNewCommits={hasNewCommits}
-          diff={activeHistoryDiff ?? null}
-          onSelectSha={handleSelectHistorySha}
-          onExitHistory={handleExitTimeline}
-        />
-      ) : bottomBarVisible ? (
+      {/* 常驻底部信息栏（实时态与历史态保持一致，竖屏展开底部 Inspector 时自动隐藏） */}
+      {bottomBarVisible ? (
         <footer
           className={`cx-bottom-bar ${showSelectedBottomBar ? "cx-bottom-bar-selected" : ""}`}
           aria-label="底部信息栏"
@@ -2730,11 +2771,13 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                 </div>
 
                 <span className="cx-bottom-summary">
-                  {activeState.uninitialized
-                    ? "未初始化"
-                    : `${verifiedModuleCount}/${activeModules.length} verified${activeState.reconcile ? ` · ${violationCount} 违规` : ""}`}
+                  {isHistoryMode
+                    ? `🕒 快照 @${activeHistoryShortSha ?? "—"} · ${activeState.nodes.length} 节点 · ${activeState.edges.length} 依赖`
+                    : activeState.uninitialized
+                      ? "未初始化"
+                      : `${verifiedModuleCount}/${activeModules.length} verified${activeState.reconcile ? ` · ${violationCount} 违规` : ""}`}
                 </span>
-                {hiddenDeprecatedIds.size > 0 ? (
+                {!isHistoryMode && hiddenDeprecatedIds.size > 0 ? (
                   <button
                     type="button"
                     className="cx-link"
@@ -2747,7 +2790,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
               </div>
 
               <div className="cx-bottom-actions">
-                {!panelOpen && activeProposals > 0 ? (
+                {!isHistoryMode && !panelOpen && activeProposals > 0 ? (
                   <button
                     type="button"
                     className="cx-btn cx-btn-sm"
@@ -2757,7 +2800,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                     提议({activeProposals})
                   </button>
                 ) : null}
-                {!panelOpen && openNotes > 0 ? (
+                {!isHistoryMode && !panelOpen && openNotes > 0 ? (
                   <button
                     type="button"
                     className="cx-btn cx-btn-sm"

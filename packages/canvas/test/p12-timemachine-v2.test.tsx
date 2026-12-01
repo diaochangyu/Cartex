@@ -110,7 +110,7 @@ describe("P12 Time Machine v2 Super-Graph layout & immersive UI", () => {
     expect(frame2Collapsed.collapsedRemovedCounts.group).toBe(1);
   });
 
-  it("[AC:canvas-4] replaces Toolbar with TimeMachineHeader, renders bottom heat dock, supports A⇄B range mode, Ghost inspection & contract diff", async () => {
+  it("[AC:canvas-4] mounts unified top Time Machine studio (header + heat track + exit), keeps bottom bar calm, supports A⇄B, Ghost inspection, contract diff & Esc/Space", async () => {
     const core = makeMod("core", {
       name: "Core",
       interfaces: [{ id: "api", level: "L2", summary: "API", contract: "contracts/core/api.ts" }],
@@ -240,7 +240,7 @@ describe("P12 Time Machine v2 Super-Graph layout & immersive UI", () => {
 
     render(<CartexCanvasApp bridge={bridge} pollIntervalMs={0} />);
 
-    // 进入时光机：顶栏原地替换为 TimeMachineHeader，底部渲染热力时间轨与 Git Tag
+    // 进入时光机：顶部原地展开统一的 .cx-tm-studio（含控制行 + 热力时间轨 + 退出），且位于 <main> 之前
     const timelineBtn = await screen.findByRole("button", { name: /时间轴/ });
     fireEvent.click(timelineBtn);
 
@@ -250,23 +250,51 @@ describe("P12 Time Machine v2 Super-Graph layout & immersive UI", () => {
       expect(screen.getByText("-已移除")).toBeTruthy();
     });
 
+    const studioHeader = document.querySelector("header.cx-tm-studio");
+    const timelineRegion = screen.getByRole("region", { name: "架构历史时间轴" });
+    const mainEl = document.querySelector("main.cx-main");
+    expect(studioHeader).toBeTruthy();
+    expect(studioHeader?.contains(timelineRegion)).toBe(true);
+    expect(studioHeader?.contains(screen.getByRole("button", { name: /返回最新/ }))).toBe(true);
+    expect(Boolean(studioHeader && mainEl && (studioHeader.compareDocumentPosition(mainEl) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+    // 顶部热力轨与底部常驻栏共存
+    expect(screen.getByLabelText("底部信息栏")).toBeTruthy();
+
+    // Space 快捷键切换自动播放态
+    fireEvent.keyDown(window, { key: " ", code: "Space" });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "暂停播放架构演进" })).toBeTruthy();
+    });
+    fireEvent.keyDown(window, { key: " ", code: "Space" });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "自动播放架构演进" })).toBeTruthy();
+    });
+
     // 切换 A⇄B 跨版本对比模式，出现基线选择器
     fireEvent.click(screen.getByRole("tab", { name: "A⇄B" }));
     await waitFor(() => {
       expect(screen.getByRole("combobox", { name: "选择对比基线 A" })).toBeTruthy();
     });
 
-    // 点击 Ghost 移除节点（Legacy）→ Inspector 展示删除前完整定义与懒加载契约 Diff
+    // 点击 Ghost 移除节点（Legacy）→ Inspector 展示删除前完整定义与懒加载契约 Diff，且顶部热力轨始终完整可见
     fireEvent.click(screen.getByTitle("Legacy"));
     await waitFor(() => {
       expect(screen.getByText(/已移除节点（Ghost 快照）/)).toBeTruthy();
       expect(screen.getByRole("button", { name: /契约 Diff/ })).toBeTruthy();
+      expect(screen.getByRole("region", { name: "架构历史时间轴" })).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /契约 Diff/ }));
     await waitFor(() => {
       expect(contractDiffSpy).toHaveBeenCalledWith(expect.objectContaining({ path: "contracts/legacy/old.ts" }));
       expect(screen.getByText(/-export type Old = 1;/)).toBeTruthy();
+    });
+
+    // Esc 退出时光机（无浮层且无未固定抽屉时直接退出回到常规顶栏）
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(document.querySelector("header.cx-tm-studio")).toBeNull();
+      expect(screen.getByRole("button", { name: /时间轴/ })).toBeTruthy();
     });
   });
 });
