@@ -187,18 +187,16 @@ describe("P9 Timeline playback, readOnly lock, auto-refresh & ProposalPanel UX",
     render(<CartexCanvasApp bridge={bridge} pollIntervalMs={0} />);
     await waitFor(() => expect(screen.getByTestId("rf-mock")).toBeTruthy());
 
-    // 打开时间轴
+    // 打开时间轴（v2 原地替换为 TimeMachineHeader，底部渲染热力时间轨）
     fireEvent.click(screen.getByRole("button", { name: /时间轴/ }));
-    await waitFor(() => expect(screen.getByText("历史只读")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/时光机/)).toBeTruthy());
     await waitFor(() => expect(screen.getByText("bbbbbbb")).toBeTruthy());
 
-    // 1. 画布拖拽已锁死（nodesDraggable=false），且对账/提议模式按钮禁用
+    // 1. 画布拖拽已锁死（nodesDraggable=false），且普通 Toolbar 的对账按钮已收起隐藏
     expect(screen.getByTestId("rf-mock").getAttribute("data-draggable")).toBe("false");
-    expect((screen.getByRole("button", { name: /^对账/ }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getAllByRole("button", { name: /^提议/ })[0] as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /^对账/ })).toBeNull();
 
-    // 2. 删除节点以 `- legacy` 徽章展示，未注入画布节点列表
-    expect(screen.getAllByText("- legacy").length).toBeGreaterThan(0);
+    // 2. 删除节点记录于历史 Diff（本例无 Ghost 快照，不注入存活画布节点列表）
     expect(screen.queryByTestId("node-legacy")).toBeNull();
 
     // 3. 历史态折叠父容器仅内存生效，不调用 saveLayout
@@ -210,7 +208,7 @@ describe("P9 Timeline playback, readOnly lock, auto-refresh & ProposalPanel UX",
     fireEvent.click(screen.getByRole("button", { name: /上一帧/ }));
     await waitFor(() => expect(screen.getByText("aaaaaaa")).toBeTruthy());
 
-    // 5. 后台推送新 headSha（模拟 git commit），不打断当前 shaOld 回放，并展示「有新提交」提示
+    // 5. 后台推送新 headSha（模拟 git commit），不打断当前 shaOld 回放，并展示「有新提交」提示点
     bridge.setHistoryData(
       {
         commits: [
@@ -222,13 +220,13 @@ describe("P9 Timeline playback, readOnly lock, auto-refresh & ProposalPanel UX",
       { [shaNew]: snapNew, [shaOld]: snapOld },
     );
     bridge.pushExternalState(makeState({ version: 2, headSha: shaNext }));
-    await waitFor(() => expect(screen.getByText("有新提交")).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText("有新提交")).toBeTruthy());
     // 仍稳稳停在 aaaaaaa 帧，未被拉回最新
     expect(screen.getByText("aaaaaaa")).toBeTruthy();
 
     // 6. 点击「返回最新（HEAD）」恢复可写态
     fireEvent.click(screen.getByRole("button", { name: /返回最新/ }));
-    await waitFor(() => expect(screen.queryByText("历史只读")).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/时光机/)).toBeNull());
     expect(screen.getByTestId("rf-mock").getAttribute("data-draggable")).toBe("true");
   });
 

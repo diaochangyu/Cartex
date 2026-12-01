@@ -1,5 +1,5 @@
-import React, { useMemo } from "react";
-import type { CanvasState, CartexNode, IntentGraphDiff, NoteTarget } from "@cartex/core";
+import React, { useEffect, useMemo, useState } from "react";
+import type { CanvasState, CartexNode, ContractTextDiffResult, IntentGraphDiff, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
 import {
   InlineNotesSection,
@@ -15,6 +15,12 @@ export interface InspectorProps {
   readOnly?: boolean;
   historyShortSha?: string;
   historyDiff?: IntentGraphDiff;
+  historyCommitSha?: string;
+  historyPrevSha?: string | null;
+  historyCommitBody?: string;
+  historyTouchedAdrs?: readonly string[];
+  isGhostNode?: boolean;
+  onInspectNodeHistory?: (nodeId: string) => void;
   draftSeed?: NoteDraftSeed | null;
   submittedNoteIds?: ReadonlySet<string>;
   onMarkNotesSubmitted?: (ids: readonly string[]) => void;
@@ -53,6 +59,12 @@ export function Inspector({
   readOnly = false,
   historyShortSha,
   historyDiff,
+  historyCommitSha,
+  historyPrevSha,
+  historyCommitBody,
+  historyTouchedAdrs,
+  isGhostNode = false,
+  onInspectNodeHistory,
   draftSeed,
   submittedNoteIds,
   onMarkNotesSubmitted,
@@ -72,6 +84,40 @@ export function Inspector({
     () => (node ? state.notes.filter((n) => n.target.node === node.id) : []),
     [state.notes, node],
   );
+
+  // 按需懒加载契约行级 Diff 状态（切换节点或历史帧时自动重置）
+  const [contractDiffs, setContractDiffs] = useState<Record<string, ContractTextDiffResult>>({});
+  const [loadingContractPath, setLoadingContractPath] = useState<string | null>(null);
+  useEffect(() => {
+    setContractDiffs({});
+    setLoadingContractPath(null);
+  }, [node?.id, historyCommitSha, historyPrevSha]);
+
+  const loadContractDiff = async (contractPath: string) => {
+    if (!bridge.getContractDiff || !historyCommitSha) return;
+    if (contractDiffs[contractPath]) {
+      setContractDiffs((prev) => {
+        const next = { ...prev };
+        delete next[contractPath];
+        return next;
+      });
+      return;
+    }
+    setLoadingContractPath(contractPath);
+    try {
+      const res = await bridge.getContractDiff({
+        path: contractPath,
+        fromSha: historyPrevSha ?? null,
+        toSha: historyCommitSha,
+        maxLines: 120,
+      });
+      setContractDiffs((prev) => ({ ...prev, [contractPath]: res }));
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingContractPath(null);
+    }
+  };
 
   const targetOptions: NoteTargetOption[] = useMemo(() => {
     if (!node) return [];
@@ -111,6 +157,23 @@ export function Inspector({
               : "点击画布中的节点或连线查看详情，或右键空白处添加全局批注。"}
           </p>
         </div>
+
+        {historyCommitBody || (historyTouchedAdrs && historyTouchedAdrs.length > 0) ? (
+          <div className="cx-section cx-card">
+            <h4>变更背景（Why）</h4>
+            {historyTouchedAdrs && historyTouchedAdrs.length > 0 ? (
+              <div className="cx-actions" style={{ marginBottom: 6 }}>
+                <span className="cx-muted">关联 ADR：</span>
+                {historyTouchedAdrs.map((adr) => (
+                  <code key={adr} className="cx-badge cx-badge-info">
+                    {adr}
+                  </code>
+                ))}
+              </div>
+            ) : null}
+            {historyCommitBody ? <pre className="cx-note-body">{historyCommitBody}</pre> : null}
+          </div>
+        ) : null}
 
         {historyDiff ? (
           <div className="cx-section">
@@ -200,18 +263,26 @@ export function Inspector({
   const nodeFileUri = toFileUri(state.repoRoot, `.cartex/nodes/${node.id}.yaml`);
   const unreviewedEdges = state.edges.filter((e) => !e.reviewed && (e.from === node.id || e.to === node.id));
 
+  const nodeHistoryDiff = historyDiff?.nodes.find((n) => n.id === node.id);
+
   return (
     <div className="cx-inspector" data-note-target={serializeNoteTarget({ node: node.id })}>
+      {isGhostNode ? (
+        <div className="cx-error-banner" style={{ marginBottom: 8 }}>
+          <strong>已移除节点（Ghost 快照）</strong>：该节点已在本帧或对比区间中被移除；下方为删除前最后一份完整架构定义。
+        </div>
+      ) : null}
+
       <div className="cx-section">
         <h3>
-          {node.name} <span className="cx-badge">{maturity ?? node.kind}</span>
+          {node.name} <span className="cx-badge">{isGhostNode ? "已移除" : maturity ?? node.kind}</span>
         </h3>
         <div className="cx-muted">
           ID: <code>{node.id}</code> · origin: {node.origin} · reviewed: {String(node.reviewed)}
         </div>
         {node.summary ? <p>{node.summary}</p> : null}
-        {!readOnly && !node.reviewed ? (
-          <div className="cx-actions">
+        <div className="cx-actions">
+          {!readOnly && !node.reviewed ? (
             <button
               type="button"
               className="cx-btn"
@@ -220,9 +291,47 @@ export function Inspector({
             >
               标记已阅
             </button>
-          </div>
-        ) : null}
+          ) : null}
+          {!readOnly && onInspectNodeHistory ? (
+            <button
+              type="button"
+              className="cx-btn cx-btn-sm"
+              title="在时光机中仅查看与该模块相关的历史演进帧"
+              onClick={() => onInspectNodeHistory(node.id)}
+            >
+              🕒 演进史
+            </button>
+          ) : null}
+        </div>
       </div>
+
+      {nodeHistoryDiff || historyCommitBody || (historyTouchedAdrs && historyTouchedAdrs.length > 0) ? (
+        <div className="cx-section cx-card">
+          <h4>🕒 本帧演进摘要</h4>
+          {nodeHistoryDiff ? (
+            <div className="cx-muted" style={{ marginBottom: 4 }}>
+              变更类型：<strong>{nodeHistoryDiff.kind}</strong>
+              {nodeHistoryDiff.previousMaturity &&
+              nodeHistoryDiff.nextMaturity &&
+              nodeHistoryDiff.previousMaturity !== nodeHistoryDiff.nextMaturity
+                ? ` · 成熟度 ${nodeHistoryDiff.previousMaturity} → ${nodeHistoryDiff.nextMaturity}`
+                : ""}
+              {nodeHistoryDiff.changedFields.length > 0 ? ` · 字段：${nodeHistoryDiff.changedFields.join("、")}` : ""}
+            </div>
+          ) : null}
+          {historyTouchedAdrs && historyTouchedAdrs.length > 0 ? (
+            <div className="cx-actions" style={{ marginBottom: 4 }}>
+              <span className="cx-muted">关联 ADR：</span>
+              {historyTouchedAdrs.map((adr) => (
+                <code key={adr} className="cx-badge cx-badge-info">
+                  {adr}
+                </code>
+              ))}
+            </div>
+          ) : null}
+          {historyCommitBody ? <pre className="cx-note-body">{historyCommitBody}</pre> : null}
+        </div>
+      ) : null}
 
       {node.kind === "module" ? (
         <div className="cx-section">
@@ -497,17 +606,69 @@ export function Inspector({
                   <div className="cx-row-main">
                     <strong>{iface.id}</strong> [{iface.level}]：{iface.summary}
                     {iface.contract ? (
-                      <button
-                        type="button"
-                        className="cx-link"
-                        disabled={readOnly}
-                        title={readOnly ? "历史快照不支持直接打开工作区文件" : `打开 ${iface.contract}`}
-                        onClick={() => {
-                          if (!readOnly) void run(() => bridge.openFile(resolveContractOpenPath(state.repoRoot, iface.contract!)));
-                        }}
-                      >
-                        打开契约
-                      </button>
+                      <>
+                        {!readOnly ? (
+                          <button
+                            type="button"
+                            className="cx-link"
+                            title={`打开 ${iface.contract}`}
+                            onClick={() =>
+                              void run(() => bridge.openFile(resolveContractOpenPath(state.repoRoot, iface.contract!)))
+                            }
+                          >
+                            打开契约
+                          </button>
+                        ) : historyCommitSha && bridge.getContractDiff ? (
+                          <button
+                            type="button"
+                            className="cx-link"
+                            disabled={loadingContractPath === iface.contract}
+                            title={`按需查看 ${iface.contract} 的行级契约 Diff`}
+                            onClick={() => void loadContractDiff(iface.contract!)}
+                          >
+                            {loadingContractPath === iface.contract
+                              ? "加载 Diff…"
+                              : contractDiffs[iface.contract]
+                                ? "收起契约 Diff"
+                                : "📄 契约 Diff"}
+                          </button>
+                        ) : (
+                          <button type="button" className="cx-link" disabled title="历史快照不支持直接打开工作区文件">
+                            打开契约
+                          </button>
+                        )}
+                        {contractDiffs[iface.contract] ? (
+                          <div className="cx-contract-diff">
+                            {contractDiffs[iface.contract]!.reason === "too-large" ? (
+                              <div className="cx-muted">契约文件超过 256 KiB，已跳过行级 Diff。</div>
+                            ) : contractDiffs[iface.contract]!.reason === "binary" ? (
+                              <div className="cx-muted">检测到二进制契约文件，已跳过文本 Diff。</div>
+                            ) : contractDiffs[iface.contract]!.unifiedDiff ? (
+                              <pre className="cx-diff-pre">
+                                {contractDiffs[iface.contract]!.unifiedDiff.split("\n").map((line, li) => (
+                                  <span
+                                    key={li}
+                                    className={
+                                      line.startsWith("+") && !line.startsWith("+++")
+                                        ? "cx-diff-add"
+                                        : line.startsWith("-") && !line.startsWith("---")
+                                          ? "cx-diff-del"
+                                          : line.startsWith("@@")
+                                            ? "cx-diff-hunk"
+                                            : ""
+                                    }
+                                  >
+                                    {line}
+                                    {"\n"}
+                                  </span>
+                                ))}
+                              </pre>
+                            ) : (
+                              <div className="cx-muted">此区间内该契约文件无文本行变化。</div>
+                            )}
+                          </div>
+                        ) : null}
+                      </>
                     ) : null}
                   </div>
                   {!readOnly && onRequestNote ? (

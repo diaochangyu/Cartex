@@ -132,6 +132,83 @@ export interface IntentGraphDiff {
   };
 }
 
+export interface HistoryCommitStats {
+  addedNodes: number;
+  removedNodes: number;
+  modifiedNodes: number;
+  addedEdges: number;
+  removedEdges: number;
+  modifiedEdges: number;
+  contractChanges: number;
+  rulesChanged: boolean;
+  maturityTransitions: number;
+}
+
+export interface HistoryCommitSummary extends HistoryCommit {
+  /** 截断后的提交正文（≤ 2 KiB），用于解释架构变更的「Why」。 */
+  commitBody?: string;
+  /** 指向该提交的 Git Tag 列表（如 v0.1.0）。 */
+  tags: string[];
+  /** 同提交触及的 `docs/adr/*.md` 相对路径列表。 */
+  touchedAdrs: string[];
+  /** 相对上一架构帧的轻量变更统计，驱动热力时间轨与关键帧过滤。 */
+  stats: HistoryCommitStats;
+  /** 是否属于关键架构演进帧（模块增删、契约/规则变更或成熟度跃迁）。 */
+  isMilestoneFrame: boolean;
+  /** 本帧被新增、修改、删除或连线波及的节点 ID 列表（供单模块考古过滤）。 */
+  touchedNodeIds: NodeId[];
+}
+
+export interface HistoryUnionNode {
+  id: NodeId;
+  kind: CartexNode["kind"];
+  name: string;
+  /** 末次存活帧的父容器 ID（仅 module 有效，布局阶段会再做环检测）。 */
+  parent?: NodeId;
+  axes?: Record<string, string>;
+}
+
+export interface HistoryUnionEdge {
+  id: string;
+  from: NodeId;
+  to: NodeId;
+  kind: CartexEdge["kind"];
+}
+
+export interface HistoryAtlasResult {
+  /** 最新在前的架构提交摘要列表（支持 offset 分页）。 */
+  commits: HistoryCommitSummary[];
+  /** 窗口内出现过的全部节点并集（供前端构造 Canonical Super-Graph 统一坐标系）。 */
+  unionNodes: HistoryUnionNode[];
+  /** 窗口内出现过的全部依赖边并集。 */
+  unionEdges: HistoryUnionEdge[];
+  /** 是否还有更早的架构提交可供分页加载。 */
+  hasMore: boolean;
+  /** 本次窗口扫描的提交总数。 */
+  totalScanned: number;
+  /** 本窗口最老一帧的前驱架构提交 SHA（供边界 Diff 计算）。 */
+  oldestPrevSha?: string;
+  /** 当前仓库为浅克隆且已触及浅克隆边界时为 true。 */
+  shallowBoundary?: boolean;
+  headSha?: string;
+  /** 当前工作区存在未提交 `.cartex/` 改动时为 true（可作为 WORKING 端点参与 A⇄B 对比）。 */
+  hasWorkingChanges?: boolean;
+  warning?: string;
+}
+
+export interface ContractTextDiffResult {
+  path: string;
+  fromSha: string | null;
+  toSha: string;
+  unifiedDiff: string;
+  addedLines: number;
+  removedLines: number;
+  truncated: boolean;
+  reason?: "too-large" | "binary" | "line-limit" | "missing";
+}
+
+export type CartexHistoryAction = "list" | "diff" | "node_timeline" | "snapshot";
+
 export type HistorySnapshotResult =
   | {
       ok: true;
@@ -140,6 +217,11 @@ export type HistorySnapshotResult =
       state: CanvasState;
       /** 相对前驱提交的图级 Diff；触及浅克隆裁剪边界且无法读取父提交时省略。 */
       diff?: IntentGraphDiff;
+      /** 本帧（或 A→B 区间）中被移除的节点在删除前的完整快照，供画布渲染可点击的 Ghost 幽灵卡片。 */
+      removedNodes?: CartexNode[];
+      /** 本提交截断正文与关联 ADR，便于在 Inspector 中追溯「Why」。 */
+      commitBody?: string;
+      touchedAdrs?: string[];
       /** 历史帧存在未命中该帧 layout.json 的可见节点时为 true，触发 ELK 统一重排。 */
       needsAutoLayout?: boolean;
     }
@@ -354,9 +436,22 @@ export interface McpModelToolProtocol {
           message: string;
         };
   };
+  cartex_history: {
+    input: {
+      action: CartexHistoryAction;
+      limit?: number;
+      offset?: number;
+      nodeId?: NodeId;
+      sha?: string;
+      fromSha?: string;
+      toSha?: string;
+      includeContractDiff?: boolean;
+    };
+    output: Record<string, unknown>;
+  };
 }
 
-/** 仅画布可调用的 11 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
+/** 仅画布可调用的 13 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
 export interface McpAppToolProtocol {
   cartex_app_get_state: {
     input: { sinceVersion?: number; switchRepoRoot?: string; pinWorkspace?: boolean };
@@ -387,12 +482,20 @@ export interface McpAppToolProtocol {
     output: { entityKind: "node" | "edge"; id: string; reviewed: boolean };
   };
   cartex_app_list_history: {
-    input: { limit?: number };
+    input: { limit?: number; offset?: number };
     output: HistoryListResult;
   };
   cartex_app_get_snapshot: {
     input: { sha: string; prevSha?: string };
     output: HistorySnapshotResult;
+  };
+  cartex_app_get_history_atlas: {
+    input: { limit?: number; offset?: number };
+    output: HistoryAtlasResult;
+  };
+  cartex_app_get_contract_diff: {
+    input: { path: string; fromSha?: string | null; toSha: string; maxLines?: number };
+    output: ContractTextDiffResult;
   };
   cartex_app_refresh_reality: {
     input: Record<string, never>;

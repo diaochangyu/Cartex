@@ -76,7 +76,7 @@ export type {
   UnmappedPackage,
 } from "./reality.ts";
 export { detectRenames, type RenameSuspect } from "./renames.ts";
-export { diffIntentGraphs } from "./history-diff.ts";
+export { computeUnifiedTextDiff, diffIntentGraphs, formatArchitectureChangelog } from "./history-diff.ts";
 export { extractMarkdownHeadings, markdownHasAnchor, slugifyHeading, type MarkdownHeading } from "./docs-anchor.ts";
 export type * from "./infer-eval.ts";
 export type * from "./mcp-types.ts";

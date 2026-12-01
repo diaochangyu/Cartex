@@ -5,6 +5,9 @@ import type { CanvasMode, CanvasState, LayoutData, LayoutSaveScope, NodeId } fro
 import type {
   AppConfirmCriterionInput,
   AppConfirmCriterionOutput,
+  AppGetContractDiffInput,
+  AppGetContractDiffOutput,
+  AppGetHistoryAtlasOutput,
   AppGetSnapshotOutput,
   AppGetStateOutput,
   AppListHistoryOutput,
@@ -133,11 +136,11 @@ export class McpAppHostBridge implements HostBridge {
     return this.callTool<AppMarkReviewedOutput>("cartex_app_mark_reviewed", input as unknown as Record<string, unknown>);
   }
 
-  listHistory(limit?: number): Promise<AppListHistoryOutput> {
-    return this.callTool<AppListHistoryOutput>(
-      "cartex_app_list_history",
-      limit !== undefined ? { limit } : {},
-    );
+  listHistory(limit?: number, offset?: number): Promise<AppListHistoryOutput> {
+    return this.callTool<AppListHistoryOutput>("cartex_app_list_history", {
+      ...(limit !== undefined ? { limit } : {}),
+      ...(offset !== undefined ? { offset } : {}),
+    });
   }
 
   getHistorySnapshot(sha: string, prevSha?: string): Promise<AppGetSnapshotOutput> {
@@ -145,6 +148,17 @@ export class McpAppHostBridge implements HostBridge {
       sha,
       ...(prevSha !== undefined ? { prevSha } : {}),
     });
+  }
+
+  getHistoryAtlas(limit?: number, offset?: number): Promise<AppGetHistoryAtlasOutput> {
+    return this.callTool<AppGetHistoryAtlasOutput>("cartex_app_get_history_atlas", {
+      ...(limit !== undefined ? { limit } : {}),
+      ...(offset !== undefined ? { offset } : {}),
+    });
+  }
+
+  getContractDiff(input: AppGetContractDiffInput): Promise<AppGetContractDiffOutput> {
+    return this.callTool<AppGetContractDiffOutput>("cartex_app_get_contract_diff", input as unknown as Record<string, unknown>);
   }
 
   refreshReality(): Promise<AppRefreshRealityOutput> {

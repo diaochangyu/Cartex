@@ -16,6 +16,7 @@ import {
   type Note,
 } from "@cartex/core";
 import { listCartexHistory, loadCartexSnapshot } from "./history.ts";
+import { loadContractTextDiff, loadHistoryAtlas } from "./history-v2.ts";
 import { reviewProposal } from "./proposals.ts";
 import type { CartexRuntime } from "./state.ts";
 import { validateNoteTarget } from "./tools-model.ts";
@@ -29,6 +30,8 @@ export const READONLY_APP_TOOL_NAMES = new Set<string>([
   "cartex_app_get_state",
   "cartex_app_list_history",
   "cartex_app_get_snapshot",
+  "cartex_app_get_history_atlas",
+  "cartex_app_get_contract_diff",
   "cartex_app_refresh_reality",
 ]);
 
@@ -85,10 +88,21 @@ const APP_TOOL_SHAPES = {
   },
   cartex_app_list_history: {
     limit: z.number().int().min(1).max(200).optional(),
+    offset: z.number().int().min(0).max(5000).optional(),
   },
   cartex_app_get_snapshot: {
-    sha: z.string().regex(/^[0-9a-f]{7,40}$/i, "sha 必须是 7~40 位十六进制提交哈希"),
-    prevSha: z.string().regex(/^[0-9a-f]{7,40}$/i, "prevSha 必须是 7~40 位十六进制提交哈希").optional(),
+    sha: z.string().regex(/^(?:WORKING|[0-9a-f]{7,40})$/i, "sha 必须是 WORKING 或 7~40 位十六进制提交哈希"),
+    prevSha: z.string().regex(/^(?:WORKING|[0-9a-f]{7,40})$/i, "prevSha 必须是 WORKING 或 7~40 位十六进制提交哈希").optional(),
+  },
+  cartex_app_get_history_atlas: {
+    limit: z.number().int().min(1).max(100).optional(),
+    offset: z.number().int().min(0).max(5000).optional(),
+  },
+  cartex_app_get_contract_diff: {
+    path: z.string().min(1).max(512),
+    fromSha: z.string().min(1).max(128).nullable().optional(),
+    toSha: z.string().min(1).max(128),
+    maxLines: z.number().int().min(10).max(200).optional(),
   },
   cartex_app_refresh_reality: {},
   cartex_app_verify: {
@@ -108,6 +122,8 @@ const APP_TOOL_VALIDATORS: Record<AppToolKey, z.ZodObject<z.ZodRawShape>> = {
   cartex_app_mark_reviewed: z.object(APP_TOOL_SHAPES.cartex_app_mark_reviewed),
   cartex_app_list_history: z.object(APP_TOOL_SHAPES.cartex_app_list_history),
   cartex_app_get_snapshot: z.object(APP_TOOL_SHAPES.cartex_app_get_snapshot),
+  cartex_app_get_history_atlas: z.object(APP_TOOL_SHAPES.cartex_app_get_history_atlas),
+  cartex_app_get_contract_diff: z.object(APP_TOOL_SHAPES.cartex_app_get_contract_diff),
   cartex_app_refresh_reality: z.object(APP_TOOL_SHAPES.cartex_app_refresh_reality),
   cartex_app_verify: z.object(APP_TOOL_SHAPES.cartex_app_verify),
 };
@@ -377,8 +393,8 @@ export async function executeAppTool(
       }
 
       case "cartex_app_list_history": {
-        const { limit } = parsedArgs as McpAppToolProtocol["cartex_app_list_history"]["input"];
-        const res = listCartexHistory(runtime.repoRoot, runtime.cartexDir, limit ?? 50);
+        const { limit, offset } = parsedArgs as McpAppToolProtocol["cartex_app_list_history"]["input"];
+        const res = listCartexHistory(runtime.repoRoot, runtime.cartexDir, limit ?? 50, offset ?? 0);
         return {
           content: [{ type: "text", text: `共找到 ${res.commits.length} 条架构历史提交。` }],
           structuredContent: res as unknown as Record<string, unknown>,
@@ -393,6 +409,46 @@ export async function executeAppTool(
           : `历史快照 ${res.commit.shortSha} 解析失败：${res.error}`;
         return {
           content: [{ type: "text", text }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      }
+
+      case "cartex_app_get_history_atlas": {
+        const { limit, offset } = parsedArgs as McpAppToolProtocol["cartex_app_get_history_atlas"]["input"];
+        const res = await loadHistoryAtlas(
+          runtime.repoRoot,
+          runtime.cartexDir,
+          { ...(limit !== undefined ? { limit } : {}), ...(offset !== undefined ? { offset } : {}) },
+          runtime.historyV2Caches,
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: `已构建历史图集：${res.commits.length} 帧提交，联合节点 ${res.unionNodes.length} 个，联合边 ${res.unionEdges.length} 条。`,
+            },
+          ],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      }
+
+      case "cartex_app_get_contract_diff": {
+        const { path, fromSha, toSha, maxLines } = parsedArgs as McpAppToolProtocol["cartex_app_get_contract_diff"]["input"];
+        const res = await loadContractTextDiff(runtime.repoRoot, runtime.cartexDir, {
+          path,
+          ...(fromSha !== undefined ? { fromSha } : {}),
+          toSha,
+          ...(maxLines !== undefined ? { maxLines } : {}),
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: res.reason
+                ? `契约 ${res.path} Diff 受限（${res.reason}）：+${res.addedLines} / -${res.removedLines}`
+                : `契约 ${res.path} Diff：+${res.addedLines} / -${res.removedLines}`,
+            },
+          ],
           structuredContent: res as unknown as Record<string, unknown>,
         };
       }
@@ -465,7 +521,15 @@ const APP_TOOL_METADATA: Record<AppToolKey, { title: string; description: string
   },
   cartex_app_get_snapshot: {
     title: "读取历史架构快照",
-    description: "仅画布可调用：从 Git 对象库纯内存读取指定提交的 .cartex/ 只读快照与相对前驱提交的图级 Diff，绝不写入工作区。",
+    description: "仅画布可调用：从 Git 对象库纯内存读取指定提交（或 WORKING 未提交工作区）的 .cartex/ 只读快照、Ghost 移除节点与相对前驱提交的图级 Diff，绝不写入工作区。",
+  },
+  cartex_app_get_history_atlas: {
+    title: "构建架构历史图集（Time Machine v2）",
+    description: "仅画布可调用：异步批量解析窗口内架构提交摘要（含变更烈度、Git Tags、关联 ADR 与正文）及 Canonical Super-Graph 联合骨架，支持分页。",
+  },
+  cartex_app_get_contract_diff: {
+    title: "读取契约行级 Diff",
+    description: "仅画布可调用：按需懒加载计算两帧之间单个契约文件的行级 Unified Diff（带 256 KiB、二进制与 120 行截断保护）。",
   },
   cartex_app_refresh_reality: {
     title: "重新扫描代码现实图",

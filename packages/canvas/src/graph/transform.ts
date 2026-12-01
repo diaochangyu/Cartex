@@ -21,6 +21,7 @@ export type NodeHighlight =
   | "diff-blocked"
   | "history-added"
   | "history-modified"
+  | "history-removed"
   | "dimmed";
 
 export interface ViewNodeModel {
@@ -40,6 +41,12 @@ export interface ViewNodeModel {
   openNoteCount: number;
   pendingProposalCount: number;
   historyDiff?: GraphNodeDiff;
+  /** Time Machine v2：该节点为本帧（或 A→B 区间）刚被移除的 Ghost 幽灵节点。 */
+  isGhost?: boolean;
+  /** Time Machine v2：折叠容器内冒泡汇总的 Ghost 移除子节点数。 */
+  collapsedRemovedCount?: number;
+  /** Time Machine v2：疑似从旧模块迁移/更名而来时的原节点 ID。 */
+  renamedFrom?: NodeId;
 }
 
 export interface ViewEdgeModel {
@@ -54,6 +61,8 @@ export interface ViewEdgeModel {
   dashed: boolean;
   dimmed: boolean;
   openNoteCount: number;
+  /** Time Machine v2：历史模式下该边的新增/变更/删除差异态。 */
+  historyDiffKind?: "added" | "modified" | "removed";
   /** 底层真实的意图边列表（普通边为 1 条，折叠汇总边为 1..N 条，diff/历史删除虚拟边为空数组）。 */
   underlyingEdges: CartexEdge[];
   /** 若为 diff 视图叠加的虚拟差异边，附带原始差异对象。 */
@@ -216,14 +225,36 @@ export function transformCanvasView(
     axisFilter: string;
     collapsedIds: ReadonlySet<NodeId>;
     historyDiff?: IntentGraphDiff;
+    ghostNodeIds?: ReadonlySet<NodeId>;
+    collapsedRemovedCounts?: Record<NodeId, number>;
+    renderNodes?: readonly CartexNode[];
   },
 ): TransformedView {
-  const { mode, selectedNodeId, selectedEdgeId = null, axisFilter, collapsedIds, historyDiff } = options;
+  const {
+    mode,
+    selectedNodeId,
+    selectedEdgeId = null,
+    axisFilter,
+    collapsedIds,
+    historyDiff,
+    ghostNodeIds,
+    collapsedRemovedCounts,
+    renderNodes,
+  } = options;
+  const sourceNodes = renderNodes ?? state.nodes;
   const repOf = (id: NodeId): NodeId => layoutResult.representativeOf[id] ?? id;
   const historyNodeDiffById = new Map<NodeId, GraphNodeDiff>();
+  const historyEdgeDiffById = new Map<string, "added" | "modified" | "removed">();
+  const renamedFromByTo = new Map<NodeId, NodeId>();
   if (historyDiff) {
     for (const nd of historyDiff.nodes) {
       historyNodeDiffById.set(nd.id, nd);
+    }
+    for (const ed of historyDiff.edges) {
+      historyEdgeDiffById.set(ed.id, ed.kind);
+    }
+    for (const rn of historyDiff.renames) {
+      renamedFromByTo.set(rn.to, rn.from);
     }
   }
 
@@ -342,16 +373,21 @@ export function transformCanvasView(
 
   const rawNodes: ViewNodeModel[] = [];
   const dimmedNodes = new Set<NodeId>();
-  for (const n of state.nodes) {
+  for (const n of sourceNodes) {
     if (layoutResult.hiddenNodeIds.has(n.id)) continue;
     const box = layoutResult.positions[n.id];
     if (!box) continue;
 
+    const isGhost = Boolean(ghostNodeIds?.has(n.id));
     const nodeHistDiff = historyNodeDiffById.get(n.id);
+    const collapsedRemoved = collapsedRemovedCounts?.[n.id] ?? 0;
+    const renamedFrom = renamedFromByTo.get(n.id);
     let highlight: NodeHighlight = "none";
     if (!matchesAxis(n, axisFilter)) {
       highlight = "dimmed";
       dimmedNodes.add(n.id);
+    } else if (isGhost) {
+      highlight = n.id === selectedNodeId ? "selected" : "history-removed";
     } else if (mode === "impact" && impactSummary) {
       if (n.id === repOf(selectedNodeId!) || impactTargetSubtree.has(n.id)) highlight = "selected";
       else if (impactDirectStaleReps.has(n.id)) highlight = "direct-stale";
@@ -387,6 +423,9 @@ export function transformCanvasView(
       openNoteCount: openNotesByRep.get(n.id) ?? 0,
       pendingProposalCount: proposalCountByRep.get(n.id) ?? 0,
       ...(nodeHistDiff ? { historyDiff: nodeHistDiff } : {}),
+      ...(isGhost ? { isGhost: true } : {}),
+      ...(collapsedRemoved > 0 ? { collapsedRemovedCount: collapsedRemoved } : {}),
+      ...(renamedFrom ? { renamedFrom } : {}),
     });
   }
 
@@ -460,6 +499,13 @@ export function transformCanvasView(
           ? " [未对齐]"
           : "";
     const openNoteCount = agg.edges.reduce((sum, e) => sum + (openNotesByEdge.get(e.id) ?? 0), 0);
+    const historyDiffKind = historyDiff
+      ? agg.edges.some((e) => historyEdgeDiffById.get(e.id) === "added")
+        ? ("added" as const)
+        : agg.edges.some((e) => historyEdgeDiffById.get(e.id) === "modified")
+          ? ("modified" as const)
+          : undefined
+      : undefined;
 
     return {
       id: agg.id,
@@ -469,10 +515,11 @@ export function transformCanvasView(
       kind: first.kind,
       aggregated: agg.aggregated,
       misaligned,
-      highlighted,
+      highlighted: highlighted || historyDiffKind !== undefined,
       dashed: first.kind === "informs" || (mode === "diff" && (isUnrealized || isUnobservable)),
       dimmed,
       openNoteCount,
+      ...(historyDiffKind !== undefined ? { historyDiffKind } : {}),
       underlyingEdges: agg.edges,
     };
   });
@@ -534,6 +581,7 @@ export function transformCanvasView(
         dashed: true,
         dimmed: false,
         openNoteCount: 0,
+        historyDiffKind: "removed",
         underlyingEdges: [],
       });
     });

@@ -4,12 +4,14 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import {
   CartexError,
+  IntentStore,
   alignmentReport,
   diffIntentGraphs,
   normalizeContractRelPath,
   parseIntentGraphFromMemory,
   validate,
   type CanvasState,
+  type CartexNode,
   type HistoryCommit,
   type HistoryListResult,
   type HistorySnapshotResult,
@@ -143,6 +145,13 @@ function resolveGitContext(repoRoot: string, cartexDir: string): { gitRoot: stri
   }
 }
 
+export function resolveGitContextForPath(
+  repoRoot: string,
+  cartexDir: string,
+): { gitRoot: string; relCartex: string; relRepo: string } | null {
+  return resolveGitContext(repoRoot, cartexDir);
+}
+
 function parseCommitLine(line: string): HistoryCommit | null {
   const parts = line.split("\x1f");
   if (parts.length < 5) return null;
@@ -157,9 +166,10 @@ function parseCommitLine(line: string): HistoryCommit | null {
   };
 }
 
-/** 列出触及 `.cartex/`（排除纯 `layout.json` 改动）的提交历史，按时间倒序返回。 */
-export function listCartexHistory(repoRoot: string, cartexDir: string, limit = 50): HistoryListResult {
+/** 列出触及 `.cartex/`（排除纯 `layout.json` 改动）的提交历史，按时间倒序返回，支持 offset 分页。 */
+export function listCartexHistory(repoRoot: string, cartexDir: string, limit = 50, offset = 0): HistoryListResult {
   const clampedLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const clampedOffset = Math.max(0, Math.floor(offset));
   const ctx = resolveGitContext(repoRoot, cartexDir);
   if (!ctx) {
     return {
@@ -173,8 +183,10 @@ export function listCartexHistory(repoRoot: string, cartexDir: string, limit = 5
   try {
     rawLog = runGitText(ctx.gitRoot, [
       "log",
+      "--first-parent",
       "-n",
       String(clampedLimit + 1),
+      `--skip=${clampedOffset}`,
       "--format=%H%x1f%h%x1f%aI%x1f%an%x1f%s",
       "--",
       ctx.relCartex,
@@ -257,7 +269,8 @@ function readCartexFilesAtCommit(gitRoot: string, relCartex: string, sha: string
     if (tab === -1) continue;
     const meta = record.slice(0, tab).split(" ");
     const fullPath = record.slice(tab + 1);
-    if (meta.length < 3 || meta[1] !== "blob") continue;
+    // 严拒 120000 符号链接，仅接受普通文件 100644 / 100755
+    if (meta.length < 3 || meta[1] !== "blob" || (meta[0] !== "100644" && meta[0] !== "100755")) continue;
     if (!fullPath.startsWith(prefix)) continue;
     const relPath = fullPath.slice(prefix.length);
     if (!isWantedCartexRelPath(relPath)) continue;
@@ -450,7 +463,37 @@ export class SnapshotLruCache {
   }
 }
 
-/** 读取指定历史提交的只读意图图快照与相对前驱提交的图级 Diff。 */
+function readCommitBodyAndAdrs(
+  gitRoot: string,
+  relRepo: string,
+  sha: string,
+): { commitBody?: string; touchedAdrs: string[] } {
+  let commitBody: string | undefined;
+  try {
+    const rawBody = runGitText(gitRoot, ["show", "-s", "--format=%b", sha]).trim();
+    if (rawBody) {
+      commitBody = rawBody.length <= 2048 ? rawBody : `${rawBody.slice(0, 2048)}…`;
+    }
+  } catch {
+    commitBody = undefined;
+  }
+  const touchedAdrs: string[] = [];
+  try {
+    const adrPrefix = relRepo ? `${relRepo}/docs/adr` : "docs/adr";
+    const rawFiles = runGitText(gitRoot, ["diff-tree", "--no-commit-id", "--name-only", "-r", sha, "--", adrPrefix]);
+    for (const line of rawFiles.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t || !t.endsWith(".md")) continue;
+      const display = relRepo && t.startsWith(`${relRepo}/`) ? t.slice(relRepo.length + 1) : t;
+      if (!touchedAdrs.includes(display)) touchedAdrs.push(display);
+    }
+  } catch {
+    // 忽略无 ADR 目录的情况
+  }
+  return { ...(commitBody !== undefined ? { commitBody } : {}), touchedAdrs };
+}
+
+/** 读取指定历史提交（或 `"WORKING"` 未提交工作区）的只读意图图快照、Ghost 移除节点与相对前驱提交的图级 Diff。 */
 export function loadCartexSnapshot(
   repoRoot: string,
   cartexDir: string,
@@ -458,10 +501,11 @@ export function loadCartexSnapshot(
   prevSha?: string | null,
   cache?: SnapshotLruCache,
 ): HistorySnapshotResult {
-  if (!SHA_PATTERN.test(sha)) {
+  const isWorking = sha === "WORKING";
+  if (!isWorking && !SHA_PATTERN.test(sha)) {
     throw new CartexError("invalid-id", `无效的提交 SHA：${sha}`);
   }
-  if (prevSha !== undefined && prevSha !== null && !SHA_PATTERN.test(prevSha)) {
+  if (prevSha !== undefined && prevSha !== null && prevSha !== "WORKING" && !SHA_PATTERN.test(prevSha)) {
     throw new CartexError("invalid-id", `无效的前驱提交 SHA：${prevSha}`);
   }
 
@@ -472,42 +516,91 @@ export function loadCartexSnapshot(
 
   const normalizedPrev = prevSha ?? null;
   const cacheKey = `${ctx.gitRoot}:${sha}:${normalizedPrev ?? ""}`;
-  const cached = cache?.get(cacheKey);
-  if (cached) return cached;
-
-  const commit = readCommitMeta(ctx.gitRoot, sha);
-  const files = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, commit.sha, ctx.relRepo);
-  if (!files.has("system.yaml")) {
-    const fail: HistorySnapshotResult = {
-      ok: false,
-      commit,
-      prevSha: normalizedPrev,
-      error: `提交 ${commit.shortSha} 中不存在 ${ctx.relCartex}/system.yaml`,
-    };
-    cache?.set(cacheKey, fail);
-    return fail;
+  if (!isWorking && normalizedPrev !== "WORKING") {
+    const cached = cache?.get(cacheKey);
+    if (cached) return cached;
   }
 
-  const { graph, issues: readIssues } = parseIntentGraphFromMemory(files, { lenient: true });
-  if (graph.system.name === "(system.yaml 无效)") {
-    const detail = readIssues.map((i) => i.message).slice(0, 3).join("；");
-    const fail: HistorySnapshotResult = {
-      ok: false,
-      commit,
-      prevSha: normalizedPrev,
-      error: `提交 ${commit.shortSha} 的 system.yaml 无法解析：${detail}`,
+  let commit: HistoryCommit;
+  let graph: IntentGraph;
+  let readIssues: ReturnType<typeof parseIntentGraphFromMemory>["issues"] = [];
+  let layout: LayoutData = {};
+  let commitBody: string | undefined;
+  let touchedAdrs: string[] = [];
+
+  if (isWorking) {
+    commit = {
+      sha: "WORKING",
+      shortSha: "WORKING",
+      date: new Date().toISOString(),
+      author: "working-tree",
+      subject: "当前工作区（未提交变更）",
     };
-    cache?.set(cacheKey, fail);
-    return fail;
+    const store = new IntentStore(cartexDir, repoRoot);
+    const readRes = store.read();
+    graph = readRes.graph;
+    readIssues = readRes.issues;
+    const layoutFile = join(cartexDir, "layout.json");
+    if (existsSync(layoutFile)) {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(layoutFile, "utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          layout = parsed as LayoutData;
+        }
+      } catch {
+        layout = {};
+      }
+    }
+  } else {
+    commit = readCommitMeta(ctx.gitRoot, sha);
+    const files = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, commit.sha, ctx.relRepo);
+    if (!files.has("system.yaml")) {
+      const fail: HistorySnapshotResult = {
+        ok: false,
+        commit,
+        prevSha: normalizedPrev,
+        error: `提交 ${commit.shortSha} 中不存在 ${ctx.relCartex}/system.yaml`,
+      };
+      cache?.set(cacheKey, fail);
+      return fail;
+    }
+
+    const parsed = parseIntentGraphFromMemory(files, { lenient: true });
+    graph = parsed.graph;
+    readIssues = parsed.issues;
+    if (graph.system.name === "(system.yaml 无效)") {
+      const detail = readIssues.map((i) => i.message).slice(0, 3).join("；");
+      const fail: HistorySnapshotResult = {
+        ok: false,
+        commit,
+        prevSha: normalizedPrev,
+        error: `提交 ${commit.shortSha} 的 system.yaml 无法解析：${detail}`,
+      };
+      cache?.set(cacheKey, fail);
+      return fail;
+    }
+    layout = parseHistoricalLayout(files);
+    const extraMeta = readCommitBodyAndAdrs(ctx.gitRoot, ctx.relRepo, commit.sha);
+    commitBody = extraMeta.commitBody;
+    touchedAdrs = extraMeta.touchedAdrs;
   }
 
   let prevGraph: IntentGraph | null = null;
   let diffFromSha: string | null = normalizedPrev;
   let omitDiffForShallowBoundary = false;
 
-  if (normalizedPrev) {
+  const effectivePrevRef = isWorking && !normalizedPrev ? readGitHeadSha(ctx.gitRoot) ?? null : normalizedPrev;
+  if (effectivePrevRef === "WORKING") {
     try {
-      const prevFiles = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, normalizedPrev, ctx.relRepo);
+      prevGraph = new IntentStore(cartexDir, repoRoot).read().graph;
+      diffFromSha = "WORKING";
+    } catch {
+      prevGraph = null;
+    }
+  } else if (effectivePrevRef) {
+    diffFromSha = effectivePrevRef;
+    try {
+      const prevFiles = readCartexFilesAtCommit(ctx.gitRoot, ctx.relCartex, effectivePrevRef, ctx.relRepo);
       if (prevFiles.has("system.yaml")) {
         const prevParsed = parseIntentGraphFromMemory(prevFiles, { lenient: true });
         if (prevParsed.graph.system.name !== "(system.yaml 无效)") {
@@ -517,7 +610,7 @@ export function loadCartexSnapshot(
     } catch {
       prevGraph = null;
     }
-  } else {
+  } else if (!isWorking) {
     // 当调用方未提供前驱 SHA 时，区分「真实根提交 / 首次引入 .cartex/」与「浅克隆裁剪边界」
     const firstParent = readFirstParentSha(ctx.gitRoot, commit.sha);
     if (firstParent) {
@@ -542,11 +635,20 @@ export function loadCartexSnapshot(
   }
 
   // 历史校验严禁传工作区磁盘路径（root/repoRoot），避免把当前工作区文件错误套用到历史快照
-  const valIssues = validate(graph);
+  const valIssues = isWorking ? validate(graph, { root: cartexDir, repoRoot }) : validate(graph);
   const alignment = alignmentReport(graph);
-  const layout = parseHistoricalLayout(files);
   const needsAutoLayout = computeNeedsAutoLayout(graph, layout);
   const diff = omitDiffForShallowBoundary ? undefined : diffIntentGraphs(prevGraph, graph, diffFromSha, commit.sha);
+
+  // 附带本帧（或 A→B 区间）被移除节点的删除前完整快照，供画布渲染可点击的 Ghost 幽灵卡片
+  const removedNodes: CartexNode[] = [];
+  if (diff && prevGraph) {
+    for (const nd of diff.nodes) {
+      if (nd.kind !== "removed") continue;
+      const oldNode = prevGraph.nodes.get(nd.id);
+      if (oldNode) removedNodes.push(oldNode);
+    }
+  }
 
   const state: CanvasState = {
     version: 0,
@@ -570,8 +672,13 @@ export function loadCartexSnapshot(
     prevSha: diffFromSha,
     state,
     ...(diff !== undefined ? { diff } : {}),
+    ...(removedNodes.length > 0 ? { removedNodes } : {}),
+    ...(commitBody !== undefined ? { commitBody } : {}),
+    ...(touchedAdrs.length > 0 ? { touchedAdrs } : {}),
     ...(needsAutoLayout ? { needsAutoLayout: true } : {}),
   };
-  cache?.set(cacheKey, result);
+  if (!isWorking && normalizedPrev !== "WORKING") {
+    cache?.set(cacheKey, result);
+  }
   return result;
 }

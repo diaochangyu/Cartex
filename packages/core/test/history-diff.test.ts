@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   computeFingerprints,
+  computeUnifiedTextDiff,
   diffIntentGraphs,
   edgeId,
   fingerprintKey,
   fingerprintOf,
+  formatArchitectureChangelog,
   type CartexEdge,
   type CartexNode,
   type IntentGraph,
@@ -181,5 +183,40 @@ describe("diffIntentGraphs", () => {
     expect(diff.renames).toHaveLength(1);
     expect(diff.renames[0]?.from).toBe("legacy");
     expect(diff.renames[0]?.to).toBe("auth");
+
+    const changelog = formatArchitectureChangelog(diff, {
+      fromLabel: "v0.1.0",
+      toLabel: "HEAD",
+      subject: "refactor legacy to auth",
+      touchedAdrs: ["docs/adr/0020-host-adapter-spi.md"],
+    });
+    expect(changelog).toContain("`v0.1.0` → `HEAD`");
+    expect(changelog).toContain("draft → locked");
+    expect(changelog).toContain("legacy");
+    expect(changelog).toContain("docs/adr/0020-host-adapter-spi.md");
+  });
+
+  it("computes unified text diffs with context hunks and maxLines truncation", () => {
+    const prev = ["export interface A {", "  x: number;", "  y: string;", "}", ""].join("\n");
+    const next = ["export interface A {", "  x: number;", "  y: number;", "  z: boolean;", "}", ""].join("\n");
+    const res = computeUnifiedTextDiff(prev, next, "contracts/core/api.ts", 120);
+    expect(res.addedLines).toBe(2);
+    expect(res.removedLines).toBe(1);
+    expect(res.truncated).toBe(false);
+    expect(res.unifiedDiff).toContain("-  y: string;");
+    expect(res.unifiedDiff).toContain("+  y: number;");
+    expect(res.unifiedDiff).toContain("+  z: boolean;");
+
+    // 无变更时返回空 diff
+    const same = computeUnifiedTextDiff(prev, prev, "contracts/core/api.ts");
+    expect(same.unifiedDiff).toBe("");
+    expect(same.addedLines).toBe(0);
+
+    // 超过 maxLines 时截断
+    const bigA = Array.from({ length: 80 }, (_, i) => `line-${i}`).join("\n");
+    const bigB = Array.from({ length: 80 }, (_, i) => `changed-${i}`).join("\n");
+    const trunc = computeUnifiedTextDiff(bigA, bigB, "contracts/big.ts", 15);
+    expect(trunc.truncated).toBe(true);
+    expect(trunc.unifiedDiff).toContain("已截断");
   });
 });

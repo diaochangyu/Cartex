@@ -49,7 +49,11 @@ function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
           {n.name}
         </span>
         <NodeStatusIcon status={maturity} />
-        {model.historyDiff?.kind === "added" ? (
+        {model.isGhost ? (
+          <span className="cx-badge cx-badge-removed" title="本帧（或对比区间）已移除节点；点击可查看删除前最后快照">
+            -已移除
+          </span>
+        ) : model.historyDiff?.kind === "added" ? (
           <span className="cx-badge cx-badge-added" title="本提交新增节点">
             +新增
           </span>
@@ -63,6 +67,11 @@ function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
             model.historyDiff.previousMaturity !== model.historyDiff.nextMaturity
               ? `${model.historyDiff.previousMaturity}→${model.historyDiff.nextMaturity}`
               : "~变更"}
+          </span>
+        ) : null}
+        {model.renamedFrom ? (
+          <span className="cx-badge cx-badge-info" title={`疑似自旧模块 ${model.renamedFrom} 迁移/更名而来`}>
+            ←{model.renamedFrom}
           </span>
         ) : null}
         {!n.reviewed ? (
@@ -89,8 +98,17 @@ function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
       model.staleCount > 0 ||
       model.subtreeViolationCount > 0 ||
       model.openNoteCount > 0 ||
-      model.pendingProposalCount > 0 ? (
+      model.pendingProposalCount > 0 ||
+      (model.collapsedRemovedCount ?? 0) > 0 ? (
         <div className="cx-node-foot">
+          {(model.collapsedRemovedCount ?? 0) > 0 ? (
+            <span
+              className="cx-badge cx-badge-removed"
+              title={`该折叠容器内在本帧移除了 ${model.collapsedRemovedCount} 个子节点，展开查看 Ghost 卡片`}
+            >
+              -{model.collapsedRemovedCount} 移除
+            </span>
+          ) : null}
           {model.subtreeViolationCount > 0 ? (
             <span
               className="cx-tag cx-tag-violation"
@@ -303,6 +321,11 @@ export interface CanvasViewProps {
   isolatedDeprecatedCount?: number;
   showIsolatedDeprecated?: boolean;
   onToggleShowIsolatedDeprecated?: () => void;
+  /** Time Machine v2：仅历史只读态启用节点平滑位移/显隐过渡（绝不污染实时拖拽）。 */
+  historyAnimated?: boolean;
+  /** Time Machine v2：温和三脚架相机兜底按钮（当前帧节点过小或出界时出现）。 */
+  showRefocusButton?: boolean;
+  onRefocusFrame?: () => void;
   onSelectNode: (id: NodeId | null) => void;
   onSelectEdge?: (id: string) => void;
   onNodeDoubleClick?: (id: NodeId) => void;
@@ -367,6 +390,9 @@ export function CanvasView({
   isolatedDeprecatedCount = 0,
   showIsolatedDeprecated = false,
   onToggleShowIsolatedDeprecated,
+  historyAnimated = false,
+  showRefocusButton = false,
+  onRefocusFrame,
   onSelectNode,
   onSelectEdge,
   onNodeDoubleClick,
@@ -394,19 +420,21 @@ export function CanvasView({
         const isHovered = hoveredEdgeId === e.id;
         const isSelectedEdge = selectedEdgeId !== null && selectedEdgeId === e.id;
         const touchesSelected = selectedNodeId !== null && (e.from === selectedNodeId || e.to === selectedNodeId);
-        const isDiffEdge = e.kind.startsWith("diff-") || e.kind === "history-removed";
+        const isDiffEdge = e.kind.startsWith("diff-") || e.kind === "history-removed" || e.historyDiffKind !== undefined;
         const hasOpenNotes = e.openNoteCount > 0;
         const isDiffDashedDepends = mode === "diff" && e.dashed && e.kind === "depends";
         const alwaysVisible = isDiffEdge || e.misaligned || hasOpenNotes || isDiffDashedDepends;
         const showLabel = showAllEdgeLabels || isSelectedEdge || isHovered || alwaysVisible;
         const stroke =
-          e.kind === "diff-violation" || e.kind === "diff-penetration" || e.kind === "history-removed"
+          e.kind === "diff-violation" || e.kind === "diff-penetration" || e.kind === "history-removed" || e.historyDiffKind === "removed"
             ? "#ef4444"
-            : e.kind === "diff-undeclared" || e.misaligned
-              ? "#f59e0b"
-              : isSelectedEdge || e.highlighted || touchesSelected || isHovered
-                ? "#3b82f6"
-                : "#64748b";
+            : e.historyDiffKind === "added"
+              ? "#22c55e"
+              : e.kind === "diff-undeclared" || e.misaligned || e.historyDiffKind === "modified"
+                ? "#f59e0b"
+                : isSelectedEdge || e.highlighted || touchesSelected || isHovered
+                  ? "#3b82f6"
+                  : "#64748b";
         const noteTag = hasOpenNotes ? `💬${e.openNoteCount}` : "";
         let displayLabel: string | undefined;
         if (showLabel) {
@@ -449,9 +477,19 @@ export function CanvasView({
   return (
     <div
       ref={wrapRef}
-      className={`cx-canvas-wrap ${peekOffset ? "cx-canvas-peek-offset" : ""}`}
+      className={`cx-canvas-wrap ${peekOffset ? "cx-canvas-peek-offset" : ""} ${historyAnimated ? "cx-history-stage-animated" : ""}`}
       onContextMenu={(ev) => ev.preventDefault()}
     >
+      {showRefocusButton && onRefocusFrame ? (
+        <button
+          type="button"
+          className="cx-btn cx-btn-sm cx-refocus-pill"
+          title="当前帧节点在当前视口中占比过小或已偏出，点击一键居中聚焦本帧"
+          onClick={onRefocusFrame}
+        >
+          ⊙ 聚焦本帧
+        </button>
+      ) : null}
       <ReactFlow
         nodes={rfNodes}
         edges={rfEdges}

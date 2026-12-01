@@ -51,7 +51,19 @@ export {
   listCartexHistory,
   loadCartexSnapshot,
   readGitHeadSha,
+  resolveGitContextForPath,
 } from "./history.ts";
+export {
+  AtlasLruCache,
+  BlobTextLruCache,
+  ParsedGraphLruCache,
+  clearHistoryV2Caches,
+  createHistoryV2Caches,
+  loadContractTextDiff,
+  loadHistoryAtlas,
+  resolveSafeGitRef,
+  type HistoryV2Caches,
+} from "./history-v2.ts";
 export {
   ABSENT_HASH,
   captureHashes,

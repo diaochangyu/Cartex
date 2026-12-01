@@ -1,4 +1,4 @@
-// mcp#model-tools（L2 契约）：AI 可调用的 8 个 MCP 工具的完整协议 I/O、ui:// 画布资源挂载、跨宿主能力门控与 Streamable HTTP 多会话服务。
+// mcp#model-tools（L2 契约）：AI 可调用的 9 个 MCP 工具（含 cartex_history 只读架构考古工具）的完整协议 I/O、ui:// 画布资源挂载、跨宿主能力门控与 Streamable HTTP 多会话服务。
 import type { McpModelToolProtocol } from "../../../packages/core/src/index.ts";
 import type {
   CartexMcpInstance,

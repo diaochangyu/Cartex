@@ -28,6 +28,7 @@ export const MODEL_TOOL_NAMES = [
   "cartex_verify",
   "cartex_canvas",
   "cartex_infer",
+  "cartex_history",
 ] as const;
 
 export const APP_TOOL_NAMES = [
@@ -40,6 +41,8 @@ export const APP_TOOL_NAMES = [
   "cartex_app_mark_reviewed",
   "cartex_app_list_history",
   "cartex_app_get_snapshot",
+  "cartex_app_get_history_atlas",
+  "cartex_app_get_contract_diff",
   "cartex_app_refresh_reality",
   "cartex_app_verify",
 ] as const;

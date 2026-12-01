@@ -1,4 +1,4 @@
-// 注册 AI 可调用的 8 个工具（model-tools）。
+// 注册 AI 可调用的 9 个工具（model-tools）。
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -9,6 +9,7 @@ import {
   NoteTargetSchema,
   ROLE_LABEL,
   SCHEMA_VERSION,
+  formatArchitectureChangelog,
   impact,
   isNoteOpen,
   parseEdgeId,
@@ -24,6 +25,8 @@ import {
   type ProposalOp,
 } from "@cartex/core";
 import { InferRefinementSchema } from "@cartex/infer";
+import { loadCartexSnapshot } from "./history.ts";
+import { loadContractTextDiff, loadHistoryAtlas, resolveSafeGitRef } from "./history-v2.ts";
 import { runInferTool } from "./infer-tool.ts";
 import { submitProposal } from "./proposals.ts";
 import { CANVAS_RESOURCE_URI } from "./resource.ts";
@@ -749,6 +752,216 @@ export function registerModelTools(
         return {
           content: [{ type: "text", text: output.message }],
           structuredContent: output as unknown as Record<string, unknown>,
+        };
+      } catch (e) {
+        return errResult(e);
+      }
+    },
+  );
+
+  // 9. cartex_history（只读架构考古工具，Time Machine v2）
+  server.registerTool(
+    "cartex_history",
+    {
+      title: "Cartex 架构演进历史（只读）",
+      description:
+        "只读查询项目的 Git 架构演进历史：action='list' 列出架构提交与变更摘要；action='diff' 计算任意两帧（支持 Git Tag、SHA、HEAD 或 WORKING）之间的语义架构 Diff 与可选契约行级 Diff；action='node_timeline' 追踪单个模块从创建、演进到废弃/移除的完整生命史（含提交背景与关联 ADR）；action='snapshot' 查看指定历史帧的紧凑架构概览。",
+      inputSchema: {
+        action: z.enum(["list", "diff", "node_timeline", "snapshot"]).describe("查询模式：list / diff / node_timeline / snapshot"),
+        limit: z.number().int().min(1).max(50).optional().describe("最多返回条数（默认 20，最大 50）"),
+        offset: z.number().int().min(0).max(5000).optional().describe("分页偏移量（默认 0）"),
+        nodeId: NodeIdSchema.optional().describe("目标模块 ID（node_timeline 必填，list 可选过滤）"),
+        sha: z.string().min(1).max(128).optional().describe("目标 Git 引用或 SHA（snapshot 必填，支持 WORKING / Tag / HEAD~N）"),
+        fromSha: z.string().min(1).max(128).optional().describe("基线 Git 引用或 SHA（diff 必填）"),
+        toSha: z.string().min(1).max(128).optional().describe("目标 Git 引用或 SHA（diff 默认 WORKING / HEAD）"),
+        includeContractDiff: z.boolean().optional().describe("diff 模式下是否附带受影响契约的行级 Unified Diff（默认 false）"),
+      },
+    },
+    async ({ action, limit, offset, nodeId, sha, fromSha, toSha, includeContractDiff }) => {
+      try {
+        await runtime.waitForReady();
+        assertInitialized(runtime);
+        const safeLimit = Math.max(1, Math.min(50, Math.floor(limit ?? 20)));
+        const safeOffset = Math.max(0, Math.floor(offset ?? 0));
+
+        if (action === "list") {
+          const atlas = await loadHistoryAtlas(
+            runtime.repoRoot,
+            runtime.cartexDir,
+            { limit: safeLimit, offset: safeOffset },
+            runtime.historyV2Caches,
+          );
+          const filtered = nodeId
+            ? atlas.commits.filter((c) => c.touchedNodeIds.includes(nodeId))
+            : atlas.commits;
+          const lines: string[] = [
+            `# 架构演进历史（共 ${filtered.length} 帧${nodeId ? `，筛选节点 ${nodeId}` : ""}${atlas.hasMore ? "，可分页加载更早" : ""}）`,
+          ];
+          for (const c of filtered) {
+            const tagBadge = c.tags.length ? ` [${c.tags.join(", ")}]` : "";
+            const s = c.stats;
+            const summary = `节点 +${s.addedNodes}/~${s.modifiedNodes}/-${s.removedNodes}，依赖 +${s.addedEdges}/~${s.modifiedEdges}/-${s.removedEdges}${s.contractChanges ? `，契约 ~${s.contractChanges}` : ""}${s.rulesChanged ? "，规则变更" : ""}`;
+            lines.push(`- \`${c.shortSha}\`${tagBadge} (${c.date.slice(0, 10)}) ${c.subject} — ${summary}`);
+            if (c.touchedAdrs.length) lines.push(`  - ADR：${c.touchedAdrs.join("、")}`);
+          }
+          if (atlas.hasWorkingChanges) {
+            lines.push("", "> 提示：当前工作区存在未提交 `.cartex/` 改动，可用 `toSha: \"WORKING\"` 对比未提交变更。");
+          }
+          return {
+            content: [{ type: "text", text: lines.join("\n") }],
+            structuredContent: {
+              action: "list",
+              commits: filtered,
+              hasMore: atlas.hasMore,
+              hasWorkingChanges: Boolean(atlas.hasWorkingChanges),
+              ...(atlas.warning ? { warning: atlas.warning } : {}),
+            },
+          };
+        }
+
+        if (action === "node_timeline") {
+          if (!nodeId) throw new CartexError("invalid-id", "action='node_timeline' 必须提供 nodeId");
+          const atlas = await loadHistoryAtlas(
+            runtime.repoRoot,
+            runtime.cartexDir,
+            { limit: Math.min(50, safeLimit), offset: safeOffset },
+            runtime.historyV2Caches,
+          );
+          const related = atlas.commits.filter((c) => c.touchedNodeIds.includes(nodeId));
+          const lines: string[] = [`# 模块 \`${nodeId}\` 演进史（命中 ${related.length} 帧 / 扫描 ${atlas.totalScanned} 帧）`];
+          for (const c of related) {
+            const tagBadge = c.tags.length ? ` [${c.tags.join(", ")}]` : "";
+            lines.push(`- \`${c.shortSha}\`${tagBadge} (${c.date.slice(0, 10)}, ${c.author})：${c.subject}`);
+            if (c.touchedAdrs.length) lines.push(`  - 关联 ADR：${c.touchedAdrs.join("、")}`);
+            if (c.commitBody) {
+              const snippet = c.commitBody.split(/\r?\n/).slice(0, 3).join(" ").slice(0, 240);
+              lines.push(`  - 背景：${snippet}`);
+            }
+          }
+          if (related.length === 0) {
+            lines.push("在当前历史窗口内未找到该节点的语义变更记录。");
+          }
+          return {
+            content: [{ type: "text", text: lines.join("\n") }],
+            structuredContent: {
+              action: "node_timeline",
+              nodeId,
+              commits: related,
+              hasMore: atlas.hasMore,
+            },
+          };
+        }
+
+        if (action === "diff") {
+          if (!fromSha) throw new CartexError("invalid-id", "action='diff' 必须提供 fromSha");
+          const resolvedFrom = await resolveSafeGitRef(runtime.repoRoot, runtime.cartexDir, fromSha);
+          const resolvedTo = await resolveSafeGitRef(runtime.repoRoot, runtime.cartexDir, toSha ?? "HEAD");
+          const snap = loadCartexSnapshot(
+            runtime.repoRoot,
+            runtime.cartexDir,
+            resolvedTo,
+            resolvedFrom,
+            runtime.historyCache,
+          );
+          if (!snap.ok || !snap.diff) {
+            throw new CartexError("not-found", !snap.ok ? snap.error : "无法计算两帧之间的图级 Diff");
+          }
+          let markdown = formatArchitectureChangelog(snap.diff, {
+            fromLabel: fromSha === resolvedFrom ? resolvedFrom.slice(0, 7) : `${fromSha} (${resolvedFrom.slice(0, 7)})`,
+            toLabel:
+              resolvedTo === "WORKING"
+                ? "WORKING（未提交）"
+                : toSha && toSha !== resolvedTo
+                  ? `${toSha} (${resolvedTo.slice(0, 7)})`
+                  : resolvedTo.slice(0, 7),
+            subject: snap.commit.subject,
+            ...(snap.commitBody ? { commitBody: snap.commitBody } : {}),
+            ...(snap.touchedAdrs ? { touchedAdrs: snap.touchedAdrs } : {}),
+          });
+
+          const contractDiffs: Awaited<ReturnType<typeof loadContractTextDiff>>[] = [];
+          if (includeContractDiff) {
+            const changedNodeIds = new Set(
+              snap.diff.nodes
+                .filter((n) => n.changedFields.includes("contract") || n.changedFields.includes("interfaces") || n.kind === "added" || n.kind === "removed")
+                .map((n) => n.id),
+            );
+            const contractPaths = new Set<string>();
+            for (const n of [...snap.state.nodes, ...(snap.removedNodes ?? [])]) {
+              if (!changedNodeIds.has(n.id) || n.kind === "spike") continue;
+              for (const iface of n.interfaces) {
+                if (iface.contract) contractPaths.add(iface.contract);
+              }
+            }
+            for (const p of [...contractPaths].slice(0, 5)) {
+              const cd = await loadContractTextDiff(runtime.repoRoot, runtime.cartexDir, {
+                path: p,
+                fromSha: resolvedFrom,
+                toSha: resolvedTo,
+                maxLines: 80,
+              });
+              if (cd.unifiedDiff || cd.reason) contractDiffs.push(cd);
+            }
+            if (contractDiffs.length > 0) {
+              markdown += "\n\n### 契约文本 Diff";
+              for (const cd of contractDiffs) {
+                markdown += `\n\n#### \`${cd.path}\` (+${cd.addedLines} / -${cd.removedLines}${cd.reason ? `, ${cd.reason}` : ""})`;
+                if (cd.unifiedDiff) {
+                  markdown += `\n\`\`\`diff\n${cd.unifiedDiff}\n\`\`\``;
+                }
+              }
+            }
+          }
+          // 防 context 轰炸：总长封顶 16 KiB
+          if (markdown.length > 16384) {
+            markdown = `${markdown.slice(0, 16384)}\n\n...（输出已截断）`;
+          }
+          return {
+            content: [{ type: "text", text: markdown }],
+            structuredContent: {
+              action: "diff",
+              fromSha: resolvedFrom,
+              toSha: resolvedTo,
+              diff: snap.diff,
+              ...(snap.touchedAdrs ? { touchedAdrs: snap.touchedAdrs } : {}),
+              ...(contractDiffs.length > 0 ? { contractDiffs } : {}),
+            },
+          };
+        }
+
+        // action === "snapshot"
+        if (!sha) throw new CartexError("invalid-id", "action='snapshot' 必须提供 sha");
+        const resolvedSha = await resolveSafeGitRef(runtime.repoRoot, runtime.cartexDir, sha);
+        const snap = loadCartexSnapshot(runtime.repoRoot, runtime.cartexDir, resolvedSha, null, runtime.historyCache);
+        if (!snap.ok) throw new CartexError("not-found", snap.error);
+        const lines: string[] = [
+          `# 历史快照 \`${snap.commit.shortSha}\` (${snap.commit.date.slice(0, 10)}) — ${snap.commit.subject}`,
+          `系统：**${snap.state.system.name}** · 节点 ${snap.state.nodes.length} · 依赖 ${snap.state.edges.length}`,
+          "",
+          "## 节点",
+          ...snap.state.nodes.map(
+            (n) => `- **${n.id}** (${n.kind === "module" ? n.maturity : n.kind})：${n.name}${n.summary ? ` — ${n.summary.slice(0, 80)}` : ""}`,
+          ),
+        ];
+        if (snap.touchedAdrs?.length) {
+          lines.push("", `## 关联 ADR：${snap.touchedAdrs.join("、")}`);
+        }
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          structuredContent: {
+            action: "snapshot",
+            commit: snap.commit,
+            nodeCount: snap.state.nodes.length,
+            edgeCount: snap.state.edges.length,
+            nodes: snap.state.nodes.map((n) => ({
+              id: n.id,
+              kind: n.kind,
+              name: n.name,
+              ...(n.kind === "module" ? { maturity: n.maturity, parent: n.parent } : {}),
+            })),
+            ...(snap.diff ? { diffSummary: snap.diff.summary } : {}),
+            ...(snap.touchedAdrs ? { touchedAdrs: snap.touchedAdrs } : {}),
+          },
         };
       } catch (e) {
         return errResult(e);

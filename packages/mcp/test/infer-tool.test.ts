@@ -42,8 +42,9 @@ describe("cartex_infer, governance hard gate, uninitialized state & .git boundar
 
     const { client, runtime, close } = await connectTestMcp(join(repo, ".cartex"), repo);
     try {
-      expect(MODEL_TOOL_NAMES).toHaveLength(8);
+      expect(MODEL_TOOL_NAMES).toHaveLength(9);
       expect(MODEL_TOOL_NAMES).toContain("cartex_infer");
+      expect(MODEL_TOOL_NAMES).toContain("cartex_history");
 
       // 未初始化时：buildCanvasState 返回 uninitialized: true，overview / canvas 优雅引导
       expect(runtime.buildCanvasState().uninitialized).toBe(true);

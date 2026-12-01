@@ -19,6 +19,9 @@ export type AppMarkReviewedInput = McpAppToolProtocol["cartex_app_mark_reviewed"
 export type AppMarkReviewedOutput = McpAppToolProtocol["cartex_app_mark_reviewed"]["output"];
 export type AppListHistoryOutput = McpAppToolProtocol["cartex_app_list_history"]["output"];
 export type AppGetSnapshotOutput = McpAppToolProtocol["cartex_app_get_snapshot"]["output"];
+export type AppGetHistoryAtlasOutput = McpAppToolProtocol["cartex_app_get_history_atlas"]["output"];
+export type AppGetContractDiffInput = McpAppToolProtocol["cartex_app_get_contract_diff"]["input"];
+export type AppGetContractDiffOutput = McpAppToolProtocol["cartex_app_get_contract_diff"]["output"];
 export type AppRefreshRealityOutput = McpAppToolProtocol["cartex_app_refresh_reality"]["output"];
 export type AppVerifyOutput = McpAppToolProtocol["cartex_app_verify"]["output"];
 
@@ -48,8 +51,10 @@ export interface HostBridge {
   updateNote(input: AppUpdateNoteInput): Promise<AppUpdateNoteOutput>;
   saveLayout(layout: LayoutData, scope?: LayoutSaveScope, resetPersonal?: boolean): Promise<AppSaveLayoutOutput>;
   markReviewed(input: AppMarkReviewedInput): Promise<AppMarkReviewedOutput>;
-  listHistory?(limit?: number): Promise<AppListHistoryOutput>;
+  listHistory?(limit?: number, offset?: number): Promise<AppListHistoryOutput>;
   getHistorySnapshot?(sha: string, prevSha?: string): Promise<AppGetSnapshotOutput>;
+  getHistoryAtlas?(limit?: number, offset?: number): Promise<AppGetHistoryAtlasOutput>;
+  getContractDiff?(input: AppGetContractDiffInput): Promise<AppGetContractDiffOutput>;
   refreshReality?(): Promise<AppRefreshRealityOutput>;
   verify?(nodeId?: NodeId): Promise<AppVerifyOutput>;
   updateModelContext(text: string, resourceUri?: string): Promise<void>;

@@ -31,6 +31,7 @@ import {
 } from "@cartex/core";
 import { listSourceFiles, scan, writeRealitySnapshot } from "@cartex/probes";
 import { SnapshotLruCache, readGitHeadSha } from "./history.ts";
+import { clearHistoryV2Caches, createHistoryV2Caches } from "./history-v2.ts";
 import { PROPOSAL_ID_PATTERN } from "./types.ts";
 
 const MATURITY_RANK: Record<Maturity, number> = {
@@ -350,8 +351,9 @@ export class CartexRuntime {
   private _focusRequest: FocusRequest | undefined;
   private _pendingSync: Promise<void> | null = null;
 
-  // 历史快照 20 帧 LRU 缓存（retarget 时清空）
+  // 历史快照 20 帧 LRU 缓存 + Time Machine v2 两层异步图集缓存（retarget 时清空）
   readonly historyCache = new SnapshotLruCache(20);
+  readonly historyV2Caches = createHistoryV2Caches();
 
   // 画布在场驱动的源码自动重扫状态与互斥锁
   private _scanRunning = false;
@@ -559,6 +561,7 @@ export class CartexRuntime {
     this._store = new IntentStore(this._cartexDir, this._repoRoot);
     this._focusRequest = undefined;
     this.historyCache.clear();
+    clearHistoryV2Caches(this.historyV2Caches);
     this.resetAutoRescanState();
     this.bumpVersion();
     return true;

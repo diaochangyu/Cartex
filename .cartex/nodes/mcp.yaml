@@ -17,13 +17,14 @@ interfaces:
   - id: model-tools
     level: L2
     summary: cartex_overview / slice / impact / propose / note / verify / canvas /
-      infer（AI 可调用，受区域与权限边界约束）
+      infer / history（AI 可调用，受区域与权限边界约束）
     contract: contracts/mcp/model-tools.ts
   - id: app-tools
     level: L2
     summary: "仅画布可调用（visibility: [app]）：cartex_app_get_state / review_proposal /
       set_maturity / confirm_criterion / update_note / save_layout /
-      mark_reviewed / list_history / get_snapshot / refresh_reality / verify"
+      mark_reviewed / list_history / get_snapshot / get_history_atlas /
+      get_contract_diff / refresh_reality / verify"
     contract: contracts/mcp/app-tools.ts
 criteria:
   - id: mcp-1

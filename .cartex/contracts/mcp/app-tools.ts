@@ -1,4 +1,4 @@
-// mcp#app-tools（L2 契约）：仅画布可调用的 11 个治理、轮询、时间轴历史只读查询、现实图按需刷新与原地探针验真工具（_meta.ui.visibility: ["app"]），以及本地读写双 Token HTTP/SSE Web 画布服务。
+// mcp#app-tools（L2 契约）：仅画布可调用的 13 个治理、轮询、时间轴历史图集与契约 Diff 只读查询、现实图按需刷新与原地探针验真工具（_meta.ui.visibility: ["app"]），以及本地读写双 Token HTTP/SSE Web 画布服务。
 import type { McpAppToolProtocol } from "../../../packages/core/src/index.ts";
 import type {
   APP_ONLY_META,
