@@ -2,7 +2,7 @@ kind: module
 name: Host Adapters
 summary: 多宿主适配层：基于 HostAdapter SPI 与 Canonical Hook IR 提供宿主无关的治理门禁内核、单一真相源模板、7
   终端配置生成及 Antigravity/Claude 原生插件构建。
-maturity: draft
+maturity: verified
 origin: ai
 reviewed: true
 axes:
@@ -29,19 +29,19 @@ criteria:
       PostInvocation）与 Claude Code（snake_case + hookSpecificOutput +
       Write/Edit/MultiEdit/NotebookEdit）事件，未知宿主与畸形输入坚持 Fail-Closed，且按
       supportsWorkspacePointer 隔离工作区指针
-    confirmed: false
+    confirmed: true
   - id: hosts-2
     text: 治理门禁拦截修改 .cartex/**、拦截直接调用 *cartex_app_* 与 /api/app/cartex_app_、拦截存在待审
       locked 提议模块的源码写入，并放行正常业务编辑与只读命令
-    confirmed: false
+    confirmed: true
   - id: hosts-3
     text: 单一真相源模板与 7 终端 HostAdapter（Antigravity/Claude/Cursor/Codex/VS
       Code/Orca/ChatGPT）幂等生成项目级配置，不破坏已有 JSON/TOML 且绝不写入 .js/.ts/.mjs 文件
-    confirmed: false
+    confirmed: true
   - id: hosts-4
     text: 构建脚本产出合法的 dist/antigravity-plugin/ 与 dist/claude-plugin/（含
       launch-server.mjs 自举、hook.mjs、server.mjs、canvas.html 与
       package.json），且真实子进程执行 bin/hook.mjs 与 install.mjs 端到端通过
-    confirmed: false
+    confirmed: true
 verify_cmd: pnpm --filter @cartex/hosts exec vitest run --reporter=junit
   --outputFile="$CARTEX_JUNIT"
