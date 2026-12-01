@@ -38,10 +38,10 @@ describe("P11 cartex setup multi-terminal generator", () => {
     expect(res.files.length).toBeGreaterThanOrEqual(5);
     expect(res.files.some((f) => /\.(?:m?js|ts)$/.test(f.relPath))).toBe(false);
 
-    // 校验 .mcp.json 保留 other 且新增 cartex
+    // 校验 .mcp.json 保留 other 且新增 cartex（直连 cartex 命令，避免命中无关 npm 重名包）
     const mcpJson = JSON.parse(readFileSync(join(repo, ".mcp.json"), "utf8")) as { mcpServers: Record<string, unknown> };
     expect(mcpJson.mcpServers.other).toBeDefined();
-    expect(mcpJson.mcpServers.cartex).toEqual({ command: "npx", args: ["-y", "cartex", "mcp", "--dir", "."] });
+    expect(mcpJson.mcpServers.cartex).toEqual({ command: "cartex", args: ["mcp", "--dir", "."] });
 
     // 校验 .vscode/mcp.json 使用顶层 "servers" + "type": "stdio"
     const vscodeJson = JSON.parse(readFileSync(join(repo, ".vscode", "mcp.json"), "utf8")) as {

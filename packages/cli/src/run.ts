@@ -438,7 +438,7 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
           } else {
             io.err("WARNING: Running without Bearer token (--allow-unauthenticated). Do NOT expose via public tunnel!");
           }
-          io.err("Human governance canvas (local-only, isolated port): run `npx cartex serve`");
+          io.err("Human governance canvas (local-only, isolated port): run `cartex serve`");
           await new Promise<void>((resolveStop) => {
             const onSignal = () => {
               process.removeListener("SIGINT", onSignal);

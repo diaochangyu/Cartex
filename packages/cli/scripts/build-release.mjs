@@ -80,6 +80,14 @@ const npmPkg = {
   description:
     "Shared architecture map for humans and AI coding agents: intent vs. reality reconciliation, proposal governance, Time Machine, and interactive canvas.",
   license: "MIT",
+  homepage: "https://github.com/diaochangyu/Cartex",
+  repository: {
+    type: "git",
+    url: "https://github.com/diaochangyu/Cartex.git",
+  },
+  bugs: {
+    url: "https://github.com/diaochangyu/Cartex/issues",
+  },
   type: "module",
   engines: {
     node: ">=22.18",

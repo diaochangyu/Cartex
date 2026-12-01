@@ -39,11 +39,11 @@ Cartex 是人与 AI Agent 共用的架构地图：它维护项目意图图（\`.
    - 仅涉 \`draft\` 区域先生效后审（可一键撤回）；涉及 \`locked\`/契约/规则/\`verify_cmd\` 先审后生效，审批前不得提前修改受影响源码。
 5. **探针验真（\`cartex_verify\`）**：变更代码或测试后运行探针验真（\`verified\` 只能由探针设置）。
 6. **架构考古与演进对比（\`cartex_history\`）**：只读查询 Git 架构提交列表（\`list\`）、任意两帧含 \`WORKING\` 的语义与契约 Diff（\`diff\`）、单模块完整生命史（\`node_timeline\`）及历史帧快照（\`snapshot\`），辅助重构溯源、回归排查与撰写 Release Notes。
-7. **多终端交互画布（\`cartex_canvas\` / \`npx cartex serve\`）**：
+7. **多终端交互画布（\`cartex_canvas\` / \`cartex serve\`）**：
    - **Antigravity**：直接调用 \`cartex_canvas\` 在侧边栏内嵌画布审阅；
-   - **Orca**：调用 \`cartex_canvas\` 获取只读预览链接，或运行 \`npx cartex serve\` 后在 Orca 嵌入式浏览器打开：
+   - **Orca**：调用 \`cartex_canvas\` 获取只读预览链接，或运行 \`cartex serve\` 后在 Orca 嵌入式浏览器打开：
      \`orca tab create --url "<url>" --split right --json\`
-   - **Claude Code / Cursor / Codex / VS Code / ChatGPT Desktop**：在本地终端运行 \`npx cartex serve\` 打开人权治理画布（所有 \`cartex_app_*\` 仅画布可调用，模型不得直接调用）。
+   - **Claude Code / Cursor / Codex / VS Code / ChatGPT Desktop**：在本地终端运行 \`cartex serve\` 打开人权治理画布（所有 \`cartex_app_*\` 仅画布可调用，模型不得直接调用）。
 `;
 
 /** Cursor 项目级规则文件（.cursor/rules/cartex.mdc）。 */
@@ -56,6 +56,6 @@ alwaysApply: true
 
 - Never directly edit \`.cartex/\` or \`.cartex/.runtime/\`. Use \`cartex_propose\` for intent graph changes, \`cartex_note\` for annotations, and \`cartex_infer\` for cold-start initialization.
 - Always call \`cartex_slice(nodeId)\` before modifying a module, and \`cartex_impact(target)\` before changing exported contracts.
-- Do not modify source code belonging to a module with a pending \`locked\` proposal until a human approves it on the Cartex Canvas (\`npx cartex serve\`).
+- Do not modify source code belonging to a module with a pending \`locked\` proposal until a human approves it on the Cartex Canvas (\`cartex serve\`).
 - Run \`cartex_verify\` after code or test edits; only deterministic probes may mark a module \`verified\`.
 `;

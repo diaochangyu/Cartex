@@ -206,7 +206,7 @@ export const claudeCodeAdapter: HostAdapter = {
         ctx.record(settingsRel, action);
       } else {
         ctx.addNote(
-          "Claude Code Hooks 未写入 .claude/settings.json（未检测到本地安装的 cartex-hook；避免在每次 PreToolUse 触发离线高延迟的 npx -y 导致 Fail-Closed）。建议安装 cartex-claude-plugin 或运行 `npm i -D cartex` 后重跑 `cartex setup --target claude`。",
+          "Claude Code Hooks 未写入 .claude/settings.json（未检测到本地或全局安装的 cartex-hook）。建议先安装 Release 包（`npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.0/cartex-0.1.0.tgz`）或安装 `cartex-claude-plugin` 后重跑 `cartex setup --target claude`。",
         );
       }
     },

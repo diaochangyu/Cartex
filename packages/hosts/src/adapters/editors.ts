@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { CURSOR_RULE_MDC } from "../core/templates.ts";
 import type { HostAdapter } from "../spi.ts";
 import {
-  STDIO_MCP_SERVER_ENTRY,
+  resolveStdioMcpServerEntry,
   mergeJsonFile,
   writeCodexConfigToml,
   writeProjectAgentSkill,
@@ -18,6 +18,7 @@ export const cursorAdapter: HostAdapter = {
   setup: {
     applyProjectSetup(ctx) {
       const mcpRel = ".cursor/mcp.json";
+      const entry = resolveStdioMcpServerEntry(ctx.repoRoot);
       const mcpAction = mergeJsonFile(
         join(ctx.repoRoot, mcpRel),
         (prev) => {
@@ -25,7 +26,7 @@ export const cursorAdapter: HostAdapter = {
             prev.mcpServers && typeof prev.mcpServers === "object" && !Array.isArray(prev.mcpServers)
               ? (prev.mcpServers as Record<string, unknown>)
               : {};
-          return { ...prev, mcpServers: { ...prevServers, cartex: STDIO_MCP_SERVER_ENTRY } };
+          return { ...prev, mcpServers: { ...prevServers, cartex: entry } };
         },
         ctx.dryRun,
       );
@@ -57,6 +58,7 @@ export const vscodeAdapter: HostAdapter = {
     applyProjectSetup(ctx) {
       // VS Code `.vscode/mcp.json` 顶层键必须为 "servers" 且显式包含 "type": "stdio"
       const rel = ".vscode/mcp.json";
+      const entry = resolveStdioMcpServerEntry(ctx.repoRoot);
       const action = mergeJsonFile(
         join(ctx.repoRoot, rel),
         (prev) => {
@@ -68,7 +70,7 @@ export const vscodeAdapter: HostAdapter = {
             ...prev,
             servers: {
               ...prevServers,
-              cartex: { type: "stdio", ...STDIO_MCP_SERVER_ENTRY },
+              cartex: { type: "stdio", ...entry },
             },
           };
         },
@@ -90,7 +92,7 @@ export const orcaAdapter: HostAdapter = {
       writeCodexConfigToml(ctx);
       writeProjectAgentSkill(ctx);
       ctx.addNote(
-        'Orca 提示：.mcp.json、.codex/config.toml 与 .agents/skills/cartex/SKILL.md 会随 Git / worktree 自动继承。打开画布时可运行 `npx cartex serve`，并用 `orca tab create --url "<url>" --split right --json` 在 Orca 嵌入式浏览器中直接打开。',
+        'Orca 提示：.mcp.json、.codex/config.toml 与 .agents/skills/cartex/SKILL.md 会随 Git / worktree 自动继承。打开画布时可运行 `cartex serve`，并用 `orca tab create --url "<url>" --split right --json` 在 Orca 嵌入式浏览器中直接打开。',
       );
     },
   },
@@ -106,12 +108,12 @@ export const chatgptAdapter: HostAdapter = {
         [
           "ChatGPT 桌面版（Developer Mode → MCP Servers）接入指南：",
           "1. 在仓库根目录启动 Streamable HTTP MCP 服务（自动生成 Bearer Token，强制禁用 app-tools）：",
-          "   npx -y cartex mcp --transport http --port 3847",
+          "   cartex mcp --transport http --port 3847",
           "2. 如需 HTTPS 隧道（例如 cloudflared 或 ngrok）：",
           "   cloudflared tunnel --url http://127.0.0.1:3847",
           "3. 在 ChatGPT Desktop → Settings → Features → Developer mode → MCP Servers 中填入 `<tunnel-url>/mcp` 与终端输出的 Bearer Token。",
           "4. 人权审批画布始终在独立本地端口运行（绝不经隧道暴露公网）：",
-          "   npx -y cartex serve",
+          "   cartex serve",
         ].join("\n"),
       );
     },

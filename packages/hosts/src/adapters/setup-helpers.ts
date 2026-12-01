@@ -6,9 +6,17 @@ import type { HostSetupContext } from "../spi.ts";
 import { CARTEX_SKILL_MD } from "../core/templates.ts";
 
 export const STDIO_MCP_SERVER_ENTRY = {
-  command: "npx",
-  args: ["-y", "cartex", "mcp", "--dir", "."],
+  command: "cartex",
+  args: ["mcp", "--dir", "."],
 } as const;
+
+export function resolveStdioMcpServerEntry(repoRoot: string): { command: string; args: readonly string[] } {
+  const localBin = join(repoRoot, "node_modules", ".bin", "cartex");
+  if (existsSync(localBin)) {
+    return { command: "./node_modules/.bin/cartex", args: ["mcp", "--dir", "."] };
+  }
+  return STDIO_MCP_SERVER_ENTRY;
+}
 
 export function mergeJsonFile(
   fullPath: string,
@@ -51,6 +59,7 @@ export function writeTextIfChanged(fullPath: string, content: string, dryRun: bo
 
 export function writeProjectMcpJson(ctx: HostSetupContext): void {
   const rel = ".mcp.json";
+  const entry = resolveStdioMcpServerEntry(ctx.repoRoot);
   const action = mergeJsonFile(
     join(ctx.repoRoot, rel),
     (prev) => {
@@ -58,7 +67,7 @@ export function writeProjectMcpJson(ctx: HostSetupContext): void {
         prev.mcpServers && typeof prev.mcpServers === "object" && !Array.isArray(prev.mcpServers)
           ? (prev.mcpServers as Record<string, unknown>)
           : {};
-      return { ...prev, mcpServers: { ...prevServers, cartex: STDIO_MCP_SERVER_ENTRY } };
+      return { ...prev, mcpServers: { ...prevServers, cartex: entry } };
     },
     ctx.dryRun,
   );
@@ -74,10 +83,11 @@ export function writeProjectAgentSkill(ctx: HostSetupContext): void {
 export function writeCodexConfigToml(ctx: HostSetupContext): void {
   const rel = ".codex/config.toml";
   const fullPath = join(ctx.repoRoot, rel);
+  const entry = resolveStdioMcpServerEntry(ctx.repoRoot);
   const block = [
     "[mcp_servers.cartex]",
-    'command = "npx"',
-    'args = ["-y", "cartex", "mcp", "--dir", "."]',
+    `command = ${JSON.stringify(entry.command)}`,
+    `args = [${entry.args.map((a) => JSON.stringify(a)).join(", ")}]`,
   ].join("\n");
 
   const existed = existsSync(fullPath);
