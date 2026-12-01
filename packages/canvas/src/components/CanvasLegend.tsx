@@ -3,11 +3,19 @@ import { NODE_STATUS_META, NodeStatusIcon, type NodeStatusKey } from "./NodeStat
 
 export interface CanvasLegendProps {
   onClose: () => void;
+  isolatedDeprecatedCount?: number;
+  showIsolatedDeprecated?: boolean;
+  onToggleShowIsolatedDeprecated?: () => void;
 }
 
 const MATURITY_KEYS: NodeStatusKey[] = ["verified", "locked", "draft", "stale", "deprecated"];
 
-export function CanvasLegend({ onClose }: CanvasLegendProps) {
+export function CanvasLegend({
+  onClose,
+  isolatedDeprecatedCount = 0,
+  showIsolatedDeprecated = false,
+  onToggleShowIsolatedDeprecated,
+}: CanvasLegendProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -59,6 +67,20 @@ export function CanvasLegend({ onClose }: CanvasLegendProps) {
           })}
         </ul>
       </div>
+
+      {isolatedDeprecatedCount > 0 && onToggleShowIsolatedDeprecated ? (
+        <div className="cx-legend-section">
+          <div className="cx-legend-subtitle">显示过滤</div>
+          <label className="cx-auto-notify-toggle">
+            <input
+              type="checkbox"
+              checked={showIsolatedDeprecated}
+              onChange={onToggleShowIsolatedDeprecated}
+            />
+            <span>显示孤立废弃节点（{isolatedDeprecatedCount}）</span>
+          </label>
+        </div>
+      ) : null}
 
       <div className="cx-legend-section">
         <div className="cx-legend-subtitle">节点类型与形状</div>

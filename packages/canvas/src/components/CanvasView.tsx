@@ -300,6 +300,9 @@ export interface CanvasViewProps {
   legendOpen?: boolean;
   onToggleLegend?: () => void;
   onCloseLegend?: () => void;
+  isolatedDeprecatedCount?: number;
+  showIsolatedDeprecated?: boolean;
+  onToggleShowIsolatedDeprecated?: () => void;
   onSelectNode: (id: NodeId | null) => void;
   onSelectEdge?: (id: string) => void;
   onNodeDoubleClick?: (id: NodeId) => void;
@@ -361,6 +364,9 @@ export function CanvasView({
   legendOpen = false,
   onToggleLegend,
   onCloseLegend,
+  isolatedDeprecatedCount = 0,
+  showIsolatedDeprecated = false,
+  onToggleShowIsolatedDeprecated,
   onSelectNode,
   onSelectEdge,
   onNodeDoubleClick,
@@ -576,7 +582,14 @@ export function CanvasView({
         ) : null}
       </div>
 
-      {legendOpen && onCloseLegend ? <CanvasLegend onClose={onCloseLegend} /> : null}
+      {legendOpen && onCloseLegend ? (
+        <CanvasLegend
+          onClose={onCloseLegend}
+          isolatedDeprecatedCount={isolatedDeprecatedCount}
+          showIsolatedDeprecated={showIsolatedDeprecated}
+          {...(onToggleShowIsolatedDeprecated ? { onToggleShowIsolatedDeprecated } : {})}
+        />
+      ) : null}
     </div>
   );
 }

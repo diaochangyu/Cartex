@@ -20,7 +20,7 @@ import { ProposalPanel } from "./components/ProposalPanel.tsx";
 import { SelectionNotePopover } from "./components/SelectionNotePopover.tsx";
 import { TimelineBar } from "./components/TimelineBar.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
-import { transformCanvasView } from "./graph/transform.ts";
+import { isIsolatedDeprecatedNode, transformCanvasView } from "./graph/transform.ts";
 import { computeElkLayout, layoutBucketKey, type LayoutDirection, type LayoutResult } from "./layout/elk.ts";
 
 export interface CartexCanvasAppProps {
@@ -146,6 +146,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [draftSeed, setDraftSeed] = useState<NoteDraftSeed | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [showAllEdgeLabels, setShowAllEdgeLabels] = useState(false);
+  const [showIsolatedDeprecated, setShowIsolatedDeprecated] = useState(false);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -233,6 +235,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const mainRef = useRef<HTMLElement | null>(null);
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const firstMeasuredRef = useRef(false);
   const portraitRef = useRef<boolean | null>(null);
   const pinnedByModeRef = useRef(pinnedByMode);
@@ -267,6 +270,30 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     if (!isHistoryMode || !activeState) return false;
     return hasMissingVisibleLayoutCoords(activeState, activeCollapsedIds, effectiveDirection);
   }, [isHistoryMode, activeState, activeCollapsedIds, effectiveDirection]);
+
+  const isolatedDeprecatedIds = useMemo(() => {
+    const ids = new Set<NodeId>();
+    if (!activeState) return ids;
+    for (const n of activeState.nodes) {
+      if (isIsolatedDeprecatedNode(n, activeState.edges, activeState.nodes)) {
+        ids.add(n.id);
+      }
+    }
+    return ids;
+  }, [activeState]);
+
+  const hiddenDeprecatedIds = useMemo(() => {
+    if (isHistoryMode || showIsolatedDeprecated || isolatedDeprecatedIds.size === 0) {
+      return new Set<NodeId>();
+    }
+    const ids = new Set(isolatedDeprecatedIds);
+    if (selectedNodeId) ids.delete(selectedNodeId);
+    if (focusNodeId) ids.delete(focusNodeId);
+    return ids;
+  }, [isHistoryMode, showIsolatedDeprecated, isolatedDeprecatedIds, selectedNodeId, focusNodeId]);
+
+  const hiddenDeprecatedIdsRef = useRef(hiddenDeprecatedIds);
+  hiddenDeprecatedIdsRef.current = hiddenDeprecatedIds;
 
   // 监听容器尺寸，统一按 width < height * 1.15（带滞回）驱动纵横双态（useLayoutEffect 消除首帧横屏闪烁与测试竞态）
   useLayoutEffect(() => {
@@ -328,6 +355,18 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     window.addEventListener("pointerdown", onPointerDown);
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [contextMenu]);
+
+  // 工作区切换浮层外部点击关闭
+  useEffect(() => {
+    if (!workspaceMenuOpen) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (target && workspaceMenuRef.current?.contains(target)) return;
+      setWorkspaceMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [workspaceMenuOpen]);
 
   // 右键菜单渲染后按真实宽高动态 clamp 到视口内，防止右下角截断
   useLayoutEffect(() => {
@@ -396,6 +435,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       setAxisFilter("");
       setActionError(null);
       setContextMenu(null);
+      setWorkspaceMenuOpen(false);
+      setShowIsolatedDeprecated(false);
       setSearchOpen(false);
       setLegendOpen(false);
       setMoreMenuOpen(false);
@@ -543,8 +584,12 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   useEffect(() => {
     if (!activeState) return;
     let cancelled = false;
+    const layoutNodes =
+      hiddenDeprecatedIds.size > 0
+        ? activeState.nodes.filter((n) => !hiddenDeprecatedIds.has(n.id))
+        : activeState.nodes;
     void computeElkLayout(
-      activeState.nodes,
+      layoutNodes,
       activeState.edges,
       activeState.layout,
       activeCollapsedIds,
@@ -558,7 +603,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     return () => {
       cancelled = true;
     };
-  }, [activeState, activeCollapsedIds, activeNeedsAutoLayout, effectiveDirection]);
+  }, [activeState, activeCollapsedIds, activeNeedsAutoLayout, effectiveDirection, hiddenDeprecatedIds]);
 
   const loadHistorySnapshot = useCallback(
     async (sha: string, commits: readonly HistoryCommit[], oldestPrevSha?: string) => {
@@ -797,6 +842,11 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           setContextMenu(null);
           return;
         }
+        if (workspaceMenuOpen) {
+          ev.preventDefault();
+          setWorkspaceMenuOpen(false);
+          return;
+        }
         if (moreMenuOpen) {
           ev.preventDefault();
           setMoreMenuOpen(false);
@@ -865,6 +915,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     searchOpen,
     legendOpen,
     contextMenu,
+    workspaceMenuOpen,
     moreMenuOpen,
     selectionPopoverOpen,
     isPinned,
@@ -877,7 +928,9 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const handleAutoLayout = useCallback(async () => {
     if (isReadOnlyRef.current || !state) return;
     try {
-      const res = await computeElkLayout(state.nodes, state.edges, latestLayoutRef.current, collapsedIds, true, {
+      const hidden = hiddenDeprecatedIdsRef.current;
+      const layoutNodes = hidden.size > 0 ? state.nodes.filter((n) => !hidden.has(n.id)) : state.nodes;
+      const res = await computeElkLayout(layoutNodes, state.edges, latestLayoutRef.current, collapsedIds, true, {
         direction: effectiveDirection,
       });
       setLayoutResult(res);
@@ -923,7 +976,9 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         return;
       }
       const prevSnap = cloneLayout(latestLayoutRef.current);
-      void computeElkLayout(curState.nodes, curState.edges, prevSnap, next, true, {
+      const hidden = hiddenDeprecatedIdsRef.current;
+      const layoutNodes = hidden.size > 0 ? curState.nodes.filter((n) => !hidden.has(n.id)) : curState.nodes;
+      void computeElkLayout(layoutNodes, curState.edges, prevSnap, next, true, {
         direction: effectiveDirection,
       })
         .then((res) => {
@@ -1112,6 +1167,9 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           return;
         }
         setActionError(null);
+        if (isolatedDeprecatedIds.has(target.node)) {
+          setShowIsolatedDeprecated(true);
+        }
         expandAncestorsFor([target.node]);
         setSelection({ kind: "node", id: target.node });
         setFocusNodeId(target.node);
@@ -1137,13 +1195,16 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         setPanelSnap((prev) => (prev === "closed" || prev === "peek" ? "open" : prev));
       }
     },
-    [expandAncestorsFor, activeState],
+    [expandAncestorsFor, activeState, isolatedDeprecatedIds],
   );
 
   const handleSearchSelectNode = useCallback(
     (id: NodeId) => {
       setContextMenu(null);
       setDraftSeed(null);
+      if (isolatedDeprecatedIds.has(id)) {
+        setShowIsolatedDeprecated(true);
+      }
       expandAncestorsFor([id]);
       setSelection({ kind: "node", id });
       setFocusNodeId(id);
@@ -1151,7 +1212,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       setSideTab("inspector");
       setPanelSnap((prev) => (prev === "closed" ? (portraitRef.current ? "peek" : "open") : prev));
     },
-    [expandAncestorsFor],
+    [expandAncestorsFor, isolatedDeprecatedIds],
   );
 
   const fallbackNoteTarget: NoteTarget = useMemo(() => {
@@ -1179,7 +1240,23 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
   const panelOpen = panelSnap === "open" || panelSnap === "full";
   const bottomOverlayOpen = isPortrait && panelOpen && !isPinned;
-  const peekVisible = isPortrait && panelSnap === "peek" && (selectedNode !== null || selectedEdge !== null);
+  const bottomBarVisible = !(isPortrait && panelOpen);
+  const availableWorkspaces = activeState.availableWorkspaces ?? [];
+  const canSwitchWorkspace = Boolean(
+    !isHistoryMode && bridge.switchWorkspace && (availableWorkspaces.length > 1 || activeState.workspacePinned),
+  );
+  const currentWorkspaceName =
+    availableWorkspaces.find((w) => w.repoRoot === activeState.repoRoot)?.name ??
+    (activeState.repoRoot ? activeState.repoRoot.split(/[\\/]/).filter(Boolean).pop() : undefined) ??
+    activeState.system.name ??
+    "Cartex";
+  const activeModules = activeState.nodes.filter(
+    (n): n is Extract<(typeof activeState.nodes)[number], { kind: "module" }> =>
+      n.kind === "module" && n.maturity !== "deprecated",
+  );
+  const verifiedModuleCount = activeModules.filter((n) => n.maturity === "verified").length;
+  const violationCount = activeState.reconcile?.counts.violation ?? 0;
+  const showSelectedBottomBar = !panelOpen && (selectedNode !== null || selectedEdge !== null);
 
   const togglePin = () => {
     const key = isPortrait ? "portrait" : "landscape";
@@ -1756,54 +1833,6 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         />
       ) : null}
 
-      {!isHistoryMode &&
-      bridge.switchWorkspace &&
-      ((activeState.availableWorkspaces?.length ?? 0) > 1 || activeState.workspacePinned) ? (
-        <div className="cx-mode-banner cx-mode-banner-overview" role="region" aria-label="工作区切换">
-          <strong>项目</strong>
-          <select
-            className="cx-select cx-select-sm"
-            aria-label="切换 Cartex 工作区"
-            value={activeState.repoRoot ?? ""}
-            onChange={(ev) => {
-              const nextRoot = ev.target.value;
-              if (!nextRoot || !bridge.switchWorkspace) return;
-              void bridge
-                .switchWorkspace(nextRoot)
-                .then((res) => {
-                  if (res.changed) applyIncomingState(res.state);
-                })
-                .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
-            }}
-          >
-            {(activeState.availableWorkspaces ?? []).map((ws) => (
-              <option key={ws.repoRoot} value={ws.repoRoot}>
-                {ws.name}
-                {ws.initialized ? "" : "（未初始化）"}
-              </option>
-            ))}
-          </select>
-          {bridge.setWorkspacePinned ? (
-            <button
-              type="button"
-              className={`cx-btn cx-btn-sm ${activeState.workspacePinned ? "cx-btn-primary" : ""}`}
-              title={activeState.workspacePinned ? "已锁定当前项目（免疫其他项目自动跳转），点击解锁" : "锁定当前项目，防止被后台运行的其他项目抢占跳转"}
-              onClick={() => {
-                if (!bridge.setWorkspacePinned) return;
-                void bridge
-                  .setWorkspacePinned(!activeState.workspacePinned)
-                  .then((res) => {
-                    if (res.changed) applyIncomingState(res.state);
-                  })
-                  .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
-              }}
-            >
-              {activeState.workspacePinned ? "📌 已锁定项目" : "📌 锁定项目"}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
       {isBridgeReadOnly && !isHistoryMode ? (
         <div className="cx-mode-banner cx-mode-banner-overview" role="status">
           <strong>只读预览</strong>
@@ -1923,7 +1952,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           isPinned={isPinned}
           panelOpen={panelOpen}
           isPortrait={isPortrait}
-          peekOffset={peekVisible}
+          peekOffset={false}
           bottomOverlayOpen={bottomOverlayOpen}
           bottomOverlayRatio={bottomOverlayOpen ? (panelSnap === "full" ? 0.82 : splitPercent / 100) : 0}
           showAllEdgeLabels={showAllEdgeLabels}
@@ -1935,6 +1964,9 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           legendOpen={legendOpen}
           onToggleLegend={() => setLegendOpen((v) => !v)}
           onCloseLegend={() => setLegendOpen(false)}
+          isolatedDeprecatedCount={isolatedDeprecatedIds.size}
+          showIsolatedDeprecated={showIsolatedDeprecated}
+          onToggleShowIsolatedDeprecated={() => setShowIsolatedDeprecated((v) => !v)}
           onSelectNode={(id) => {
             setContextMenu(null);
             setFocusNodeId(null);
@@ -1984,125 +2016,6 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         />
         )}
 
-        {/* 竖屏 peek 快捷条（支持节点与连线） */}
-        {peekVisible ? (
-          <div className="cx-peek-bar">
-            {selectedNode ? (
-              <>
-                <div className="cx-peek-info">
-                  <span className={`cx-dot cx-dot-${selectedMaturity ?? "draft"}`} />
-                  <strong className="cx-peek-name">{selectedNode.name}</strong>
-                  <span className="cx-badge">{selectedMaturity}</span>
-                </div>
-                <div className="cx-peek-actions">
-                  {!isReadOnly ? (
-                    <button
-                      type="button"
-                      className="cx-btn cx-btn-sm"
-                      title="给当前节点写批注"
-                      onClick={() => openNoteFor({ node: selectedNode.id })}
-                    >
-                      💬批注
-                    </button>
-                  ) : null}
-                  {caps.updateModelContext ? (
-                    <button
-                      type="button"
-                      className="cx-btn cx-btn-sm"
-                      title="将当前节点附为上下文胶囊"
-                      onClick={() =>
-                        void bridge
-                          .updateModelContext(
-                            `${activeHistoryShortSha ? `[历史快照 @${activeHistoryShortSha}] ` : ""}[Cartex 节点] ${selectedNode.id}（${selectedNode.name}，${selectedMaturity ?? selectedNode.kind}）：${selectedNode.summary ?? ""}`,
-                            isHistoryMode ? undefined : selectedFileUri,
-                          )
-                          .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
-                      }
-                    >
-                      📎
-                    </button>
-                  ) : null}
-                  {!isReadOnly && caps.message ? (
-                    <button
-                      type="button"
-                      className="cx-btn cx-btn-sm"
-                      title="发送此节点上下文到当前 AI 会话"
-                      onClick={() =>
-                        void bridge
-                          .sendMessage(`请使用 cartex_slice("${selectedNode.id}") 查看模块 ${selectedNode.id} 的上下文并协助处理。`, "current")
-                          .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
-                      }
-                    >
-                      ➤
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="cx-btn cx-btn-sm cx-btn-primary"
-                    title="展开完整详情面板"
-                    onClick={() => setPanelSnap("open")}
-                  >
-                    ▲详情
-                  </button>
-                  <button
-                    type="button"
-                    className="cx-btn cx-btn-sm"
-                    aria-label="收起快捷条"
-                    title="收起底部快捷条"
-                    onClick={() => {
-                      setPanelSnap("closed");
-                      setSelection(null);
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              </>
-            ) : selectedEdge ? (
-              <>
-                <div className="cx-peek-info">
-                  <strong className="cx-peek-name">
-                    {selectedEdge.from} → {selectedEdge.to}
-                  </strong>
-                  {selectedEdge.openNoteCount > 0 ? <span className="cx-badge">💬{selectedEdge.openNoteCount}</span> : null}
-                </div>
-                <div className="cx-peek-actions">
-                  {!isReadOnly ? (
-                    <button
-                      type="button"
-                      className="cx-btn cx-btn-sm"
-                      title="给当前连线写批注"
-                      onClick={() => openNoteFor(fallbackNoteTarget)}
-                    >
-                      💬批注
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="cx-btn cx-btn-sm cx-btn-primary"
-                    title="展开完整连线详情面板"
-                    onClick={() => setPanelSnap("open")}
-                  >
-                    ▲详情
-                  </button>
-                  <button
-                    type="button"
-                    className="cx-btn cx-btn-sm"
-                    aria-label="收起快捷条"
-                    title="收起底部快捷条"
-                    onClick={() => {
-                      setPanelSnap("closed");
-                      setSelection(null);
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              </>
-            ) : null}
-          </div>
-        ) : null}
-
         {/* 竖屏底部面板：未固定 = 底部浮层（圆角+阴影，点空白收起）；已固定 = 上下分屏（可拖抓手调高） */}
         {isPortrait && panelOpen ? (
           <aside
@@ -2129,6 +2042,274 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           </aside>
         ) : null}
       </main>
+
+      {/* 常驻单行底栏：未选中时展示项目胶囊 + 系统健康摘要与待办入口；选中节点/连线且面板未展开时原地切换为对象快捷条；竖屏展开完整面板时自动让位 */}
+      {bottomBarVisible ? (
+        <footer
+          className={`cx-bottom-bar ${showSelectedBottomBar ? "cx-bottom-bar-selected" : ""}`}
+          aria-label="底部信息栏"
+          data-no-selection-note="true"
+        >
+          {showSelectedBottomBar && selectedNode ? (
+            <>
+              <div className="cx-bottom-left">
+                <span className={`cx-dot cx-dot-${selectedMaturity ?? "draft"}`} />
+                <strong className="cx-peek-name" title={selectedNode.name}>
+                  {selectedNode.name}
+                </strong>
+                <span className="cx-badge">{selectedMaturity}</span>
+              </div>
+              <div className="cx-bottom-actions">
+                {!isReadOnly ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    title="给当前节点写批注"
+                    onClick={() => openNoteFor({ node: selectedNode.id })}
+                  >
+                    💬批注
+                  </button>
+                ) : null}
+                {caps.updateModelContext ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    title="将当前节点附为上下文胶囊"
+                    onClick={() =>
+                      void bridge
+                        .updateModelContext(
+                          `${activeHistoryShortSha ? `[历史快照 @${activeHistoryShortSha}] ` : ""}[Cartex 节点] ${selectedNode.id}（${selectedNode.name}，${selectedMaturity ?? selectedNode.kind}）：${selectedNode.summary ?? ""}`,
+                          isHistoryMode ? undefined : selectedFileUri,
+                        )
+                        .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+                    }
+                  >
+                    📎
+                  </button>
+                ) : null}
+                {!isReadOnly && caps.message ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    title="发送此节点上下文到当前 AI 会话"
+                    onClick={() =>
+                      void bridge
+                        .sendMessage(`请使用 cartex_slice("${selectedNode.id}") 查看模块 ${selectedNode.id} 的上下文并协助处理。`, "current")
+                        .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+                    }
+                  >
+                    ➤
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="cx-btn cx-btn-sm cx-btn-primary"
+                  title="展开完整详情面板"
+                  onClick={() => {
+                    setSideTab("inspector");
+                    setPanelSnap("open");
+                  }}
+                >
+                  ▲详情
+                </button>
+                <button
+                  type="button"
+                  className="cx-btn cx-btn-sm"
+                  aria-label="取消选中回到系统摘要"
+                  title="取消选中，回到系统摘要"
+                  onClick={() => {
+                    setPanelSnap("closed");
+                    setSelection(null);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            </>
+          ) : showSelectedBottomBar && selectedEdge ? (
+            <>
+              <div className="cx-bottom-left">
+                <strong className="cx-peek-name" title={`${selectedEdge.from} → ${selectedEdge.to}`}>
+                  {selectedEdge.from} → {selectedEdge.to}
+                </strong>
+                {selectedEdge.openNoteCount > 0 ? <span className="cx-badge">💬{selectedEdge.openNoteCount}</span> : null}
+              </div>
+              <div className="cx-bottom-actions">
+                {!isReadOnly ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    title="给当前连线写批注"
+                    onClick={() => openNoteFor(fallbackNoteTarget)}
+                  >
+                    💬批注
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="cx-btn cx-btn-sm cx-btn-primary"
+                  title="展开完整连线详情面板"
+                  onClick={() => {
+                    setSideTab("inspector");
+                    setPanelSnap("open");
+                  }}
+                >
+                  ▲详情
+                </button>
+                <button
+                  type="button"
+                  className="cx-btn cx-btn-sm"
+                  aria-label="取消选中回到系统摘要"
+                  title="取消选中，回到系统摘要"
+                  onClick={() => {
+                    setPanelSnap("closed");
+                    setSelection(null);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="cx-bottom-left">
+                <div ref={workspaceMenuRef} className="cx-bottom-ws-wrap">
+                  {canSwitchWorkspace ? (
+                    <>
+                      <button
+                        type="button"
+                        className={`cx-ws-capsule ${workspaceMenuOpen ? "active" : ""} ${activeState.workspacePinned ? "cx-ws-capsule-pinned" : ""}`}
+                        aria-label="切换或锁定工作区"
+                        aria-haspopup="menu"
+                        aria-expanded={workspaceMenuOpen}
+                        title={
+                          activeState.workspacePinned
+                            ? `当前项目：${currentWorkspaceName}（已锁定，点击切换或解锁）`
+                            : `当前项目：${currentWorkspaceName}（点击切换或锁定项目）`
+                        }
+                        onClick={() => setWorkspaceMenuOpen((v) => !v)}
+                      >
+                        <span>{activeState.workspacePinned ? "📌" : "📁"}</span>
+                        <span>{currentWorkspaceName}</span>
+                        <span>▾</span>
+                      </button>
+                      {workspaceMenuOpen ? (
+                        <div className="cx-ws-popover" role="menu" aria-label="工作区切换菜单">
+                          {availableWorkspaces.map((ws) => {
+                            const isCurrent = ws.repoRoot === activeState.repoRoot;
+                            return (
+                              <button
+                                key={ws.repoRoot}
+                                type="button"
+                                role="menuitem"
+                                className="cx-context-item"
+                                title={ws.repoRoot}
+                                onClick={() => {
+                                  setWorkspaceMenuOpen(false);
+                                  if (isCurrent || !bridge.switchWorkspace) return;
+                                  void bridge
+                                    .switchWorkspace(ws.repoRoot)
+                                    .then((res) => {
+                                      if (res.changed) applyIncomingState(res.state);
+                                    })
+                                    .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+                                }}
+                              >
+                                {isCurrent ? "✓ " : "　"}
+                                {ws.name}
+                                {ws.initialized ? "" : "（未初始化）"}
+                              </button>
+                            );
+                          })}
+                          {bridge.setWorkspacePinned ? (
+                            <>
+                              <div className="cx-ws-popover-divider" />
+                              <button
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={Boolean(activeState.workspacePinned)}
+                                className="cx-context-item"
+                                onClick={() => {
+                                  setWorkspaceMenuOpen(false);
+                                  if (!bridge.setWorkspacePinned) return;
+                                  void bridge
+                                    .setWorkspacePinned(!activeState.workspacePinned)
+                                    .then((res) => {
+                                      if (res.changed) applyIncomingState(res.state);
+                                    })
+                                    .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+                                }}
+                              >
+                                {activeState.workspacePinned ? "✓ 已锁定当前项目（点击解锁）" : "📌 锁定当前项目（防后台抢占）"}
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="cx-ws-label" title={activeState.repoRoot ?? currentWorkspaceName}>
+                      📁 {currentWorkspaceName}
+                    </span>
+                  )}
+                </div>
+
+                <span className="cx-bottom-summary">
+                  {activeState.uninitialized
+                    ? "未初始化"
+                    : `${verifiedModuleCount}/${activeModules.length} verified${activeState.reconcile ? ` · ${violationCount} 违规` : ""}`}
+                </span>
+                {hiddenDeprecatedIds.size > 0 ? (
+                  <button
+                    type="button"
+                    className="cx-link"
+                    title="已默认隐藏无代码且无依赖的孤立废弃节点，点击临时显示"
+                    onClick={() => setShowIsolatedDeprecated(true)}
+                  >
+                    隐{hiddenDeprecatedIds.size}废弃
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="cx-bottom-actions">
+                {!panelOpen && activeProposals > 0 ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    title="打开待审提议列表"
+                    onClick={() => handleOpenSideTab("proposals")}
+                  >
+                    提议({activeProposals})
+                  </button>
+                ) : null}
+                {!panelOpen && openNotes > 0 ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    title="打开架构批注收件箱"
+                    onClick={() => handleOpenSideTab("notes")}
+                  >
+                    批注({openNotes})
+                  </button>
+                ) : null}
+                {!panelOpen ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm cx-btn-primary"
+                    title="展开系统概览与详情面板"
+                    onClick={() => {
+                      setSideTab("inspector");
+                      setPanelSnap("open");
+                    }}
+                  >
+                    ▲详情
+                  </button>
+                ) : null}
+              </div>
+            </>
+          )}
+        </footer>
+      ) : null}
 
       {/* 节点快速搜索浮层（🔍 或 / 打开） */}
       {searchOpen ? (

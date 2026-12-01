@@ -167,6 +167,25 @@ function matchesAxis(node: CartexNode, axisFilter: string): boolean {
   return v ? node.axes[k ?? ""] === v : (k ?? "") in node.axes;
 }
 
+/**
+ * 判断节点是否为「孤立的已废弃模块」：
+ * - `kind === "module"` 且 `maturity === "deprecated"`；
+ * - 无源码领地（`paths.length === 0`）；
+ * - 无任何入边或出边；
+ * - 不是其他节点的父容器。
+ */
+export function isIsolatedDeprecatedNode(
+  node: CartexNode,
+  edges: readonly CartexEdge[],
+  nodes: readonly CartexNode[] = [],
+): boolean {
+  if (node.kind !== "module" || node.maturity !== "deprecated") return false;
+  if (node.paths.length > 0) return false;
+  if (edges.some((e) => e.from === node.id || e.to === node.id)) return false;
+  if (nodes.some((n) => n.kind === "module" && n.parent === node.id)) return false;
+  return true;
+}
+
 /** 父节点在前、子节点在后的拓扑排序，满足 React Flow 对 `parentId` 顺序的要求（BUG-2）。 */
 function sortParentBeforeChild(nodes: ViewNodeModel[]): ViewNodeModel[] {
   const byId = new Map(nodes.map((n) => [n.id, n]));
