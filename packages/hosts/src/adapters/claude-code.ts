@@ -13,6 +13,9 @@ import {
   detectInstalledCartexHook,
   mergeJsonFile,
   readJsonForValidation,
+  writeGlobalAgentSkill,
+  writeGlobalClaudeMcpJson,
+  writeGlobalClaudeSkill,
   writeProjectAgentSkill,
   writeProjectMcpJson,
 } from "./setup-helpers.ts";
@@ -206,7 +209,51 @@ export const claudeCodeAdapter: HostAdapter = {
         ctx.record(settingsRel, action);
       } else {
         ctx.addNote(
-          "Claude Code Hooks 未写入 .claude/settings.json（未检测到本地或全局安装的 cartex-hook）。建议先安装 Release 包（`npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.0/cartex-0.1.0.tgz`）或安装 `cartex-claude-plugin` 后重跑 `cartex setup --target claude`。",
+          "Claude Code Hooks 未写入 .claude/settings.json（未检测到本地或全局安装的 cartex-hook）。建议先安装 Release 包（`npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.1/cartex-0.1.1.tgz`）或安装 `cartex-claude-plugin` 后重跑 `cartex setup --target claude`。",
+        );
+      }
+    },
+    applyGlobalSetup(ctx) {
+      const homeDir = ctx.homeDir;
+      if (!homeDir) return;
+      writeGlobalClaudeMcpJson(ctx, homeDir);
+      writeGlobalClaudeSkill(ctx, homeDir);
+      writeGlobalAgentSkill(ctx, homeDir);
+      const hookCmd = detectInstalledCartexHook();
+      if (hookCmd) {
+        const settingsRel = "~/.claude/settings.json";
+        const upsertHookList = (prevList: unknown, entry: Record<string, unknown>) => {
+          const list = Array.isArray(prevList) ? [...prevList] : [];
+          const hasCartex = list.some((item) => JSON.stringify(item).includes("cartex-hook"));
+          return hasCartex ? list : [...list, entry];
+        };
+        const action = mergeJsonFile(
+          join(homeDir, ".claude", "settings.json"),
+          (prev) => {
+            const prevHooks =
+              prev.hooks && typeof prev.hooks === "object" && !Array.isArray(prev.hooks)
+                ? (prev.hooks as Record<string, unknown>)
+                : {};
+            return {
+              ...prev,
+              hooks: {
+                ...prevHooks,
+                SessionStart: upsertHookList(prevHooks.SessionStart, {
+                  hooks: [{ type: "command", command: `${hookCmd} --host=claude session-start`, timeout: 10 }],
+                }),
+                PreToolUse: upsertHookList(prevHooks.PreToolUse, {
+                  matcher: "*",
+                  hooks: [{ type: "command", command: `${hookCmd} --host=claude pre-tool-use`, timeout: 10 }],
+                }),
+              },
+            };
+          },
+          ctx.dryRun,
+        );
+        ctx.record(settingsRel, action);
+      } else {
+        ctx.addNote(
+          "未检测到全局 cartex-hook，暂未写入 ~/.claude/settings.json 的 Hooks；全局安装 Release 包后重跑 `cartex setup --global --target claude` 即可启用。",
         );
       }
     },

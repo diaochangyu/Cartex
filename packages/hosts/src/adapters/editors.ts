@@ -3,13 +3,19 @@ import { join } from "node:path";
 import { CURSOR_RULE_MDC } from "../core/templates.ts";
 import type { HostAdapter } from "../spi.ts";
 import {
+  GLOBAL_STDIO_MCP_SERVER_ENTRY,
   resolveStdioMcpServerEntry,
   mergeJsonFile,
   writeCodexConfigToml,
+  writeGlobalAgentSkill,
+  writeGlobalClaudeMcpJson,
+  writeGlobalClaudeSkill,
+  writeGlobalCodexConfigToml,
   writeProjectAgentSkill,
   writeProjectMcpJson,
   writeTextIfChanged,
 } from "./setup-helpers.ts";
+import { claudeCodeAdapter } from "./claude-code.ts";
 
 export const cursorAdapter: HostAdapter = {
   id: "cursor",
@@ -35,6 +41,24 @@ export const cursorAdapter: HostAdapter = {
       ctx.record(ruleRel, writeTextIfChanged(join(ctx.repoRoot, ruleRel), CURSOR_RULE_MDC, ctx.dryRun));
       writeProjectAgentSkill(ctx);
     },
+    applyGlobalSetup(ctx) {
+      const homeDir = ctx.homeDir;
+      if (!homeDir) return;
+      const mcpRel = "~/.cursor/mcp.json";
+      const mcpAction = mergeJsonFile(
+        join(homeDir, ".cursor", "mcp.json"),
+        (prev) => {
+          const prevServers =
+            prev.mcpServers && typeof prev.mcpServers === "object" && !Array.isArray(prev.mcpServers)
+              ? (prev.mcpServers as Record<string, unknown>)
+              : {};
+          return { ...prev, mcpServers: { ...prevServers, cartex: GLOBAL_STDIO_MCP_SERVER_ENTRY } };
+        },
+        ctx.dryRun,
+      );
+      ctx.record(mcpRel, mcpAction);
+      writeGlobalAgentSkill(ctx, homeDir);
+    },
   },
 };
 
@@ -46,6 +70,12 @@ export const codexAdapter: HostAdapter = {
     applyProjectSetup(ctx) {
       writeCodexConfigToml(ctx);
       writeProjectAgentSkill(ctx);
+    },
+    applyGlobalSetup(ctx) {
+      const homeDir = ctx.homeDir;
+      if (!homeDir) return;
+      writeGlobalCodexConfigToml(ctx, homeDir);
+      writeGlobalAgentSkill(ctx, homeDir);
     },
   },
 };
@@ -93,6 +123,22 @@ export const orcaAdapter: HostAdapter = {
       writeProjectAgentSkill(ctx);
       ctx.addNote(
         'Orca 提示：.mcp.json、.codex/config.toml 与 .agents/skills/cartex/SKILL.md 会随 Git / worktree 自动继承。打开画布时可运行 `cartex serve`，并用 `orca tab create --url "<url>" --split right --json` 在 Orca 嵌入式浏览器中直接打开。',
+      );
+    },
+    applyGlobalSetup(ctx) {
+      const homeDir = ctx.homeDir;
+      if (!homeDir) return;
+      // Orca 底层按 worktree 拉起 Codex 与 Claude Code；同时写入两套用户级全局配置即可一次覆盖本机全部项目与 worktree
+      writeGlobalCodexConfigToml(ctx, homeDir);
+      writeGlobalAgentSkill(ctx, homeDir);
+      if (claudeCodeAdapter.setup?.applyGlobalSetup) {
+        claudeCodeAdapter.setup.applyGlobalSetup(ctx);
+      } else {
+        writeGlobalClaudeMcpJson(ctx, homeDir);
+        writeGlobalClaudeSkill(ctx, homeDir);
+      }
+      ctx.addNote(
+        'Orca 全局安装完成：本机在 Orca 中打开的任意项目与 worktree（Codex / Claude Code）都将自动加载 Cartex MCP 与 Skill。需要打开交互画布时运行 `cartex serve`，再用 `orca tab create --url "<url>" --split right --json` 分屏打开。',
       );
     },
   },

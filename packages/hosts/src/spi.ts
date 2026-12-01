@@ -54,6 +54,7 @@ export interface HostSetupFileChange {
 export interface HostSetupResult {
   repoRoot: string;
   target: HostSetupTarget;
+  scope?: "project" | "global";
   dryRun: boolean;
   files: HostSetupFileChange[];
   notes: string[];
@@ -61,6 +62,8 @@ export interface HostSetupResult {
 
 export interface HostSetupContext {
   repoRoot: string;
+  /** 仅在 scope === "global" 时指向目标用户主目录（支持测试注入临时目录）。 */
+  homeDir?: string;
   dryRun: boolean;
   record(relPath: string, action: "create" | "update" | "unchanged"): void;
   addNote(note: string): void;
@@ -86,6 +89,8 @@ export interface HostHookFacet {
 export interface HostSetupFacet {
   /** 幂等生成项目级接入配置（严禁向目标仓写入 .js/.ts/.mjs 源码文件）。 */
   applyProjectSetup(ctx: HostSetupContext): void;
+  /** 可选：幂等生成用户级全局配置（覆盖本机全部项目与 worktree，仅在显式 --global 时调用）。 */
+  applyGlobalSetup?(ctx: HostSetupContext): void;
 }
 
 export interface HostBundleFacet {

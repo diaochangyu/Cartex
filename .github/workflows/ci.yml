@@ -53,7 +53,7 @@ jobs:
           trap 'rm -rf "$SMOKE_DIR"' EXIT
           cd "$SMOKE_DIR"
           npm init -y >/dev/null
-          npm install --no-audit --no-fund "$GITHUB_WORKSPACE/dist/releases/cartex-0.1.0.tgz"
+          npm install --no-audit --no-fund "$GITHUB_WORKSPACE"/dist/releases/cartex-*.tgz
           ./node_modules/.bin/cartex --help >/dev/null
           ./node_modules/.bin/cartex validate "$GITHUB_WORKSPACE/.cartex"
           ./node_modules/.bin/cartex setup --target all --dry-run --json >/dev/null

@@ -1,73 +1,74 @@
 # Cartex Agent Auto-Install Protocol (`INSTALL.md`)
 
-This document is designed for AI coding agents (Antigravity, Claude Code, Orca, Cursor, Codex, VS Code, ChatGPT Desktop) to install and configure Cartex safely and deterministically.
+This document is designed for AI coding agents (**Antigravity**, **Claude Code**, **Orca**, **Cursor**, **Codex**, **VS Code**, **ChatGPT Desktop**) to install and configure Cartex safely and deterministically.
 
-## Safety Rules for Agents
+## Safety & Scope Rules for Agents
 
-1. **NEVER hand-edit user global config files** (such as `~/.cursor/mcp.json`, `~/.codex/config.toml`, or `~/.claude/settings.json`) unless the user explicitly asks you to.
-2. **Do NOT run `npx cartex` from npmjs.org** — an unrelated package owns the unscoped `cartex` name on npmjs.org. Always install the official Cartex tarball from GitHub Releases (`https://github.com/diaochangyu/Cartex/releases`).
-3. **Always prefer the deterministic, idempotent CLI command** `cartex setup` which writes project-level config files only, preserves existing entries, and never writes `.js`/`.ts`/`.mjs` files into the user's repository.
-4. **Never directly edit `.cartex/`** after initialization. Use `cartex_infer` for cold-start and `cartex_propose` for intent graph changes.
+1. **Do NOT run `npx cartex` from npmjs.org** — an unrelated package owns the unscoped `cartex` name on npmjs.org. Always install the official Cartex tarball from GitHub Releases (`https://github.com/diaochangyu/Cartex/releases`).
+2. **Choose the right scope based on the user's intent**:
+   - **Global (machine-wide, covers ALL projects & Orca worktrees)**: run `cartex setup --global` (or `--global --target orca|codex|claude|cursor|all`). Only modifies user-level MCP/Skill/Hook configs (`~/.codex/config.toml`, `~/.claude.json`, `~/.agents/skills/cartex/SKILL.md`, etc.) idempotently while preserving all existing entries.
+   - **Project-level (team-shared in Git)**: run `cartex setup --project` (or `--target orca|codex|claude|cursor|vscode|all`) inside the target repository. Never writes `.js`/`.ts`/`.mjs` source files into the user's repo.
+3. **Do NOT silently initialize `.cartex/` during installation** — cold-start should happen only when the user actually wants to map a specific repository (interactively via the Cartex Canvas empty-state button, `cartex infer .`, or an explicit user request).
+4. **Never directly edit `.cartex/`** after initialization. Always use `cartex_infer` for cold-start and `cartex_propose` / `cartex_note` for changes.
 
 ---
 
 ## Step 1: Install Official Cartex Binary (Once per Machine)
 
-Requires **Node.js >= 22.18**. Check if `cartex --help` already works; if not, install the official `v0.1.0` bundle from GitHub Releases:
+Requires **Node.js >= 22.18**. Check if `cartex --help` already works; if not (or to upgrade to `v0.1.1`), install from GitHub Releases:
 
 ```bash
-npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.0/cartex-0.1.0.tgz
+npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.1/cartex-0.1.1.tgz
 ```
 
-(Alternatively, for a project-local devDependency instead of global install: `npm i -D https://github.com/diaochangyu/Cartex/releases/download/v0.1.0/cartex-0.1.0.tgz`, then run `./node_modules/.bin/cartex setup ...`.)
+This installs both `cartex` (CLI + MCP Server + Web Canvas) and `cartex-hook` (governance hook binary) globally.
 
 ---
 
-## Step 2: Run Deterministic Project Setup
+## Step 2: Register MCP Server & Skill
 
-Choose the command matching the user's terminal:
-
-```bash
-# Generic project setup (.mcp.json + .codex/config.toml + .agents/skills/cartex/SKILL.md)
-cartex setup --project
-
-# Specific terminal targets:
-cartex setup --target orca
-cartex setup --target codex
-cartex setup --target claude
-cartex setup --target cursor
-cartex setup --target vscode
-cartex setup --target chatgpt
-cartex setup --target all
-```
-
-Preview changes first without writing files:
+### Option A — Global Setup (Recommended for Orca / Codex / Claude Code: One Install Covers All Projects)
 
 ```bash
-cartex setup --project --dry-run
+# Covers Orca (both Codex & Claude Code worktrees) across all repositories on this machine
+cartex setup --global
+
+# Or target specific terminals globally:
+cartex setup --global --target orca      # ~/.codex/config.toml + ~/.claude.json + global Skills & Claude hooks
+cartex setup --global --target codex     # ~/.codex/config.toml + ~/.agents/skills/cartex/SKILL.md
+cartex setup --global --target claude    # ~/.claude.json + ~/.claude/skills + ~/.claude/settings.json hooks
+cartex setup --global --target cursor    # ~/.cursor/mcp.json + ~/.agents/skills/cartex/SKILL.md
+cartex setup --global --target all       # All supported global configs
 ```
 
----
+> Global registration uses `args = ["mcp"]` (no hardcoded `--dir`), so every project or Orca worktree automatically binds to its own repository root and supports dynamic MCP `roots`.
 
-## Step 3: Native Plugins (Optional, Full Hook Governance)
+### Option B — Project-Level Setup (Commit to Git for Team Sharing)
 
-- **Antigravity**: Download and extract `cartex-agy-plugin-v0.1.0.tar.gz` from [GitHub Releases](https://github.com/diaochangyu/Cartex/releases/tag/v0.1.0) into `~/.gemini/config/plugins/cartex/`:
+```bash
+cartex setup --project                   # .mcp.json + .codex/config.toml + .agents/skills/cartex/SKILL.md
+cartex setup --target claude             # or: orca | codex | cursor | vscode | chatgpt | all
+cartex setup --project --dry-run         # Preview without writing files
+```
+
+### Option C — Native Plugins (Full Hook & Side-Pane Support)
+
+- **Antigravity** (global, covers all projects with native MCP Apps side pane + full Hooks):
   ```bash
   mkdir -p ~/.gemini/config/plugins/cartex && \
-    curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.0/cartex-agy-plugin-v0.1.0.tar.gz \
+    curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.1/cartex-agy-plugin-v0.1.1.tar.gz \
     | tar -xz -C ~/.gemini/config/plugins/cartex
   ```
-- **Claude Code**: Download and extract `cartex-claude-plugin-v0.1.0.tar.gz` from [GitHub Releases](https://github.com/diaochangyu/Cartex/releases/tag/v0.1.0), or run `cartex setup --target claude` after Step 1 (it automatically detects global/local `cartex-hook` and wires `.claude/settings.json`).
+- **Claude Code**: `cartex setup --global --target claude` automatically wires `~/.claude/settings.json` hooks once `cartex-hook` is installed in Step 1 (or extract `cartex-claude-plugin-v0.1.1.tar.gz` from [Releases](https://github.com/diaochangyu/Cartex/releases/tag/v0.1.1)).
 
 ---
 
-## Step 4: Cold-Start an Existing Repository
+## Step 3: Verify Installation & Stop
 
-Once the Cartex MCP server is connected:
-
-1. Call `cartex_infer(action: "prepare")` to extract the deterministic code skeleton (TS/JS, Python, Go, Rust).
-2. Organize modules and call `cartex_infer(action: "apply", refinement: ...)` to create `.cartex/`.
-3. Open the interactive canvas:
-   - **Antigravity**: call `cartex_canvas`.
-   - **Orca**: run `cartex serve` and open the URL in Orca's embedded browser via `orca tab create --url "<url>" --split right --json`.
-   - **Other terminals**: run `cartex serve` in the repository root.
+1. Confirm `cartex --help` succeeds and report the exact config files created/updated.
+2. Tell the user how to start using Cartex whenever they are ready to map a project:
+   - Run `cartex serve` (or call `cartex_canvas` in Antigravity) to open the interactive Canvas — if the repo has no `.cartex/` yet, the Canvas shows a one-click **Cold-Start** prompt card and automatically hot-reloads once `.cartex/` is created.
+   - In **Orca**, open the `cartex serve` URL in Orca's embedded browser:
+     ```bash
+     orca tab create --url "<url-from-cartex-serve>" --split right --json
+     ```

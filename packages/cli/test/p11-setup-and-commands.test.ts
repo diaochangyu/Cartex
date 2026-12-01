@@ -70,6 +70,46 @@ describe("P11 cartex setup multi-terminal generator", () => {
     expect((readFileSync(join(repo, ".codex", "config.toml"), "utf8").match(/\[mcp_servers\.cartex\]/g) ?? []).length).toBe(1);
   });
 
+  it("[AC:cli-1] cartex setup --global idempotently configures global Codex/Claude/Orca/Cursor MCP & Skill without hardcoding --dir", () => {
+    const fakeHome = makeTempRepo();
+    mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+    writeFileSync(join(fakeHome, ".codex", "config.toml"), 'model = "o3"\n');
+    writeFileSync(
+      join(fakeHome, ".claude.json"),
+      JSON.stringify({ theme: "dark", mcpServers: { other: { command: "echo" } } }, null, 2),
+    );
+
+    const res = runSetup(fakeHome, "all", { scope: "global", homeDir: fakeHome });
+    expect(res.scope).toBe("global");
+
+    // 1. ~/.codex/config.toml 使用全局 args = ["mcp"]（无 --dir，自动跟随各 worktree）且保留 model
+    const codexToml = readFileSync(join(fakeHome, ".codex", "config.toml"), "utf8");
+    expect(codexToml).toContain('model = "o3"');
+    expect(codexToml).toContain('command = "cartex"');
+    expect(codexToml).toContain('args = ["mcp"]');
+
+    // 2. ~/.claude.json 保留 theme 与 other 并写入全局 cartex MCP
+    const claudeJson = JSON.parse(readFileSync(join(fakeHome, ".claude.json"), "utf8")) as {
+      theme?: string;
+      mcpServers: Record<string, unknown>;
+    };
+    expect(claudeJson.theme).toBe("dark");
+    expect(claudeJson.mcpServers.other).toBeDefined();
+    expect(claudeJson.mcpServers.cartex).toEqual({ command: "cartex", args: ["mcp"] });
+
+    // 3. ~/.cursor/mcp.json 与全局 Skill 均落盘
+    const cursorJson = JSON.parse(readFileSync(join(fakeHome, ".cursor", "mcp.json"), "utf8")) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(cursorJson.mcpServers.cartex).toEqual({ command: "cartex", args: ["mcp"] });
+    expect(existsSync(join(fakeHome, ".agents", "skills", "cartex", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(fakeHome, ".claude", "skills", "cartex", "SKILL.md"))).toBe(true);
+
+    // 4. 二次运行完全幂等
+    const res2 = runSetup(fakeHome, "all", { scope: "global", homeDir: fakeHome });
+    expect(res2.files.every((f) => f.action === "unchanged")).toBe(true);
+  });
+
   it("[AC:cli-1] updates existing [mcp_servers.cartex] containing uppercase 'Z' cleanly without truncation or duplicate tables", () => {
     const repo = makeTempRepo();
     mkdirSync(join(repo, ".codex"), { recursive: true });

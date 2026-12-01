@@ -13,7 +13,7 @@ export type SetupResult = HostSetupResult;
 export function runSetup(
   repoRootInput: string,
   target: SetupTarget = "project",
-  options: { dryRun?: boolean } = {},
+  options: { dryRun?: boolean; scope?: "project" | "global"; homeDir?: string } = {},
 ): SetupResult {
   return runHostSetup(repoRootInput, target, options);
 }

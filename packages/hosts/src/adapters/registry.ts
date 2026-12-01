@@ -1,4 +1,5 @@
-// HostAdapter 注册表与统一项目配置生成器（ADR-0020）。
+// HostAdapter 注册表与统一配置生成器（支持项目级 --project 与用户级 --global，ADR-0020）。
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type {
   HostAdapter,
@@ -45,19 +46,22 @@ export function detectHostAdapter(raw: Record<string, unknown>): HostAdapter {
   return antigravityAdapter;
 }
 
-/** 统一运行多终端项目级确定性配置生成（供 `@cartex/cli` 的 `cartex setup` 调用）。 */
+/** 统一运行多终端确定性配置生成（支持项目级与用户级 --global，供 `@cartex/cli` 的 `cartex setup` 调用）。 */
 export function runHostSetup(
   repoRootInput: string,
   target: HostSetupTarget = "project",
-  options: { dryRun?: boolean } = {},
+  options: { dryRun?: boolean; scope?: "project" | "global"; homeDir?: string } = {},
 ): HostSetupResult {
-  const repoRoot = resolve(repoRootInput);
+  const scope = options.scope ?? "project";
+  const homeDir = resolve(options.homeDir ?? homedir());
+  const repoRoot = scope === "global" ? homeDir : resolve(repoRootInput);
   const dryRun = Boolean(options.dryRun);
   const files: HostSetupFileChange[] = [];
   const notes: string[] = [];
 
   const ctx: HostSetupContext = {
     repoRoot,
+    ...(scope === "global" ? { homeDir } : {}),
     dryRun,
     record(relPath, action) {
       if (!files.some((f) => f.relPath === relPath)) {
@@ -69,11 +73,34 @@ export function runHostSetup(
     },
   };
 
+  if (scope === "global") {
+    const globalTargetIds: HostId[] =
+      target === "project"
+        ? ["orca"]
+        : target === "all"
+          ? ["orca", "cursor", "chatgpt"]
+          : target === "claude"
+            ? ["claude-code"]
+            : [target];
+
+    for (const id of globalTargetIds) {
+      const adapter = getHostAdapter(id);
+      if (adapter?.setup?.applyGlobalSetup) {
+        adapter.setup.applyGlobalSetup(ctx);
+      } else if (id === "vscode") {
+        ctx.addNote("VS Code MCP 建议按工作区使用 `cartex setup --target vscode`（生成 .vscode/mcp.json）。");
+      } else if (id === "chatgpt") {
+        adapter?.setup?.applyProjectSetup(ctx);
+      }
+    }
+    return { repoRoot, target, scope, dryRun, files, notes };
+  }
+
   if (target === "project") {
     writeProjectMcpJson(ctx);
     writeCodexConfigToml(ctx);
     writeProjectAgentSkill(ctx);
-    return { repoRoot, target, dryRun, files, notes };
+    return { repoRoot, target, scope, dryRun, files, notes };
   }
 
   const targetIds: HostId[] =
@@ -87,5 +114,5 @@ export function runHostSetup(
     getHostAdapter(id)?.setup?.applyProjectSetup(ctx);
   }
 
-  return { repoRoot, target, dryRun, files, notes };
+  return { repoRoot, target, scope, dryRun, files, notes };
 }

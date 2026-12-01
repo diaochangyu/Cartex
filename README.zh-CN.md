@@ -4,68 +4,86 @@
 
 [English README](./README.md) · [Agent 自动安装协议 (INSTALL.md)](./INSTALL.md) · [GitHub Releases](https://github.com/diaochangyu/Cartex/releases)
 
-Cartex 在代码仓库中维护一份受版本控制的**意图图**（`.cartex/`），并通过确定性探针从源码与测试中推导出**现实图**进行持续对账：让 AI 在改代码前先读紧凑的上下文切片，将关键架构边界与契约变更置于人工审批门禁之后，并由探针验真驱动模块成熟度流转。
+> 在代码仓库中维护一份受版本控制的**意图图**（`.cartex/`），并通过确定性探针与源码/测试推导出的**现实图**持续对账：让 AI 改代码前先读紧凑上下文切片，让人在可视化画布上审批关键边界与契约变更，让确定性探针验真每一个已锁定模块。
+
+![Cartex 交互式架构地图与人权治理详情面板](./docs/assets/canvas-overview.png)
 
 ---
 
-## 核心能力
+## 一句话交给 AI Agent 自动安装（推荐首选）
 
-- **意图图与现实图对账**：内置 **TypeScript/JavaScript**、**Python**、**Go**、**Rust** 多语言静态探针，自动发现未声明依赖、架构分层违规、契约漂移与未认领源码文件。
-- **人机权限隔离（ADR-0003 & ADR-0019）**：
-  - AI 仅可读取切片（`cartex_slice`）、评估影响（`cartex_impact`）、追溯演进历史（`cartex_history`）、提交提议（`cartex_propose`）、记录批注（`cartex_note`）与运行探针（`cartex_verify`），**严禁直接修改 `.cartex/` 或越权锁定/自批提议**；
-  - 仅画布可调用的人权工具（`cartex_app_*`）在非 MCP-App 宿主中默认 Fail-Closed 彻底隐藏；本地 Web 画布采用**读写双 Token 隔离**，绝不向模型泄露写权限 Token。
-- **交互式架构画布与 Time Machine v2**：
-  - React Flow + ELK 多层嵌套布局、常驻底部状态栏与工作区切换/防抢占锁、提议审阅与批注单条/批量提交给 AI；
-  - **Time Machine v2**：全顶部统一时光机面板（控制、热力轨、退出原地收拢，与底部 Inspector 零遮挡）、**Canonical Super-Graph** 跨帧零跳动统一舞台、**A⇄B** 跨版本与 `WORKING` 未提交对比、可点选的 **Ghost** 移除节点快照、懒加载行级**契约 Unified Diff**、单模块考古与 AI 只读工具 `cartex_history`。
-- **基于 HostAdapter SPI 的全 7 端适配（ADR-0020）**：Antigravity、Claude Code、Orca、Cursor、Codex、VS Code、ChatGPT 桌面版。
+直接复制下面这句话，粘贴到 **Antigravity**、**Orca**、**Codex**、**Claude Code** 或 **Cursor** 中：
+
+```text
+请阅读 https://raw.githubusercontent.com/diaochangyu/Cartex/main/INSTALL.md，为当前机器和终端完成 Cartex 全局安装配置。
+```
+
+> **一次全局安装，覆盖本机所有项目**：执行 `cartex setup --global` 注册 `cartex mcp`（不写死 `--dir`），之后你在 **Orca** 中打开的任何仓库与 worktree（无论 Codex 还是 Claude Code）都会自动具备 Cartex MCP、Skill 与治理 Hooks。安装过程**不会**擅自往陌生仓库写 `.cartex/`；当你首次在某个项目打开画布（`cartex serve` / `cartex_canvas`）时，界面会直接提供交互式一键冷启动引导，落盘后自动热重载。
+
+<details>
+<summary><b>手动两行命令安装（需 Node.js &gt;= 22.18）</b></summary>
+
+> 提示：请直接从 GitHub Releases 安装（请勿直接执行 `npx cartex`，npmjs.org 上存在同名无关包）。
+
+```bash
+# 1. 全局安装 `cartex` 与 `cartex-hook`（每台机器只需一次）
+npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.1/cartex-0.1.1.tgz
+
+# 2. 全局注册（一次覆盖本机 Orca / Codex / Claude Code 所有项目）
+cartex setup --global
+# 或仅配置单个项目（提交 Git 供团队共享）：cartex setup --project
+# 或指定终端：cartex setup --global --target orca|codex|claude|cursor|all
+```
+
+**Antigravity** 原生侧边栏插件（内嵌 MCP Apps 画布 + 全套 Hooks）：
+
+```bash
+mkdir -p ~/.gemini/config/plugins/cartex && \
+  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.1/cartex-agy-plugin-v0.1.1.tar.gz \
+  | tar -xz -C ~/.gemini/config/plugins/cartex
+```
+
+</details>
 
 ---
 
-## 1 分钟快速上手
+## 核心卖点
 
-环境要求：**Node.js >= 22.18**。
+### 1. Time Machine v2 —— 零跳动架构时光机与契约级 Diff
+在 **Canonical Super-Graph** 统一舞台上回放 Git 架构演进（拖拽时间轴时存活节点稳如磐石、绝不乱跳），支持 **A⇄B** 跨版本与 `WORKING` 未提交对比、可点选的 **Ghost** 移除节点快照、以及懒加载行级**契约 Unified Diff**；全顶部统一面板让「进入 → 拖轴 → 切换 → 退出」零往返，与底部详情抽屉零遮挡。
 
-### 第一步：从 GitHub Releases 全局安装 `cartex` 与 `cartex-hook`
+![Cartex Time Machine v2：顶部统一热力时间轨、A⇄B 跨版本对比、Ghost 移除节点与内联契约 Diff](./docs/assets/canvas-timemachine.png)
 
-> 提示：`v0.1.0` 直接通过 GitHub Releases 分发（请勿直接执行 `npx cartex`，npmjs.org 上存在同名无关包）。
+### 2. 人机分权治理与确定性现实对账
 
-```bash
-npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.0/cartex-0.1.0.tgz
+```mermaid
+flowchart LR
+  A["代码库与测试<br/>(TS/JS · Python · Go · Rust)"] -->|cartex scan & verify| B["现实图 Reality Graph<br/>(确定性静态/测试探针)"]
+  C["意图图 Intent Graph<br/>(.cartex/)"] <-->|持续对账与漂移检测| B
+  C -->|cartex_slice / impact / history| D["AI 编码 Agent<br/>(Codex · Claude · Orca · AGY · Cursor)"]
+  D -->|cartex_propose / cartex_note| E["Cartex 交互画布<br/>(人工审批 · 批注 · 锁定)"]
+  E -->|批准生效| C
 ```
 
-安装完成后全局可用 `cartex` 与 `cartex-hook`，离线秒启、零 `npx` 冷启动延迟。
+- **多语言静态探针（`LanguageProbe` SPI）**：内置 **TypeScript/JavaScript**、**Python**、**Go**、**Rust** 扫描器，自动发现未声明依赖、架构分层违规、未认领源码与契约漂移。
+- **严格的人机权限隔离（ADR-0003 & ADR-0019）**：
+  - AI 通过 `cartex_overview` / `cartex_slice` / `cartex_impact` / `cartex_history` / `cartex_propose` / `cartex_note` / `cartex_verify` / `cartex_infer` / `cartex_canvas` 协作，**严禁直接修改 `.cartex/` 或越权锁定/自批提议**；
+  - 仅画布可调用的人权工具（`cartex_app_*`）在非 MCP-App 宿主中默认 Fail-Closed 隐藏；本地 Web 画布（`cartex serve`）严格分离只读分享链接与人权写 Token。
+- **按需交互式冷启动**：在尚未初始化的项目中打开 `cartex serve`（或 Antigravity 中 `cartex_canvas`），画布空状态直接提供点击式冷启动引导（Antigravity 一键发送给对话；Orca / Codex / Claude Code / Cursor 一键复制冷启动指令，也可终端运行 `cartex infer .`），落盘后画布自动热重载。
 
-### 第二步：一行命令完成项目级配置
+---
 
-```bash
-# 通用项目配置（.mcp.json + .codex/config.toml + .agents/skills/cartex/SKILL.md）
-cartex setup --project
+## 全 7 端适配矩阵（HostAdapter SPI · ADR-0020）
 
-# 按需指定终端：
-cartex setup --target orca     # Orca（worktree 自动继承 + 嵌入式浏览器）
-cartex setup --target codex    # Codex（.codex/config.toml + Skill）
-cartex setup --target claude   # Claude Code（.mcp.json + 本地 Hooks + Skill）
-cartex setup --target cursor   # Cursor（.cursor/mcp.json + Rules + Skill）
-cartex setup --target vscode   # VS Code（.vscode/mcp.json + Skill）
-cartex setup --target all      # 生成全部项目级配置
-```
-
-或者直接对你的 AI Agent 说一句话自动安装：
-
-> 请阅读 `https://raw.githubusercontent.com/diaochangyu/Cartex/main/INSTALL.md`，为当前机器和项目安装并配置 Cartex。
-
-### 第三步：冷启动建图与打开交互画布
-
-1. 在 Agent 对话中执行 `cartex_infer(action: "prepare")` 与 `cartex_infer(action: "apply", ...)` 生成 `.cartex/`；
-2. 打开交互画布：
-
-```bash
-cartex serve
-```
-
-- **Antigravity**：从 Releases 解压 `cartex-agy-plugin-v0.1.0.tar.gz` 到 `~/.gemini/config/plugins/cartex/`，侧边栏原生内嵌 MCP Apps 画布；
-- **Orca**：每个 worktree 动态监听独立本地端口，可直接用 `orca tab create --url "<url>" --split right --json` 在 Orca 嵌入式浏览器中打开；
-- **ChatGPT 桌面版**：通过 `cartex mcp --transport http --port 3847` 启动带随机 Bearer Token 的 Streamable HTTP 端点（强制禁用 `app-tools`），人权审批画布始终通过本地独立的 `cartex serve` 打开，绝不随隧道暴露公网。
+| 终端 | 全局安装（覆盖本机全部项目） | 项目级安装（提交 Git 共享） | 交互式架构画布 |
+| :--- | :--- | :--- | :--- |
+| **Antigravity** | 原生插件（`~/.gemini/config/plugins/cartex/`） | — | 侧边栏原生 MCP Apps（`cartex_canvas`） |
+| **Orca** | `cartex setup --global --target orca`（同时覆盖 Codex 与 Claude worktree） | `cartex setup --target orca` | `cartex serve` + `orca tab create --url "<url>" --split right --json` |
+| **Codex** | `cartex setup --global --target codex` | `cartex setup --target codex` | `cartex serve` |
+| **Claude Code** | `cartex setup --global --target claude`（自动接入 `cartex-hook`） | `cartex setup --target claude` | `cartex serve` / 只读 `cartex_canvas` 链接 |
+| **Cursor** | `cartex setup --global --target cursor` | `cartex setup --target cursor` | `cartex serve` |
+| **VS Code** | — | `cartex setup --target vscode` | `cartex serve` |
+| **ChatGPT 桌面版** | `cartex mcp --transport http --port 3847`（随机 Bearer Token，禁用 `app-tools`） | — | 本地独立 `cartex serve`（绝不经隧道暴露公网） |
 
 ---
 

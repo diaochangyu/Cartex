@@ -10,6 +10,12 @@ export const STDIO_MCP_SERVER_ENTRY = {
   args: ["mcp", "--dir", "."],
 } as const;
 
+/** 用户级全局注册不固定 --dir，启动时自动绑定当前项目/worktree 并支持动态 MCP roots。 */
+export const GLOBAL_STDIO_MCP_SERVER_ENTRY = {
+  command: "cartex",
+  args: ["mcp"],
+} as const;
+
 export function resolveStdioMcpServerEntry(repoRoot: string): { command: string; args: readonly string[] } {
   const localBin = join(repoRoot, "node_modules", ".bin", "cartex");
   if (existsSync(localBin)) {
@@ -79,11 +85,38 @@ export function writeProjectAgentSkill(ctx: HostSetupContext): void {
   ctx.record(rel, writeTextIfChanged(join(ctx.repoRoot, rel), CARTEX_SKILL_MD, ctx.dryRun));
 }
 
-/** 区块级幂等合并 `.codex/config.toml` 中的 `[mcp_servers.cartex]`（用 (?![\s\S]) 匹配全文末尾）。 */
-export function writeCodexConfigToml(ctx: HostSetupContext): void {
-  const rel = ".codex/config.toml";
-  const fullPath = join(ctx.repoRoot, rel);
-  const entry = resolveStdioMcpServerEntry(ctx.repoRoot);
+export function writeGlobalAgentSkill(ctx: HostSetupContext, homeDir: string): void {
+  const rel = "~/.agents/skills/cartex/SKILL.md";
+  ctx.record(rel, writeTextIfChanged(join(homeDir, ".agents", "skills", "cartex", "SKILL.md"), CARTEX_SKILL_MD, ctx.dryRun));
+}
+
+export function writeGlobalClaudeSkill(ctx: HostSetupContext, homeDir: string): void {
+  const rel = "~/.claude/skills/cartex/SKILL.md";
+  ctx.record(rel, writeTextIfChanged(join(homeDir, ".claude", "skills", "cartex", "SKILL.md"), CARTEX_SKILL_MD, ctx.dryRun));
+}
+
+export function writeGlobalClaudeMcpJson(ctx: HostSetupContext, homeDir: string): void {
+  const rel = "~/.claude.json";
+  const action = mergeJsonFile(
+    join(homeDir, ".claude.json"),
+    (prev) => {
+      const prevServers =
+        prev.mcpServers && typeof prev.mcpServers === "object" && !Array.isArray(prev.mcpServers)
+          ? (prev.mcpServers as Record<string, unknown>)
+          : {};
+      return { ...prev, mcpServers: { ...prevServers, cartex: GLOBAL_STDIO_MCP_SERVER_ENTRY } };
+    },
+    ctx.dryRun,
+  );
+  ctx.record(rel, action);
+}
+
+/** 区块级幂等合并 TOML 中的 `[mcp_servers.cartex]`（同时支持项目级与用户全局 ~/.codex/config.toml）。 */
+function mergeCodexConfigTomlFile(
+  fullPath: string,
+  entry: { command: string; args: readonly string[] },
+  dryRun: boolean,
+): "create" | "update" | "unchanged" {
   const block = [
     "[mcp_servers.cartex]",
     `command = ${JSON.stringify(entry.command)}`,
@@ -103,16 +136,31 @@ export function writeCodexConfigToml(ctx: HostSetupContext): void {
   }
   const action: "create" | "update" | "unchanged" =
     existed && prevRaw === nextRaw ? "unchanged" : existed ? "update" : "create";
-  if (action !== "unchanged" && !ctx.dryRun) {
+  if (action !== "unchanged" && !dryRun) {
     mkdirSync(dirname(fullPath), { recursive: true });
     writeFileSync(fullPath, nextRaw, "utf8");
   }
+  return action;
+}
+
+/** 区块级幂等合并 `.codex/config.toml` 中的 `[mcp_servers.cartex]`（用 (?![\s\S]) 匹配全文末尾）。 */
+export function writeCodexConfigToml(ctx: HostSetupContext): void {
+  const rel = ".codex/config.toml";
+  const action = mergeCodexConfigTomlFile(join(ctx.repoRoot, rel), resolveStdioMcpServerEntry(ctx.repoRoot), ctx.dryRun);
   ctx.record(rel, action);
 }
 
-export function detectInstalledCartexHook(repoRoot: string): string | null {
-  const localBin = join(repoRoot, "node_modules", ".bin", "cartex-hook");
-  if (existsSync(localBin)) return "./node_modules/.bin/cartex-hook";
+export function writeGlobalCodexConfigToml(ctx: HostSetupContext, homeDir: string): void {
+  const rel = "~/.codex/config.toml";
+  const action = mergeCodexConfigTomlFile(join(homeDir, ".codex", "config.toml"), GLOBAL_STDIO_MCP_SERVER_ENTRY, ctx.dryRun);
+  ctx.record(rel, action);
+}
+
+export function detectInstalledCartexHook(repoRoot?: string): string | null {
+  if (repoRoot) {
+    const localBin = join(repoRoot, "node_modules", ".bin", "cartex-hook");
+    if (existsSync(localBin)) return "./node_modules/.bin/cartex-hook";
+  }
   try {
     const cmd = process.platform === "win32" ? "where" : "which";
     const resolved = execFileSync(cmd, ["cartex-hook"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();

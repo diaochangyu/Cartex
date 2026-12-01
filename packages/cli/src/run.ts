@@ -69,8 +69,8 @@ export const USAGE = `用法：
                                             启动本地 Web 交互画布（含一次性人权治理 Token）
   cartex mcp [--transport stdio|http] [--port 3847] [--token s] [--app-tools auto|enabled|disabled] [--dir d]
                                             启动 Cartex MCP Server（默认 stdio；http 供 ChatGPT 桌面版接入）
-  cartex setup [--project | --target claude|cursor|codex|vscode|orca|chatgpt|all] [--dry-run] [--dir d]
-                                            幂等生成项目级多终端 MCP / Skill / 规则配置`;
+  cartex setup [--project | --global] [--target claude|cursor|codex|vscode|orca|chatgpt|all] [--dry-run] [--dir d]
+                                            幂等生成项目级或用户级全局（--global，一次覆盖本机全部项目）多终端配置`;
 
 /** 从 cwd 向上查找 `.cartex/`；找不到时返回 cwd/.cartex。 */
 export function findCartexDir(cwd: string): string {
@@ -175,6 +175,7 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         "open-browser": { type: "boolean", default: false },
         "canvas-html": { type: "string" },
         project: { type: "boolean", default: false },
+        global: { type: "boolean", default: false },
         target: { type: "string" },
         "dry-run": { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
@@ -489,11 +490,14 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
           return 2;
         }
         const repoRoot = values.dir ? resolve(io.cwd, values.dir) : io.cwd;
-        const res = runSetup(repoRoot, targetRaw as SetupTarget, { dryRun: Boolean(values["dry-run"]) });
+        const scope: "project" | "global" = values.global ? "global" : "project";
+        const res = runSetup(repoRoot, targetRaw as SetupTarget, { dryRun: Boolean(values["dry-run"]), scope });
         if (values.json) {
           io.out(JSON.stringify(res, null, 2));
         } else {
-          io.out(`${res.dryRun ? "[dry-run] " : ""}Cartex 多终端配置（target: ${res.target}，目录: ${res.repoRoot}）：`);
+          io.out(
+            `${res.dryRun ? "[dry-run] " : ""}Cartex 多终端配置（scope: ${scope}，target: ${res.target}，目录: ${res.repoRoot}）：`,
+          );
           if (res.files.length === 0) {
             io.out("  （无文件写入）");
           } else {

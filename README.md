@@ -2,101 +2,104 @@
 
 **A shared architecture map for humans and AI coding agents.**
 
-[中文文档 (README.zh-CN.md)](./README.zh-CN.md) · [Agent Auto-Install Guide (INSTALL.md)](./INSTALL.md) · [GitHub Releases](https://github.com/diaochangyu/Cartex/releases)
+[中文文档 (README.zh-CN.md)](./README.zh-CN.md) · [Agent Auto-Install Protocol (INSTALL.md)](./INSTALL.md) · [GitHub Releases](https://github.com/diaochangyu/Cartex/releases)
 
-Cartex maintains a version-controlled **Intent Graph** (`.cartex/`) alongside a deterministic **Reality Graph** derived directly from your codebase and test suites. It gives AI coding agents compact, boundary-aware context slices before they touch code, gates architectural changes behind human approval, and verifies locked modules with deterministic probes.
+> Keep an explicit, version-controlled **Intent Graph** (`.cartex/`) in sync with a deterministic **Reality Graph** scanned from your code and tests — so AI agents read compact architectural slices before coding, humans approve boundary & contract changes on a visual canvas, and deterministic probes verify every locked module.
+
+![Cartex Interactive Architecture Canvas & Governance Inspector](./docs/assets/canvas-overview.png)
+
+---
+
+## 1-Sentence Install (Recommended — Let Your AI Agent Install It)
+
+Copy and paste this single sentence into **Antigravity**, **Orca**, **Codex**, **Claude Code**, or **Cursor**:
+
+```text
+Read https://raw.githubusercontent.com/diaochangyu/Cartex/main/INSTALL.md and install Cartex globally on this machine for my current terminal.
+```
+
+> **One install covers every project**: Global setup (`cartex setup --global`) registers `cartex mcp` without a hardcoded `--dir`, so every repository and **Orca worktree** (Codex & Claude Code) automatically gets Cartex MCP + Skill + Hooks. Cold-start is **not** forced during install — when you first open Cartex in a repo without `.cartex/`, the Canvas guides you with a one-click cold-start flow.
+
+<details>
+<summary><b>Manual 2-Command Install (Node.js &gt;= 22.18)</b></summary>
+
+> Note: We distribute directly via GitHub Releases (do **not** run `npx cartex` from npmjs.org, where an unrelated package owns that name).
+
+```bash
+# 1. Install `cartex` and `cartex-hook` globally (once per machine)
+npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.1/cartex-0.1.1.tgz
+
+# 2. Register globally across all projects (Orca / Codex / Claude Code)
+cartex setup --global
+# Or per-repo (team-shared in Git): cartex setup --project
+# Or target a specific terminal: cartex setup --global --target orca|codex|claude|cursor|all
+```
+
+For **Antigravity** native side-pane plugin (MCP Apps + Hooks):
+
+```bash
+mkdir -p ~/.gemini/config/plugins/cartex && \
+  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.1/cartex-agy-plugin-v0.1.1.tar.gz \
+  | tar -xz -C ~/.gemini/config/plugins/cartex
+```
+
+</details>
 
 ---
 
 ## Why Cartex?
 
-- **Intent vs. Reality Reconciliation**: Deterministic static probes scan **TypeScript/JavaScript**, **Python**, **Go**, and **Rust** repositories to detect undeclared dependencies, rule violations, contract drift, and unowned source files.
-- **Human-in-the-Loop Governance (ADR-0003 & ADR-0019)**:
-  - AI agents read slices (`cartex_slice`), inspect contract impact (`cartex_impact`), query Git architecture history (`cartex_history`), propose graph changes (`cartex_propose`), and run probes (`cartex_verify`) — they **cannot** directly edit `.cartex/`, lock modules, or self-approve locked proposals.
-  - Human governance tools (`cartex_app_*`) are strictly isolated from non-MCP-App hosts (Fail-Closed by default) and protected by separate read/write tokens in local Web Canvas mode.
-- **Interactive Architecture Canvas & Time Machine v2**:
-  - React Flow + ELK nested layout with persistent bottom status bar, workspace switcher/pin lock, proposal review, and single/batch note submission to AI.
-  - **Time Machine v2**: Top-unified studio bar with heat-track scrubbing, **Canonical Super-Graph** zero-jump layout across Git commits, **A⇄B** cross-version & `WORKING` uncommitted diff, clickable **Ghost** removed-node snapshots, lazy inline **contract unified diff**, single-module archaeology, and AI-accessible `cartex_history`.
-- **HostAdapter SPI Across 7 AI Coding Terminals (ADR-0020)**: Antigravity, Claude Code, Orca, Cursor, Codex, VS Code, and ChatGPT Desktop.
+### 1. Time Machine v2 — Zero-Jump Architecture Evolution & Contract Diff
+Replay how your system architecture evolved across Git commits on a **Canonical Super-Graph** unified stage (surviving nodes stay rock-steady while scrubbing), compare **A⇄B** ranges or uncommitted `WORKING` changes, click **Ghost** removed nodes, and expand lazy line-level **Contract Unified Diffs** — all from a top-unified studio bar that never collides with the Inspector.
+
+![Cartex Time Machine v2: Top-Unified Heat Track, A⇄B Range Diff, Ghost Removed Nodes & Inline Contract Diff](./docs/assets/canvas-timemachine.png)
+
+### 2. Human-in-the-Loop Governance & Deterministic Reconciliation
+
+```mermaid
+flowchart LR
+  A["Codebase & Tests<br/>(TS/JS · Python · Go · Rust)"] -->|cartex scan & verify| B["Reality Graph<br/>(Deterministic Probes)"]
+  C["Intent Graph<br/>(.cartex/)"] <-->|Reconcile & Drift Detection| B
+  C -->|cartex_slice / impact / history| D["AI Coding Agent<br/>(Codex · Claude · Orca · AGY · Cursor)"]
+  D -->|cartex_propose / cartex_note| E["Cartex Canvas<br/>(Human Approval & Maturity Lock)"]
+  E -->|Approved Graph Updates| C
+```
+
+- **Multi-Language Static Probes (`LanguageProbe` SPI)**: Scans **TypeScript/JavaScript**, **Python**, **Go**, and **Rust** repositories to catch undeclared imports, architecture layer violations, unowned source files, and stale contracts.
+- **Strict Permission Isolation (ADR-0003 & ADR-0019)**:
+  - AI agents call `cartex_overview`, `cartex_slice`, `cartex_impact`, `cartex_history`, `cartex_propose`, `cartex_note`, `cartex_verify`, `cartex_infer`, `cartex_canvas` — they **cannot** directly edit `.cartex/`, lock modules, or self-approve locked proposals.
+  - Human governance tools (`cartex_app_*`) are Fail-Closed hidden on non-MCP-App hosts, and local Web Canvas (`cartex serve`) isolates read-only share links from write governance tokens.
+- **Interactive Cold-Start When You Need It**: Open `cartex serve` (or `cartex_canvas` in Antigravity) inside any uninitialized repo to trigger cold-start by clicking directly in the Canvas UI — the canvas automatically hot-reloads once `.cartex/` lands.
 
 ---
 
-## Quick Start (1 Minute)
+## Multi-Terminal Support Matrix (HostAdapter SPI · ADR-0020)
 
-Requires **Node.js >= 22.18**.
-
-### Step 1: Install Cartex CLI & Hook Binary from GitHub Releases
-
-> Note: We distribute `v0.1.0` directly via GitHub Releases (do **not** run `npx cartex` from npmjs.org, where an unrelated package owns that name).
-
-```bash
-npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.0/cartex-0.1.0.tgz
-```
-
-This installs both `cartex` (CLI + MCP Server + Web Canvas) and `cartex-hook` (governance hook binary) globally, enabling instant offline startup across all terminals.
-
-### Step 2: Configure Your Repository
-
-```bash
-# Generic project setup (.mcp.json + .codex/config.toml + .agents/skills/cartex/SKILL.md)
-cartex setup --project
-
-# Or target a specific terminal:
-cartex setup --target orca     # Orca (Codex/Claude worktrees + embedded browser)
-cartex setup --target codex    # Codex (.codex/config.toml + Skill)
-cartex setup --target claude   # Claude Code (.mcp.json + Hooks + Skill)
-cartex setup --target cursor   # Cursor (.cursor/mcp.json + Rules + Skill)
-cartex setup --target vscode   # VS Code (.vscode/mcp.json + Skill)
-cartex setup --target all      # All project-level configs
-```
-
-Or hand installation directly to your AI coding agent:
-
-> Read `https://raw.githubusercontent.com/diaochangyu/Cartex/main/INSTALL.md` and install/configure Cartex for this repository.
-
-### Step 3: Cold-Start & Open the Interactive Canvas
-
-1. Ask your agent to run `cartex_infer(action: "prepare")` followed by `cartex_infer(action: "apply", ...)` to create `.cartex/`.
-2. Open the interactive architecture canvas:
-
-```bash
-cartex serve
-```
-
-- **Antigravity**: Install `cartex-agy-plugin-v0.1.0.tar.gz` into `~/.gemini/config/plugins/cartex/` — the Cartex Canvas opens natively inside the side pane via MCP Apps (`cartex_canvas`).
-- **Orca**: Open the local `cartex serve` URL directly inside Orca's embedded browser:
-  ```bash
-  orca tab create --url "<url-from-cartex-serve>" --split right --json
-  ```
-
----
-
-## Multi-Terminal Support Matrix
-
-| Terminal | MCP Transport | Governance Hooks / Rules | Interactive Canvas |
+| Terminal | Global (All Projects) | Project-Level (Git) | Interactive Canvas |
 | :--- | :--- | :--- | :--- |
-| **Antigravity** | `stdio` (`--app-tools=enabled`) | Native Hooks (`PreToolUse`/`SessionStart`/`PostInvocation`/`Stop`) + Rules + Skill | Native MCP Apps Side Pane |
-| **Claude Code** | `stdio` (`--app-tools=auto`) | Claude Code Hooks (`cartex-hook --host=claude`) + Skill | `cartex serve` / read-only `cartex_canvas` URL |
-| **Orca** | `stdio` (`--app-tools=auto`) | Project `.mcp.json` + `.codex/config.toml` + `.agents/skills/cartex/` | `cartex serve` + `orca tab create` (dynamic port per worktree) |
-| **Cursor** | `stdio` (`--app-tools=auto`) | `.cursor/mcp.json` + `.cursor/rules/cartex.mdc` + Skill | `cartex serve` |
-| **Codex** | `stdio` (`--app-tools=auto`) | `.codex/config.toml` + `.agents/skills/cartex/SKILL.md` | `cartex serve` |
-| **VS Code** | `stdio` (`--app-tools=auto`) | `.vscode/mcp.json` (`servers`) + Skill | `cartex serve` |
-| **ChatGPT Desktop** | Streamable HTTP (`cartex mcp --transport http`) | Auto-generated Bearer Token + `app-tools` disabled | Local-only `cartex serve` (isolated port, never exposed via tunnel) |
+| **Antigravity** | Native plugin (`~/.gemini/config/plugins/cartex/`) | — | Native MCP Apps Side Pane (`cartex_canvas`) |
+| **Orca** | `cartex setup --global --target orca` (covers Codex & Claude worktrees) | `cartex setup --target orca` | `cartex serve` + `orca tab create --url "<url>" --split right --json` |
+| **Codex** | `cartex setup --global --target codex` | `cartex setup --target codex` | `cartex serve` |
+| **Claude Code** | `cartex setup --global --target claude` (auto-wires `cartex-hook`) | `cartex setup --target claude` | `cartex serve` / read-only `cartex_canvas` URL |
+| **Cursor** | `cartex setup --global --target cursor` | `cartex setup --target cursor` | `cartex serve` |
+| **VS Code** | — | `cartex setup --target vscode` | `cartex serve` |
+| **ChatGPT Desktop** | `cartex mcp --transport http --port 3847` (Bearer Token, `app-tools` off) | — | Local-only `cartex serve` (never exposed via tunnel) |
 
 ---
 
 ## Core CLI Commands
 
 ```bash
+cartex setup --global [--target ...]    # Machine-wide setup covering all repos & Orca worktrees
+cartex setup --project [--target ...]   # Idempotent per-repo setup (commit to Git for teams)
+cartex serve [--port 0] [--dir d]       # Launch local interactive Canvas & Time Machine v2
+cartex infer <repo>                     # Quick deterministic cold-start draft (.cartex/)
 cartex validate [dir] [--base ref]      # Validate .cartex/ intent graph & detect ID renames
 cartex scan [--dir d]                   # Scan TS/JS, Python, Go, Rust dependencies & reconcile
 cartex verify [node] [--dir d]          # Run verify_cmd probes & update verified maturity
 cartex slice <id> [--dir d]             # Print compact module context slice
 cartex impact <id>[#iface] [--dir d]    # Compute one-hop stale & transitive impact
-cartex infer <repo>                     # Cold-start .cartex/ draft from an existing codebase
-cartex serve [--port 0] [--dir d]       # Launch local HTTP/SSE interactive canvas
 cartex mcp [--transport stdio|http]     # Start Cartex MCP Server
-cartex setup [--target ...] [--dry-run] # Idempotent project-level multi-terminal setup
 ```
 
 ---

@@ -2349,7 +2349,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       {isBridgeReadOnly && !isHistoryMode ? (
         <div className="cx-mode-banner cx-mode-banner-overview" role="status">
           <strong>只读预览</strong>
-          <span>当前为只读 Web 链接（不可修改意图图）；如需审批提议、锁定模块或写入批注，请在本地终端运行 `npx cartex serve`。</span>
+          <span>当前为只读 Web 链接（不可修改意图图）；如需审批提议、锁定模块或写入批注，请在本地终端运行 `cartex serve`。</span>
         </div>
       ) : null}
 
@@ -2392,33 +2392,58 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                 </div>
               );
             }
+            const coldStartPrompt = `请对当前工作区执行 Cartex 冷启动：先调用 cartex_infer(action: "prepare"${activeState.repoRoot ? `, repoRoot: ${JSON.stringify(activeState.repoRoot)}` : ""})，完成语义精化后调用 cartex_infer(action: "apply"${activeState.repoRoot ? `, repoRoot: ${JSON.stringify(activeState.repoRoot)}` : ""})，落盘后画布会自动热重载。`;
             return (
-              <div className="cx-empty-workspace" role="status" style={{ padding: 32, maxWidth: 520, margin: "48px auto" }}>
+              <div className="cx-empty-workspace" role="status" style={{ padding: 32, maxWidth: 540, margin: "48px auto" }}>
                 <h3>{activeState.uninitialized ? "当前工作区尚未初始化 Cartex 架构地图" : "架构地图暂无节点"}</h3>
                 <p className="cx-muted">
                   工作区：<code>{activeState.repoRoot ?? "（未知）"}</code>
                 </p>
                 <p>
-                  请在对话中调用 <code>cartex_infer(action: &quot;prepare&quot;)</code> 提取确定性代码骨架，完成语义精化后调用{" "}
-                  <code>cartex_infer(action: &quot;apply&quot;)</code> 落盘，画布将自动热重载并按默认折叠展示。
+                  {activeState.uninitialized
+                    ? "点击下方按钮即可引导 AI 完成冷启动建图：先提取确定性代码骨架（prepare），再按架构语义分组落盘（apply）。落盘后本画布会自动热重载。"
+                    : "当前意图图还没有声明节点，可通过 AI 调用 cartex_infer 或 cartex_propose 创建模块。"}
                 </p>
-                {activeState.uninitialized && caps.message ? (
+                {activeState.uninitialized ? (
                   <div className="cx-actions" style={{ marginTop: 16 }}>
+                    {caps.message ? (
+                      <button
+                        type="button"
+                        className="cx-btn cx-btn-primary"
+                        onClick={() =>
+                          void bridge
+                            .sendMessage(coldStartPrompt, "current")
+                            .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+                        }
+                      >
+                        🤖 一键发送冷启动指令到对话
+                      </button>
+                    ) : null}
                     <button
                       type="button"
-                      className="cx-btn cx-btn-primary"
-                      onClick={() =>
-                        void bridge
-                          .sendMessage(
-                            `请对当前工作区执行 Cartex 冷启动：先调用 cartex_infer(action: "prepare"${activeState.repoRoot ? `, repoRoot: ${JSON.stringify(activeState.repoRoot)}` : ""})，完成语义精化后调用 cartex_infer(action: "apply"${activeState.repoRoot ? `, repoRoot: ${JSON.stringify(activeState.repoRoot)}` : ""})，再调用 cartex_canvas 打开画布。`,
-                            "current",
-                          )
-                          .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
-                      }
+                      className={`cx-btn ${caps.message ? "" : "cx-btn-primary"}`}
+                      title="复制冷启动指令并粘贴到 Codex / Claude Code / Orca / Cursor 对话框"
+                      onClick={() => {
+                        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                          void navigator.clipboard
+                            .writeText(coldStartPrompt)
+                            .then(() =>
+                              setVerifyNotice("已复制 AI 冷启动指令，粘贴到你的 Agent 对话即可自动建图并热重载画布。"),
+                            )
+                            .catch(() => setVerifyNotice(`请复制发送给 AI：${coldStartPrompt}`));
+                        } else {
+                          setVerifyNotice(`请复制发送给 AI：${coldStartPrompt}`);
+                        }
+                      }}
                     >
-                      一键发送冷启动指令到对话
+                      📋 复制 AI 冷启动指令
                     </button>
                   </div>
+                ) : null}
+                {activeState.uninitialized ? (
+                  <p className="cx-muted" style={{ marginTop: 12, fontSize: 12 }}>
+                    或者在终端运行 <code>cartex infer .</code>（2 秒确定性启发式建图），落盘后画布同样会自动热重载。
+                  </p>
                 ) : null}
                 {activeState.uninitialized &&
                 bridge.switchWorkspace &&
