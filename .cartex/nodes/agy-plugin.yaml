@@ -1,19 +1,14 @@
 kind: module
 name: agy Plugin
-summary: Antigravity 原生插件：封装 MCP Server
-  配置、SessionStart/PreToolUse/PostInvocation/Stop Hooks 门禁、常驻规则与 Cartex Skill。
-maturity: verified
+summary: （已由 hosts 替代）原 Antigravity 单宿主插件模块，已按 ADR-0020 迁移至 packages/hosts 的
+  HostAdapter SPI 架构。
+maturity: locked
 origin: human
 reviewed: true
 axes:
   layer: host
-paths:
-  - packages/agy-plugin/src/**
-  - packages/agy-plugin/scripts/**
-  - packages/agy-plugin/test/**
-  - packages/agy-plugin/vitest.config.ts
-public:
-  - packages/agy-plugin/src/index.ts
+paths: []
+public: []
 docs: []
 interfaces:
   - id: plugin

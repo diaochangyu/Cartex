@@ -29,6 +29,12 @@ rules:
       from: layer:interface
       to:
         - layer:host
+  - id: cli-is-entrypoint
+    forbid:
+      from:
+        - hosts
+      to:
+        - cli
   - id: llm-only-in-infer-and-eval
     only:
       to: llm

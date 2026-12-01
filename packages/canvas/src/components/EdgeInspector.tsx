@@ -17,6 +17,8 @@ export interface EdgeInspectorProps {
   readOnly?: boolean;
   historyShortSha?: string;
   draftSeed?: NoteDraftSeed | null;
+  submittedNoteIds?: ReadonlySet<string>;
+  onMarkNotesSubmitted?: (ids: readonly string[]) => void;
   onRequestNote?: (target: NoteTarget) => void;
   onRefresh: () => Promise<void>;
   onError: (msg: string | null) => void;
@@ -29,6 +31,8 @@ export function EdgeInspector({
   readOnly = false,
   historyShortSha,
   draftSeed,
+  submittedNoteIds,
+  onMarkNotesSubmitted,
   onRequestNote,
   onRefresh,
   onError,
@@ -241,6 +245,8 @@ export function EdgeInspector({
         heading={isDiffVirtual ? "关联批注" : "连线批注"}
         notes={relatedNotes}
         defaultTarget={defaultTarget}
+        {...(submittedNoteIds !== undefined ? { submittedNoteIds } : {})}
+        {...(onMarkNotesSubmitted !== undefined ? { onMarkNotesSubmitted } : {})}
         readOnly={readOnly}
         {...(historyShortSha !== undefined ? { historyShortSha } : {})}
         {...(targetOptions ? { targetOptions } : {})}

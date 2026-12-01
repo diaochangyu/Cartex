@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "cartex": {
-      "command": "node",
-      "args": ["${PLUGIN_ROOT}/bin/launch-server.mjs", "--app-tools=enabled", "--data-dir=${PLUGIN_DATA}"]
-    }
-  }
-}

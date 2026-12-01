@@ -92,7 +92,7 @@ export function runVerify(runtime: CartexRuntime, nodeId?: NodeId): VerifyRunRes
     targets = [node];
   } else {
     targets = [...graph.nodes.values()]
-      .filter((n): n is ModuleNode => n.kind === "module" && Boolean(n.verify_cmd))
+      .filter((n): n is ModuleNode => n.kind === "module" && n.maturity !== "deprecated" && Boolean(n.verify_cmd))
       .sort((a, b) => a.id.localeCompare(b.id));
   }
 

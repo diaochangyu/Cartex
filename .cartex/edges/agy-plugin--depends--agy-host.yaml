@@ -1,9 +1,0 @@
-via: implements
-uses:
-  - hooks
-  - plugins
-origin: human
-reviewed: true
-aligned:
-  hooks: 5f5871f174fb
-  plugins: 9c4824014059

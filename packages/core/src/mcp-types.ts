@@ -1,4 +1,4 @@
-// MCP Server、Canvas 与 agy-plugin 共享的跨包数据结构（提议、画布状态、布局、验真结果与工具 RPC 协议）。
+// MCP Server、Canvas 与多宿主适配层共享的跨包数据结构（提议、画布状态、布局、验真结果与工具 RPC 协议）。
 import type { AlignmentReport } from "./alignment.ts";
 import type { ImpactResult } from "./impact.ts";
 import type { InferRefinement, InferResult, InferTask } from "./infer-eval.ts";

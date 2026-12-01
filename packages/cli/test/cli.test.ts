@@ -114,9 +114,7 @@ describe("cartex impact", () => {
 
 describe("cartex render", () => {
   it("[AC:cli-1] renders mermaid with P0 shapes, legend and dark-theme-readable text colours", async () => {
-    const alignedDir = mutated({});
-    await cli(["align", "--missing", "--dir", alignedDir]);
-    const r = await cli(["render", "--dir", alignedDir]);
+    const r = await cli(["render"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("```mermaid\nflowchart BT");
     expect(r.out).toContain('subgraph L_foundation["layer: foundation"]');

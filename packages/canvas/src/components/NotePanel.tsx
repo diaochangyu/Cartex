@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import type { NodeId, Note, NoteTarget } from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
-import { formatNotesForAiPrompt } from "./InlineNotesSection.tsx";
+import { formatNotesForAiPrompt, sortNotesForDisplay } from "./InlineNotesSection.tsx";
 import { toFileUri } from "./Inspector.tsx";
 
 export function parseEdgeEnds(edgeId: string): { from: NodeId; to: NodeId } | null {
@@ -15,6 +15,8 @@ export interface NotePanelProps {
   repoRoot?: string;
   readOnly?: boolean;
   historyShortSha?: string;
+  submittedNoteIds?: ReadonlySet<string>;
+  onMarkNotesSubmitted?: (ids: readonly string[]) => void;
   bridge: HostBridge;
   onJumpToTarget?: (target: NoteTarget) => void;
   onRefresh: () => Promise<void>;
@@ -41,6 +43,8 @@ export function NotePanel({
   repoRoot,
   readOnly = false,
   historyShortSha,
+  submittedNoteIds,
+  onMarkNotesSubmitted,
   bridge,
   onJumpToTarget,
   onRefresh,
@@ -50,9 +54,10 @@ export function NotePanel({
   const [draftTitle, setDraftTitle] = useState("");
   const [scope, setScope] = useState<"all" | "selected">("all");
   const [replyText, setReplyText] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
 
   const effectiveScope = selectedNodeId ? scope : "all";
-  const filtered =
+  const rawFiltered =
     effectiveScope === "selected" && selectedNodeId
       ? notes.filter(
           (n) =>
@@ -60,6 +65,7 @@ export function NotePanel({
             (n.target.edge !== undefined && edgeTouchesNode(n.target.edge, selectedNodeId)),
         )
       : [...notes];
+  const filtered = sortNotesForDisplay(rawFiltered);
 
   const run = async (fn: () => Promise<unknown>) => {
     try {
@@ -71,21 +77,42 @@ export function NotePanel({
   };
 
   const createNote = async (sendToAi: boolean) => {
-    if (!draftBody.trim()) return;
+    if (!draftBody.trim() || submitting) return;
     const target: NoteTarget = selectedNodeId ? { node: selectedNodeId } : { system: true };
-    await run(async () => {
+    setSubmitting(true);
+    try {
       const res = await bridge.updateNote({
         action: "create",
         target,
         ...(draftTitle.trim() ? { title: draftTitle.trim() } : {}),
         body: draftBody.trim(),
       });
-      if (sendToAi) {
-        await bridge.sendMessage(formatNotesForAiPrompt([res.note]), "current");
-      }
       setDraftBody("");
       setDraftTitle("");
-    });
+      await onRefresh();
+      if (sendToAi) {
+        await bridge.sendMessage(formatNotesForAiPrompt([res.note]), "current");
+        onMarkNotesSubmitted?.([res.note.id]);
+      }
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitNotesToAi = async (targets: readonly Note[]) => {
+    if (targets.length === 0 || submitting) return;
+    setSubmitting(true);
+    try {
+      await bridge.sendMessage(formatNotesForAiPrompt(targets), "current");
+      onMarkNotesSubmitted?.(targets.map((n) => n.id));
+      await onRefresh();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleCreate = async (ev: React.FormEvent) => {
@@ -95,6 +122,8 @@ export function NotePanel({
 
   const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
   const openFilteredNotes = filtered.filter((n) => n.status === "open");
+  const unsubmittedOpenNotes = openFilteredNotes.filter((n) => !submittedNoteIds?.has(n.id));
+  const submittedOpenCount = openFilteredNotes.length - unsubmittedOpenNotes.length;
 
   const handleReply = async (noteId: string) => {
     const body = (replyText[noteId] ?? "").trim();
@@ -110,34 +139,39 @@ export function NotePanel({
       <div className="cx-inline-notes-head">
         <h4>批注收件箱（{filtered.length}）</h4>
         <div className="cx-actions" style={{ marginTop: 0 }}>
-          {!readOnly && caps.message && openFilteredNotes.length > 0 ? (
+          {!readOnly && caps.message && unsubmittedOpenNotes.length > 0 ? (
             <button
               type="button"
               className="cx-btn cx-btn-primary cx-btn-sm"
-              title={`将当前 ${openFilteredNotes.length} 条未处理批注一并发送给当前对话中的 AI 处理`}
-              onClick={() => void run(() => bridge.sendMessage(formatNotesForAiPrompt(openFilteredNotes), "current"))}
+              disabled={submitting}
+              title={`将当前 ${unsubmittedOpenNotes.length} 条未提交批注一并发送给当前对话中的 AI 处理`}
+              onClick={() => void submitNotesToAi(unsubmittedOpenNotes)}
             >
-              ▶ 批量提交给 AI ({openFilteredNotes.length})
+              ▶ 批量提交给 AI ({unsubmittedOpenNotes.length})
             </button>
+          ) : !readOnly && caps.message && submittedOpenCount > 0 ? (
+            <span className="cx-badge cx-badge-warn" title="当前所有未处理批注均已提交给 AI">
+              ⏳ 已提交给 AI ({submittedOpenCount})
+            </span>
           ) : null}
           {selectedNodeId ? (
-          <div className="cx-panel-tabs">
-            <button
-              type="button"
-              className={`cx-tab ${effectiveScope === "all" ? "active" : ""}`}
-              onClick={() => setScope("all")}
-            >
-              全部
-            </button>
-            <button
-              type="button"
-              className={`cx-tab ${effectiveScope === "selected" ? "active" : ""}`}
-              onClick={() => setScope("selected")}
-            >
-              {selectedNodeId}
-            </button>
-          </div>
-        ) : null}
+            <div className="cx-panel-tabs">
+              <button
+                type="button"
+                className={`cx-tab ${effectiveScope === "all" ? "active" : ""}`}
+                onClick={() => setScope("all")}
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                className={`cx-tab ${effectiveScope === "selected" ? "active" : ""}`}
+                onClick={() => setScope("selected")}
+              >
+                {selectedNodeId}
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -147,6 +181,7 @@ export function NotePanel({
             className="cx-input"
             placeholder="标题（可选）"
             value={draftTitle}
+            disabled={submitting}
             onChange={(e) => setDraftTitle(e.target.value)}
           />
           <textarea
@@ -154,10 +189,15 @@ export function NotePanel({
             rows={2}
             placeholder={selectedNodeId ? `为 ${selectedNodeId} 写批注…` : "写一条系统级全局批注…"}
             value={draftBody}
+            disabled={submitting}
             onChange={(e) => setDraftBody(e.target.value)}
           />
           <div className="cx-actions" style={{ marginTop: 0 }}>
-            <button type="submit" className={`cx-btn ${caps.message ? "" : "cx-btn-primary"}`} disabled={!draftBody.trim()}>
+            <button
+              type="submit"
+              className={`cx-btn ${caps.message ? "" : "cx-btn-primary"}`}
+              disabled={submitting || !draftBody.trim()}
+            >
               {selectedNodeId ? `添加到 ${selectedNodeId}` : "添加全局批注"}
             </button>
             {caps.message ? (
@@ -165,7 +205,7 @@ export function NotePanel({
                 type="button"
                 className="cx-btn cx-btn-primary"
                 title="保存批注并立即发送到当前对话让 AI 处理"
-                disabled={!draftBody.trim()}
+                disabled={submitting || !draftBody.trim()}
                 onClick={() => void createNote(true)}
               >
                 ▶ 保存并交给 AI
@@ -174,17 +214,19 @@ export function NotePanel({
           </div>
         </form>
       ) : (
-        <p className="cx-muted">当前为历史只读快照，批注仅供查阅。</p>
+        <p className="cx-muted">当前为只读视图，批注仅供查阅。</p>
       )}
 
       {filtered.length === 0 ? <p className="cx-muted">暂无批注。</p> : null}
       {filtered.map((n) => {
         const noteUri = toFileUri(repoRoot, `.cartex/notes/${n.id}.md`);
+        const isProcessingByAi = !readOnly && n.status === "open" && Boolean(submittedNoteIds?.has(n.id));
         return (
           <div key={n.id} className="cx-card">
             <div className="cx-card-head">
               <strong>{n.title ?? n.id}</strong>
               <span className="cx-badge">{n.status}</span>
+              {isProcessingByAi ? <span className="cx-badge cx-badge-warn">⏳ AI 处理中</span> : null}
               <span className="cx-badge">{n.author}</span>
             </div>
             <div className="cx-muted">
@@ -221,11 +263,12 @@ export function NotePanel({
               {!readOnly && caps.message && n.status === "open" ? (
                 <button
                   type="button"
-                  className="cx-btn cx-btn-primary"
-                  title="将此条批注直接发送到当前对话让 AI 立即处理"
-                  onClick={() => void run(() => bridge.sendMessage(formatNotesForAiPrompt([n]), "current"))}
+                  className={`cx-btn ${isProcessingByAi ? "" : "cx-btn-primary"}`}
+                  title={isProcessingByAi ? "重新将此条批注发送给当前对话中的 AI" : "将此条批注直接发送到当前对话让 AI 立即处理"}
+                  disabled={submitting}
+                  onClick={() => void submitNotesToAi([n])}
                 >
-                  ▶ 交给 AI
+                  {isProcessingByAi ? "↻ 重新交给 AI" : "▶ 交给 AI"}
                 </button>
               ) : null}
               {caps.updateModelContext ? (

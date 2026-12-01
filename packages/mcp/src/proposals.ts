@@ -357,6 +357,9 @@ function dryRunOps(cartexDir: string, repoRoot: string, baseGraph: IntentGraph, 
           origin: existing.origin,
           reviewed: !options.asAi,
         };
+        if ("verify_cmd" in patchCopy && (patchCopy.verify_cmd === "" || patchCopy.verify_cmd === null)) {
+          delete merged.verify_cmd;
+        }
         // ADR-0003：已 verified 模块若修改了验证要素（criteria / paths / public / verify_cmd），自动退回 locked 待探针重验
         if (
           existing.kind === "module" &&

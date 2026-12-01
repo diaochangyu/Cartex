@@ -38,8 +38,8 @@ npx -y cartex setup --project --dry-run
 
 ## Step 2: Native Plugins (Optional, Full Hook Governance)
 
-- **Antigravity**: Install `cartex-agy-plugin-v0.1.0.tar.gz` from GitHub Releases into `~/.gemini/config/plugins/cartex/`.
-- **Claude Code**: Install `cartex-claude-plugin-v0.1.0.tar.gz` from GitHub Releases, or run `npm i -D cartex && npx cartex setup --target claude` to enable local PreToolUse/SessionStart governance hooks without offline `npx` latency.
+- **Antigravity**: Install `cartex-agy-plugin-v0.1.0.tar.gz` from GitHub Releases into `~/.gemini/config/plugins/cartex/` (or from a local checkout: `node packages/hosts/scripts/install.mjs --host agy --scope global`). Supports `SessionStart`, `PreToolUse`, `PostInvocation` (`user_markdown`), and `Stop` hooks.
+- **Claude Code**: Install `cartex-claude-plugin-v0.1.0.tar.gz` from GitHub Releases (or from a local checkout: `node packages/hosts/scripts/install.mjs --host claude --target <dir>`), or run `npm i -D cartex && npx cartex setup --target claude` to enable local PreToolUse/SessionStart governance hooks without offline `npx` latency.
 
 ---
 

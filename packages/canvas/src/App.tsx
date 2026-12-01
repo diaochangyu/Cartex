@@ -161,6 +161,43 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [refreshingReality, setRefreshingReality] = useState(false);
   const [verifyingTarget, setVerifyingTarget] = useState<string | null>(null);
   const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
+  const [submittedNoteIds, setSubmittedNoteIds] = useState<Set<string>>(() => new Set());
+  const prevSubmittedRepoRef = useRef<string | undefined>(undefined);
+
+  const markNotesSubmitted = useCallback((ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    setSubmittedNoteIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+  }, []);
+
+  // 仅当批注已存在且状态流转为非 open（addressed/closed/wontfix），或切换 repoRoot 时才清除「AI 处理中」状态
+  useEffect(() => {
+    if (!state) return;
+    if (prevSubmittedRepoRef.current !== undefined && prevSubmittedRepoRef.current !== state.repoRoot) {
+      prevSubmittedRepoRef.current = state.repoRoot;
+      setSubmittedNoteIds(new Set());
+      return;
+    }
+    prevSubmittedRepoRef.current = state.repoRoot;
+    setSubmittedNoteIds((prev) => {
+      if (prev.size === 0) return prev;
+      const byId = new Map(state.notes.map((n) => [n.id, n]));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        const found = byId.get(id);
+        if (found && found.status !== "open") {
+          changed = true;
+        } else {
+          next.add(id);
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [state]);
 
   // 时间轴历史回放双状态（与实时 state 彻底隔离，以 selectedHistorySha 锚定）
   const [timelineOpen, setTimelineOpen] = useState(false);
@@ -1330,6 +1367,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           readOnly={isReadOnly}
           {...(activeHistoryShortSha !== undefined ? { historyShortSha: activeHistoryShortSha } : {})}
           draftSeed={isReadOnly ? null : draftSeed}
+          submittedNoteIds={submittedNoteIds}
+          onMarkNotesSubmitted={markNotesSubmitted}
           {...(!isReadOnly ? { onRequestNote: (t: NoteTarget) => openNoteFor(t) } : {})}
           onRefresh={async () => {
             setActionError(null);
@@ -1347,6 +1386,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           {...(activeHistoryShortSha !== undefined ? { historyShortSha: activeHistoryShortSha } : {})}
           {...(activeHistoryDiff !== undefined ? { historyDiff: activeHistoryDiff } : {})}
           draftSeed={isReadOnly ? null : draftSeed}
+          submittedNoteIds={submittedNoteIds}
+          onMarkNotesSubmitted={markNotesSubmitted}
           {...(!isReadOnly ? { onRequestNote: (t: NoteTarget) => openNoteFor(t) } : {})}
           onSelectNode={handleSearchSelectNode}
           verifyingTarget={verifyingTarget}
@@ -1376,6 +1417,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         {...(activeState.repoRoot !== undefined ? { repoRoot: activeState.repoRoot } : {})}
         readOnly={isReadOnly}
         {...(activeHistoryShortSha !== undefined ? { historyShortSha: activeHistoryShortSha } : {})}
+        submittedNoteIds={submittedNoteIds}
+        onMarkNotesSubmitted={markNotesSubmitted}
         bridge={bridge}
         onJumpToTarget={jumpToNoteTarget}
         onRefresh={async () => {

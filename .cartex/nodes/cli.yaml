@@ -6,7 +6,7 @@ maturity: verified
 origin: ai
 reviewed: true
 axes:
-  layer: interface
+  layer: host
 paths:
   - packages/cli/src/**
   - packages/cli/bin/**

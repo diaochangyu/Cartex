@@ -16,6 +16,8 @@ export interface InspectorProps {
   historyShortSha?: string;
   historyDiff?: IntentGraphDiff;
   draftSeed?: NoteDraftSeed | null;
+  submittedNoteIds?: ReadonlySet<string>;
+  onMarkNotesSubmitted?: (ids: readonly string[]) => void;
   onRequestNote?: (target: NoteTarget) => void;
   onSelectNode?: (id: string) => void;
   verifyingTarget?: string | null;
@@ -52,6 +54,8 @@ export function Inspector({
   historyShortSha,
   historyDiff,
   draftSeed,
+  submittedNoteIds,
+  onMarkNotesSubmitted,
   onRequestNote,
   onSelectNode,
   verifyingTarget = null,
@@ -168,6 +172,8 @@ export function Inspector({
           heading="全局批注"
           notes={systemNotes}
           defaultTarget={{ system: true }}
+          {...(submittedNoteIds !== undefined ? { submittedNoteIds } : {})}
+          {...(onMarkNotesSubmitted !== undefined ? { onMarkNotesSubmitted } : {})}
           readOnly={readOnly}
           {...(historyShortSha !== undefined ? { historyShortSha } : {})}
           {...(draftSeed !== undefined ? { draftSeed } : {})}
@@ -588,6 +594,8 @@ export function Inspector({
         heading="关联批注"
         notes={nodeNotes}
         defaultTarget={{ node: node.id }}
+        {...(submittedNoteIds !== undefined ? { submittedNoteIds } : {})}
+        {...(onMarkNotesSubmitted !== undefined ? { onMarkNotesSubmitted } : {})}
         targetOptions={targetOptions}
         readOnly={readOnly}
         {...(historyShortSha !== undefined ? { historyShortSha } : {})}

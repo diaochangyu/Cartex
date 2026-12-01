@@ -62,7 +62,7 @@ describe("impact", () => {
       ["mcp", "stale"],
       ["probes", "stale"],
     ]);
-    expect(r.mayBeAffected.map((m) => m.node)).toEqual(["agy-plugin"]);
+    expect(r.mayBeAffected.map((m) => m.node)).toEqual(["hosts"]);
   });
 });
 

@@ -1,5 +1,7 @@
 // P11 WebHostBridge 单元测试：HTTP/X-Cartex-Token 调用、读写双态能力、剪贴板降级与 URL token 擦除。
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Note } from "@cartex/core";
+import { sortNotesForDisplay } from "../src/components/InlineNotesSection.tsx";
 import { WebHostBridge } from "../src/index.ts";
 
 describe("P11 WebHostBridge", () => {
@@ -76,5 +78,21 @@ describe("P11 WebHostBridge", () => {
     expect(notices.length).toBe(2);
     expect(notices[0]).toContain("剪贴板");
     expect(notices[1]).toContain("packages/mcp/src/server.ts");
+  });
+
+  it("[AC:canvas-4] sorts notes by status (open -> addressed -> closed) and created desc while preserving order when created is missing", () => {
+    const notes: Note[] = [
+      { id: "n-closed", target: { system: true }, status: "closed", author: "human", created: "2026-12-01T09:00:00Z", body: "old closed" },
+      { id: "n-addr", target: { system: true }, status: "addressed", author: "human", created: "2026-12-01T08:00:00Z", body: "addressed" },
+      { id: "n-open-old", target: { system: true }, status: "open", author: "human", created: "2026-12-01T07:00:00Z", body: "older open" },
+      { id: "n-open-new", target: { system: true }, status: "open", author: "human", created: "2026-12-01T10:00:00Z", body: "newer open" },
+    ];
+    expect(sortNotesForDisplay(notes).map((n) => n.id)).toEqual(["n-open-new", "n-open-old", "n-addr", "n-closed"]);
+
+    const noDates: Note[] = [
+      { id: "a", target: { system: true }, status: "open", author: "human", body: "1" },
+      { id: "b", target: { system: true }, status: "open", author: "human", body: "2" },
+    ];
+    expect(sortNotesForDisplay(noDates).map((n) => n.id)).toEqual(["a", "b"]);
   });
 });

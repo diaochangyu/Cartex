@@ -1,0 +1,7 @@
+via: call
+uses:
+  - adapters
+origin: ai
+reviewed: true
+aligned:
+  adapters: db99fba2cad2

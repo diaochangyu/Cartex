@@ -1,0 +1,9 @@
+via: implements
+uses:
+  - hooks
+  - plugins
+origin: ai
+reviewed: true
+aligned:
+  hooks: 5f5871f174fb
+  plugins: 9c4824014059

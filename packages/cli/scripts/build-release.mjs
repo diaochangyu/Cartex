@@ -19,16 +19,17 @@ const DIST_NPM_BIN = join(DIST_NPM, "bin");
 const DIST_RELEASES = join(REPO_ROOT, "dist", "releases");
 
 const CANVAS_HTML = join(REPO_ROOT, "packages", "canvas", "dist", "canvas.html");
-const AGY_PLUGIN_DIR = join(REPO_ROOT, "packages", "agy-plugin", "dist", "plugin");
-const CLAUDE_PLUGIN_DIR = join(REPO_ROOT, "packages", "agy-plugin", "dist", "claude-plugin");
-const HOOK_BUNDLE = join(AGY_PLUGIN_DIR, "bin", "hook.mjs");
+const HOSTS_DIST = join(REPO_ROOT, "packages", "hosts", "dist");
+const AGY_PLUGIN_DIR = join(HOSTS_DIST, "antigravity-plugin");
+const CLAUDE_PLUGIN_DIR = join(HOSTS_DIST, "claude-plugin");
+const HOOK_BUNDLE = join(HOSTS_DIST, "bin", "hook.mjs");
 const MCP_PKG = JSON.parse(readFileSync(join(REPO_ROOT, "packages", "mcp", "package.json"), "utf8"));
 const OXC_PARSER_VERSION = MCP_PKG?.dependencies?.["oxc-parser"] ?? "^0.160.0";
 
 const skipUpstream = process.argv.includes("--skip-upstream");
 if (!skipUpstream) {
-  console.log("Building upstream workspace bundles (@cartex/canvas, @cartex/mcp, @cartex/agy-plugin)...");
-  execFileSync("pnpm", ["--filter", "@cartex/agy-plugin", "build"], {
+  console.log("Building upstream workspace bundles (@cartex/canvas, @cartex/mcp, @cartex/hosts)...");
+  execFileSync("pnpm", ["--filter", "@cartex/hosts", "build"], {
     cwd: REPO_ROOT,
     stdio: "inherit",
   });

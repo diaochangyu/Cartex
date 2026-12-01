@@ -23,9 +23,33 @@ export interface InlineNotesSectionProps {
   repoRoot?: string;
   readOnly?: boolean;
   historyShortSha?: string;
+  submittedNoteIds?: ReadonlySet<string>;
+  onMarkNotesSubmitted?: (ids: readonly string[]) => void;
   bridge: HostBridge;
   onRefresh: () => Promise<void>;
   onError: (msg: string | null) => void;
+}
+
+const NOTE_STATUS_ORDER: Record<Note["status"], number> = {
+  open: 0,
+  addressed: 1,
+  closed: 2,
+  wontfix: 2,
+};
+
+/** 批注稳定展示排序：open → addressed → closed/wontfix，同状态按 created 倒序（缺 created 保持原序）。 */
+export function sortNotesForDisplay(notes: readonly Note[]): Note[] {
+  return notes
+    .map((note, idx) => ({ note, idx }))
+    .sort((a, b) => {
+      const rankDiff = (NOTE_STATUS_ORDER[a.note.status] ?? 9) - (NOTE_STATUS_ORDER[b.note.status] ?? 9);
+      if (rankDiff !== 0) return rankDiff;
+      const ca = a.note.created;
+      const cb = b.note.created;
+      if (ca && cb && ca !== cb) return cb.localeCompare(ca);
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.note);
 }
 
 export function serializeNoteTarget(t: NoteTarget): string {
@@ -91,6 +115,8 @@ export function InlineNotesSection({
   repoRoot,
   readOnly = false,
   historyShortSha,
+  submittedNoteIds,
+  onMarkNotesSubmitted,
   bridge,
   onRefresh,
   onError,
@@ -148,24 +174,36 @@ export function InlineNotesSection({
 
   const createNote = async (sendToAi: boolean) => {
     if (!body.trim()) return;
-    let created: Note | null = null;
-    await run(async () => {
+    setBusy(true);
+    onError(null);
+    try {
       const res = await bridge.updateNote({
         action: "create",
         target: selectedTarget,
         ...(title.trim() ? { title: title.trim() } : {}),
         body: body.trim(),
       });
-      created = res.note;
-      if (sendToAi && created) {
-        await bridge.sendMessage(formatNotesForAiPrompt([created]), "current");
-      }
-    });
-    if (created) {
       setTitle("");
       setBody("");
       setComposerOpen(false);
+      await onRefresh();
+      if (sendToAi) {
+        await bridge.sendMessage(formatNotesForAiPrompt([res.note]), "current");
+        onMarkNotesSubmitted?.([res.note.id]);
+      }
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
     }
+  };
+
+  const submitNotesToAi = async (targets: readonly Note[]) => {
+    if (targets.length === 0) return;
+    await run(async () => {
+      await bridge.sendMessage(formatNotesForAiPrompt(targets), "current");
+      onMarkNotesSubmitted?.(targets.map((n) => n.id));
+    });
   };
 
   const handleCreate = async (ev: React.FormEvent) => {
@@ -181,25 +219,26 @@ export function InlineNotesSection({
   };
 
   const caps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
-  const openCount = notes.filter((n) => n.status === "open" || n.status === "addressed").length;
-  const pendingOpenNotes = notes.filter((n) => n.status === "open");
+  const sortedNotes = sortNotesForDisplay(notes);
+  const openCount = sortedNotes.filter((n) => n.status === "open" || n.status === "addressed").length;
+  const unsubmittedOpenNotes = sortedNotes.filter((n) => n.status === "open" && !submittedNoteIds?.has(n.id));
 
   return (
     <div className="cx-section cx-inline-notes" data-no-selection-note="true">
       <div className="cx-inline-notes-head">
         <h4>
-          {heading}（{openCount}/{notes.length}）
+          {heading}（{openCount}/{sortedNotes.length}）
         </h4>
         <div className="cx-actions" style={{ marginTop: 0 }}>
-          {!readOnly && caps.message && pendingOpenNotes.length > 1 ? (
+          {!readOnly && caps.message && unsubmittedOpenNotes.length > 1 ? (
             <button
               type="button"
               className="cx-btn cx-btn-primary cx-btn-sm"
               disabled={busy}
-              title={`将当前 ${pendingOpenNotes.length} 条未处理批注一并发送给当前对话中的 AI 处理`}
-              onClick={() => void run(() => bridge.sendMessage(formatNotesForAiPrompt(pendingOpenNotes), "current"))}
+              title={`将当前 ${unsubmittedOpenNotes.length} 条未提交批注一并发送给当前对话中的 AI 处理`}
+              onClick={() => void submitNotesToAi(unsubmittedOpenNotes)}
             >
-              ▶ 批量交给 AI ({pendingOpenNotes.length})
+              ▶ 批量交给 AI ({unsubmittedOpenNotes.length})
             </button>
           ) : null}
           {!readOnly ? (
@@ -304,16 +343,18 @@ export function InlineNotesSection({
         </form>
       ) : null}
 
-      {notes.length === 0 ? (
+      {sortedNotes.length === 0 ? (
         <p className="cx-muted">暂无批注（可点击上方「+ 添加批注」或划选详情文字直接批注）。</p>
       ) : (
-        notes.map((n) => {
+        sortedNotes.map((n) => {
           const noteUri = repoRoot ? `file://${repoRoot.replace(/\/+$/, "")}/.cartex/notes/${n.id}.md` : undefined;
+          const isProcessingByAi = !readOnly && n.status === "open" && Boolean(submittedNoteIds?.has(n.id));
           return (
             <div key={n.id} className="cx-card cx-inline-note-card">
               <div className="cx-card-head">
                 <strong>{n.title ?? n.id}</strong>
                 <span className="cx-badge">{n.status}</span>
+                {isProcessingByAi ? <span className="cx-badge cx-badge-warn">⏳ AI 处理中</span> : null}
                 <span className="cx-muted">{formatNoteTargetLabel(n.target)}</span>
               </div>
               <pre className="cx-note-body">{n.body}</pre>
@@ -341,12 +382,12 @@ export function InlineNotesSection({
                 {!readOnly && caps.message && n.status === "open" ? (
                   <button
                     type="button"
-                    className="cx-btn cx-btn-primary cx-btn-sm"
-                    title="将此条批注直接发送到当前对话让 AI 立即处理"
+                    className={`cx-btn cx-btn-sm ${isProcessingByAi ? "" : "cx-btn-primary"}`}
+                    title={isProcessingByAi ? "重新将此条批注发送给当前对话中的 AI" : "将此条批注直接发送到当前对话让 AI 立即处理"}
                     disabled={busy}
-                    onClick={() => void run(() => bridge.sendMessage(formatNotesForAiPrompt([n]), "current"))}
+                    onClick={() => void submitNotesToAi([n])}
                   >
-                    ▶ 交给 AI
+                    {isProcessingByAi ? "↻ 重新交给 AI" : "▶ 交给 AI"}
                   </button>
                 ) : null}
                 {caps.updateModelContext ? (

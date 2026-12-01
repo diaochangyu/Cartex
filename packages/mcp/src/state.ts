@@ -342,7 +342,11 @@ export class CartexRuntime {
     this._rootsSyncedAt = Date.now();
   }
 
-  /** 检测活跃工作区指针文件变更并切换工作区；若指针文件 mtime 新于最近一次 roots 同步，允许覆盖切仓。 */
+  /**
+   * 检测活跃工作区指针文件变更并切换工作区：
+   * 1. 若指针文件 mtime 新于最近一次 roots 同步，允许在两个已初始化 Cartex 项目间切换；
+   * 2. 若当前已绑定初始化好的 `.cartex/` 项目，绝不允许被未初始化 `.cartex/` 的后台项目抢占跳转。
+   */
   syncActiveWorkspace(): boolean {
     if (!this._activeWorkspaceFile) return false;
     if (!existsSync(this._activeWorkspaceFile)) return false;
@@ -353,6 +357,9 @@ export class CartexRuntime {
       this._activeWorkspaceMtime = mtime;
       const target = readActiveWorkspaceFile(this._activeWorkspaceFile);
       if (!target) return false;
+      if (this.isInitialized() && !existsSync(join(target.cartexDir, "system.yaml"))) {
+        return false;
+      }
       return this.retarget(target.cartexDir, target.repoRoot);
     } catch {
       return false;

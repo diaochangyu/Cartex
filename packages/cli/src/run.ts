@@ -299,7 +299,9 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         const { graph } = validateDir(dir);
         const targets = positionals.length
           ? positionals
-          : [...graph.nodes.values()].filter((n) => n.kind === "module" && n.verify_cmd).map((n) => n.id);
+          : [...graph.nodes.values()]
+              .filter((n) => n.kind === "module" && n.maturity !== "deprecated" && n.verify_cmd)
+              .map((n) => n.id);
         if (!targets.length) {
           io.err("没有声明 verify_cmd 的模块");
           return 1;

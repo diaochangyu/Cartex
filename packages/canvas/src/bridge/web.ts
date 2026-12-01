@@ -242,7 +242,10 @@ export class WebHostBridge implements HostBridge {
 
   async sendMessage(text: string): Promise<void> {
     const ok = await copyTextToClipboard(text);
-    this.emitNotice(ok ? "已复制指令到剪贴板，请粘贴发送给你的 AI Agent。" : "无法自动写入剪贴板，请检查浏览器权限。");
+    if (!ok) {
+      throw new Error("无法自动写入剪贴板，请检查浏览器剪贴板权限后重试。");
+    }
+    this.emitNotice("已复制指令到剪贴板，请粘贴发送给你的 AI Agent。");
   }
 
   async openFile(filePath: string): Promise<void> {

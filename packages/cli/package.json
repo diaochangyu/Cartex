@@ -16,7 +16,8 @@
     "@cartex/probes": "workspace:*",
     "@cartex/infer": "workspace:*",
     "@cartex/eval": "workspace:*",
-    "@cartex/mcp": "workspace:*"
+    "@cartex/mcp": "workspace:*",
+    "@cartex/hosts": "workspace:*"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
