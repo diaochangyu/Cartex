@@ -21,8 +21,9 @@ export interface WebCanvasServerOptions {
   /** 监听地址，默认 "127.0.0.1"。 */
   host?: string;
   /**
-   * 可选反向代理公网入口（如 `https://cartex.example.com` 或 `https://example.com/cartex`），
-   * 仅显式配置时加入 Host/Origin 严格白名单并支持子路径路由与 Secure Cookie（适配 Nginx 443 / Cloudflare Tunnel / Tailscale）。
+   * 可选反向代理公网入口（支持逗号分隔多个入口以兼容校内 443 / 校外 8443 双入口，
+   * 如 `https://orca.example.com/cartex,https://orca.example.com:8443/cartex`），
+   * 仅显式配置时加入 Host/Origin 严格白名单并支持子路径路由与 Secure Cookie。
    */
   publicOrigin?: string;
   /** 可选固定人权写 Token（>= 16 字符；供常驻 Hub 固定书签使用，省略则每次启动随机生成 256-bit Token）。 */
@@ -37,25 +38,33 @@ interface ParsedPublicOrigin {
   isHttps: boolean;
 }
 
-function parsePublicOrigin(raw: string | undefined): ParsedPublicOrigin | null {
-  if (!raw || !raw.trim()) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    throw new Error(`无效的 --public-origin：${raw}（示例：https://cartex.example.com 或 https://example.com/cartex）`);
+function parsePublicOrigins(raw: string | undefined): ParsedPublicOrigin[] {
+  if (!raw || !raw.trim()) return [];
+  const parts = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out: ParsedPublicOrigin[] = [];
+  for (const part of parts) {
+    let parsed: URL;
+    try {
+      parsed = new URL(part);
+    } catch {
+      throw new Error(`无效的 --public-origin：${part}（示例：https://cartex.example.com 或 https://example.com/cartex）`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(`--public-origin 仅支持 http:// 或 https:// 协议：${part}`);
+    }
+    const basePath = parsed.pathname.replace(/\/+$/, "");
+    out.push({
+      origin: parsed.origin,
+      host: parsed.host,
+      basePath,
+      baseUrl: `${parsed.origin}${basePath}`,
+      isHttps: parsed.protocol === "https:",
+    });
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`--public-origin 仅支持 http:// 或 https:// 协议：${raw}`);
-  }
-  const basePath = parsed.pathname.replace(/\/+$/, "");
-  return {
-    origin: parsed.origin,
-    host: parsed.host,
-    basePath,
-    baseUrl: `${parsed.origin}${basePath}`,
-    isHttps: parsed.protocol === "https:",
-  };
+  return out;
 }
 
 export interface WebCanvasServerHandle {
@@ -93,22 +102,34 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
-function isAllowedHost(hostHeader: string | undefined, port: number, publicConfig: ParsedPublicOrigin | null): boolean {
+function matchPublicByHost(
+  hostHeader: string | undefined,
+  publicConfigs: readonly ParsedPublicOrigin[],
+): ParsedPublicOrigin | null {
+  if (!hostHeader) return null;
+  const lower = hostHeader.toLowerCase();
+  return publicConfigs.find((c) => c.host.toLowerCase() === lower) ?? null;
+}
+
+function isAllowedHost(
+  hostHeader: string | undefined,
+  port: number,
+  publicConfigs: readonly ParsedPublicOrigin[],
+): boolean {
   if (!hostHeader) return false;
   if (hostHeader === `127.0.0.1:${port}` || hostHeader === `localhost:${port}`) return true;
-  if (publicConfig && hostHeader.toLowerCase() === publicConfig.host.toLowerCase()) return true;
-  return false;
+  return matchPublicByHost(hostHeader, publicConfigs) !== null;
 }
 
 function isAllowedOrigin(
   originHeader: string | undefined,
   port: number,
-  publicConfig: ParsedPublicOrigin | null,
+  publicConfigs: readonly ParsedPublicOrigin[],
 ): boolean {
   if (!originHeader) return false;
   if (originHeader === `http://127.0.0.1:${port}` || originHeader === `http://localhost:${port}`) return true;
-  if (publicConfig && originHeader.toLowerCase() === publicConfig.origin.toLowerCase()) return true;
-  return false;
+  const lower = originHeader.toLowerCase();
+  return publicConfigs.some((c) => c.origin.toLowerCase() === lower);
 }
 
 function injectWebConfig(html: string, config: WebCanvasClientConfig): string {
@@ -202,7 +223,8 @@ export async function startWebCanvasServer(
 ): Promise<WebCanvasServerHandle> {
   const host = options.host ?? "127.0.0.1";
   const requestedPort = options.port ?? 0;
-  const publicConfig = parsePublicOrigin(options.publicOrigin);
+  const publicConfigs = parsePublicOrigins(options.publicOrigin);
+  const primaryPublic = publicConfigs[0] ?? null;
   const customToken = options.token?.trim();
   if (customToken !== undefined && customToken.length > 0 && customToken.length < 16) {
     throw new Error("--token 长度至少为 16 个字符，以保证人权治理通道安全");
@@ -237,25 +259,28 @@ export async function startWebCanvasServer(
 
   const server: Server = createServer(async (req, res) => {
     const hostHeader = req.headers.host;
-    if (!isAllowedHost(hostHeader, actualPort, publicConfig)) {
+    if (!isAllowedHost(hostHeader, actualPort, publicConfigs)) {
       sendJson(res, 403, { error: "Forbidden host" });
       return;
     }
 
+    const matchedPublic = matchPublicByHost(hostHeader, publicConfigs);
+    const forwardedHost = typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"] : undefined;
+    const activePublic =
+      matchedPublic ??
+      matchPublicByHost(forwardedHost, publicConfigs) ??
+      (typeof req.headers["x-forwarded-proto"] === "string" ? primaryPublic : null);
+
     const reqUrl = new URL(req.url ?? "/", `http://127.0.0.1:${actualPort}`);
     const rawPathname = reqUrl.pathname;
+    const activeBasePath = activePublic?.basePath ?? primaryPublic?.basePath ?? "";
     const pathname =
-      publicConfig?.basePath && (rawPathname === publicConfig.basePath || rawPathname.startsWith(`${publicConfig.basePath}/`))
-        ? rawPathname.slice(publicConfig.basePath.length) || "/"
+      activeBasePath && (rawPathname === activeBasePath || rawPathname.startsWith(`${activeBasePath}/`))
+        ? rawPathname.slice(activeBasePath.length) || "/"
         : rawPathname;
     const method = (req.method ?? "GET").toUpperCase();
     const cookieName = `cartex_sid_${actualPort}`;
-    const isPublicRequest = Boolean(
-      publicConfig &&
-        (hostHeader?.toLowerCase() === publicConfig.host.toLowerCase() ||
-          typeof req.headers["x-forwarded-host"] === "string" ||
-          typeof req.headers["x-forwarded-proto"] === "string"),
-    );
+    const isPublicRequest = activePublic !== null;
 
     // 1. GET / — 返回画布 HTML，写入按端口隔离的 HttpOnly Cookie，并注入 WebCanvasClientConfig
     if (method === "GET" && (pathname === "/" || pathname === "/index.html")) {
@@ -269,7 +294,7 @@ export async function startWebCanvasServer(
       }
 
       const { html } = loadCanvasHtml(runtime);
-      const baseUrl = isPublicRequest && publicConfig ? publicConfig.baseUrl : `http://${hostHeader}`;
+      const baseUrl = activePublic ? activePublic.baseUrl : `http://${hostHeader}`;
       const injected = injectWebConfig(html, {
         token,
         baseUrl,
@@ -277,9 +302,9 @@ export async function startWebCanvasServer(
         port: actualPort,
       });
 
-      const cookiePath = isPublicRequest && publicConfig?.basePath ? publicConfig.basePath : "/";
+      const cookiePath = activePublic?.basePath ? activePublic.basePath : "/";
       const useSecureCookie = Boolean(
-        (isPublicRequest && publicConfig?.isHttps) || req.headers["x-forwarded-proto"] === "https",
+        (isPublicRequest && activePublic?.isHttps) || req.headers["x-forwarded-proto"] === "https",
       );
       const cookieHeader = `${cookieName}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=${cookiePath}${useSecureCookie ? "; Secure" : ""}`;
 
@@ -321,7 +346,7 @@ export async function startWebCanvasServer(
 
     // 3. POST /api/app/:toolName — 严格校验 Origin + X-Cartex-Token + 权限 + 体积上限
     if (method === "POST" && pathname.startsWith("/api/app/")) {
-      if (!isAllowedOrigin(req.headers.origin, actualPort, publicConfig)) {
+      if (!isAllowedOrigin(req.headers.origin, actualPort, publicConfigs)) {
         sendJson(res, 403, { error: "Forbidden origin" });
         return;
       }
@@ -407,7 +432,7 @@ export async function startWebCanvasServer(
   }, 2000);
   pollTimer.unref();
 
-  const baseUrl = publicConfig ? publicConfig.baseUrl : `http://${host}:${actualPort}`;
+  const baseUrl = primaryPublic ? primaryPublic.baseUrl : `http://${host}:${actualPort}`;
   const readUrl = `${baseUrl}/?token=${readToken}`;
   const writeUrl = `${baseUrl}/?token=${writeToken}`;
 

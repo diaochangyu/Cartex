@@ -209,7 +209,7 @@ export const claudeCodeAdapter: HostAdapter = {
         ctx.record(settingsRel, action);
       } else {
         ctx.addNote(
-          "Claude Code Hooks 未写入 .claude/settings.json（未检测到本地或全局安装的 cartex-hook）。建议先安装 Release 包（`npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.2/cartex-0.1.2.tgz`）或安装 `cartex-claude-plugin` 后重跑 `cartex setup --target claude`。",
+          "Claude Code Hooks 未写入 .claude/settings.json（未检测到本地或全局安装的 cartex-hook）。建议先安装 Release 包（`npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.3/cartex-0.1.3.tgz`）或安装 `cartex-claude-plugin` 后重跑 `cartex setup --target claude`。",
         );
       }
     },

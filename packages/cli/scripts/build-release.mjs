@@ -13,7 +13,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_PKG_ROOT = resolve(HERE, "..");
 const REPO_ROOT = resolve(CLI_PKG_ROOT, "..", "..");
 
-const VERSION = "0.1.2";
+const VERSION = "0.1.3";
 const DIST_NPM = join(REPO_ROOT, "dist", "npm");
 const DIST_NPM_BIN = join(DIST_NPM, "bin");
 const DIST_RELEASES = join(REPO_ROOT, "dist", "releases");

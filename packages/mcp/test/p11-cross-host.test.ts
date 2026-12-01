@@ -231,11 +231,11 @@ describe("P11 WebCanvasServer security & F5 cookie isolation", () => {
     expect(() => runtime.switchWorkspace(outsideDir)).toThrow(/Hub 工作区范围内/);
     expect(runtime.switchWorkspace(projA)).toBe(true);
 
-    // 模拟 Nginx 443 子路径反代：https://ops.example.com/cartex -> 127.0.0.1:<port>
+    // 模拟 Nginx 443 + 校外 8443 双入口子路径反代：https://ops.example.com/cartex 与 https://ops.example.com:8443/cartex
     const fixedToken = "my-super-secret-hub-token-0123456789";
     const handle = await startWebCanvasServer(runtime, {
       port: 0,
-      publicOrigin: "https://ops.example.com/cartex",
+      publicOrigin: "https://ops.example.com/cartex,https://ops.example.com:8443/cartex",
       token: fixedToken,
     });
     cleanups.push(() => handle.close());
@@ -270,7 +270,7 @@ describe("P11 WebCanvasServer security & F5 cookie isolation", () => {
     const badHost = await rawHttp("GET", `/cartex/?token=${fixedToken}`, { Host: "evil.example.com" });
     expect(badHost.status).toBe(403);
 
-    // 2. 合法反代 Host + 子路径返回 HTML，注入公网 baseUrl 并下发 Secure + Path=/cartex Cookie
+    // 2. 合法反代 Host（443 与 8443 双入口）+ 子路径分别注入各自对应的公网 baseUrl，并下发 Secure + Path=/cartex Cookie
     const okGet = await rawHttp("GET", `/cartex/?token=${fixedToken}`, {
       Host: "ops.example.com",
       "X-Forwarded-Proto": "https",
@@ -281,13 +281,20 @@ describe("P11 WebCanvasServer security & F5 cookie isolation", () => {
     expect(setCookie).toContain("Path=/cartex");
     expect(setCookie).toContain("Secure");
 
-    // 3. 合法 Origin + writeToken 通过子路径 POST 可切换工作区
+    const okGet8443 = await rawHttp("GET", `/cartex/?token=${fixedToken}`, {
+      Host: "ops.example.com:8443",
+      "X-Forwarded-Proto": "https",
+    });
+    expect(okGet8443.status).toBe(200);
+    expect(okGet8443.body).toContain('"baseUrl":"https://ops.example.com:8443/cartex"');
+
+    // 3. 合法 Origin（含 8443）+ writeToken 通过子路径 POST 可切换工作区
     const okSwitch = await rawHttp(
       "POST",
       "/cartex/api/app/cartex_app_get_state",
       {
-        Host: "ops.example.com",
-        Origin: "https://ops.example.com",
+        Host: "ops.example.com:8443",
+        Origin: "https://ops.example.com:8443",
         "Content-Type": "application/json",
         "X-Cartex-Token": fixedToken,
       },

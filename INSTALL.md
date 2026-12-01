@@ -15,10 +15,10 @@ This document is designed for AI coding agents (**Antigravity**, **Claude Code**
 
 ## Step 1: Install Official Cartex Binary (Once per Machine)
 
-Requires **Node.js >= 22.18**. Check if `cartex --help` already works; if not (or to upgrade to `v0.1.2`), install from GitHub Releases:
+Requires **Node.js >= 22.18**. Check if `cartex --help` already works; if not (or to upgrade to `v0.1.3`), install from GitHub Releases:
 
 ```bash
-npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.2/cartex-0.1.2.tgz
+npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.3/cartex-0.1.3.tgz
 ```
 
 This installs both `cartex` (CLI + MCP Server + Web Canvas) and `cartex-hook` (governance hook binary) globally.
@@ -56,10 +56,10 @@ cartex setup --project --dry-run         # Preview without writing files
 - **Antigravity** (global, covers all projects with native MCP Apps side pane + full Hooks):
   ```bash
   mkdir -p ~/.gemini/config/plugins/cartex && \
-    curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.2/cartex-agy-plugin-v0.1.2.tar.gz \
+    curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.3/cartex-agy-plugin-v0.1.3.tar.gz \
     | tar -xz -C ~/.gemini/config/plugins/cartex
   ```
-- **Claude Code**: `cartex setup --global --target claude` automatically wires `~/.claude/settings.json` hooks once `cartex-hook` is installed in Step 1 (or extract `cartex-claude-plugin-v0.1.2.tar.gz` from [Releases](https://github.com/diaochangyu/Cartex/releases/tag/v0.1.2)).
+- **Claude Code**: `cartex setup --global --target claude` automatically wires `~/.claude/settings.json` hooks once `cartex-hook` is installed in Step 1 (or extract `cartex-claude-plugin-v0.1.3.tar.gz` from [Releases](https://github.com/diaochangyu/Cartex/releases/tag/v0.1.3)).
 
 ### Option D — Headless Linux Server Single-Port Hub (Behind Nginx 443)
 

@@ -147,7 +147,7 @@ export async function startHttpMcpServer(options: HttpMcpServerOptions): Promise
 
     // 1. 只读健康检查（不暴露本机路径）
     if (method === "GET" && pathname === "/health") {
-      sendJson(res, 200, { ok: true, transport: "streamable-http", version: "0.1.2" });
+      sendJson(res, 200, { ok: true, transport: "streamable-http", version: "0.1.3" });
       return;
     }
 

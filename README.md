@@ -27,7 +27,7 @@ Read https://raw.githubusercontent.com/diaochangyu/Cartex/main/INSTALL.md and in
 
 ```bash
 # 1. Install `cartex` and `cartex-hook` globally (once per machine)
-npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.2/cartex-0.1.2.tgz
+npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.3/cartex-0.1.3.tgz
 
 # 2. Register globally across all projects (Orca / Codex / Claude Code)
 cartex setup --global
@@ -39,7 +39,7 @@ For **Antigravity** native side-pane plugin (MCP Apps + Hooks):
 
 ```bash
 mkdir -p ~/.gemini/config/plugins/cartex && \
-  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.2/cartex-agy-plugin-v0.1.2.tar.gz \
+  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.3/cartex-agy-plugin-v0.1.3.tar.gz \
   | tar -xz -C ~/.gemini/config/plugins/cartex
 ```
 
