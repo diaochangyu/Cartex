@@ -85,7 +85,7 @@ export function createCartexMcpServer(options: CartexServerOptions): CartexMcpIn
   const webCanvasFallback = options.webCanvasFallback ?? true;
 
   const server = new McpServer(
-    { name: "cartex", version: "0.1.3" },
+    { name: "cartex", version: "0.1.4" },
     { debouncedNotificationMethods: ["notifications/tools/list_changed"] },
   );
 

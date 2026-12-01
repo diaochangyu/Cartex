@@ -88,4 +88,42 @@ describe("P10 multi-language infer skeleton & public boundary derivation", () =>
     expect(reality.unownedFiles).toEqual([]);
     expect(reality.penetrations).toEqual([]);
   });
+
+  it("[AC:infer-2] supports design-first docs-only repositories with 0 code units via both refined apply and heuristic infer", () => {
+    const repo = makeRepo({
+      "README.md": "# Archaeo Line Vector\n\nVectorize archaeological line drawings.\n",
+      "docs/architecture.md": "# Architecture\n\nPipeline: ingest -> trace -> export.\n",
+    });
+
+    const task = prepareInferTask(repo);
+    expect(task.units.length).toBe(0);
+    expect(task.docs.length).toBe(2);
+
+    // 1. 宿主精化方案在 0 候选单元时允许定义设计期概念模块（unitIds: []）
+    const cartexDir = join(repo, ".cartex");
+    const refinedRes = applyInferRefinement(
+      repo,
+      {
+        generatorId: "test-agent/v1",
+        system: { name: "Archaeo Line Vector", summary: "Vectorize line drawings", docs: [{ path: "README.md" }] },
+        modules: [
+          { id: "ingest", name: "Ingest", summary: "Image preprocessing", unitIds: [], docs: [{ path: "docs/architecture.md" }] },
+          { id: "tracer", name: "Tracer", summary: "Centerline vectorization", unitIds: [] },
+        ],
+      },
+      { outDir: cartexDir, mode: "refined", task },
+    );
+    expect(refinedRes.moduleCount).toBe(2);
+    expect(validateDir(cartexDir, { repoRoot: repo }).ok).toBe(true);
+
+    // 2. 启发式直出同样支持 0 候选单元
+    const heuristicCartexDir = join(repo, ".cartex-heuristic");
+    const heurRes = applyInferRefinement(repo, buildHeuristicRefinement(task), {
+      outDir: heuristicCartexDir,
+      mode: "heuristic",
+      task,
+    });
+    expect(heurRes.moduleCount).toBe(1);
+    expect(validateDir(heuristicCartexDir, { repoRoot: repo }).ok).toBe(true);
+  });
 });

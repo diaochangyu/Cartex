@@ -173,4 +173,39 @@ describe("Persistent bottom bar, workspace capsule & isolated deprecated hiding"
       expect(pinSpy).toHaveBeenCalledWith(true);
     });
   });
+
+  it("[AC:canvas-4] lists ALL Hub workspaces on uninitialized landing screen even when none are initialized yet", async () => {
+    const uninitState: CanvasState = {
+      ...makeState(),
+      uninitialized: true,
+      nodes: [],
+      edges: [],
+      repoRoot: "/home/orca/projects/repo-a",
+      availableWorkspaces: [
+        { repoRoot: "/home/orca/projects/repo-a", name: "repo-a", initialized: false, active: true },
+        { repoRoot: "/home/orca/projects/repo-b", name: "repo-b", initialized: false, active: false },
+        { repoRoot: "/home/orca/projects/repo-c", name: "repo-c", initialized: false, active: false },
+      ],
+    };
+    const bridge: HostBridge = new MockHostBridge(uninitState);
+    const switchSpy = vi.fn(async (repoRoot: string) => ({
+      changed: true as const,
+      version: 2,
+      state: { ...uninitState, version: 2, repoRoot },
+    }));
+    bridge.switchWorkspace = switchSpy;
+
+    render(<CartexCanvasApp bridge={bridge} pollIntervalMs={0} />);
+
+    // 空状态欢迎页直接展示全部 3 个未初始化 Hub 项目，且底部胶囊带总数 (3)
+    expect(await screen.findByText(/Hub 已发现 3 个项目/)).toBeTruthy();
+    const repoBBtn = screen.getByRole("button", { name: /repo-b/ });
+    expect(screen.getByRole("button", { name: /repo-c/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "切换或锁定工作区" }).textContent).toContain("(3)");
+
+    fireEvent.click(repoBBtn);
+    await waitFor(() => {
+      expect(switchSpy).toHaveBeenCalledWith("/home/orca/projects/repo-b");
+    });
+  });
 });

@@ -144,7 +144,9 @@ export function runInferTool(
       ? `警告：目标仓库 ${targetRoot} 已存在受保护的成熟意图图（${protection.protectedReasons.join("；")}）。请勿尝试用 cartex_infer(apply) 覆盖（即使 force: true 也会被硬拒绝），如需调整架构请改用 cartex_propose。`
       : protection.exists
         ? `目标仓库 ${targetRoot} 存在纯 inferred+draft 初稿，已产出确定性骨架（${task.units.length} 个候选单元、${task.candidateExternals.length} 个候选外部包）；如需重建初稿请在 apply 时显式传 force: true。`
-        : `已为 ${targetRoot} 产出确定性代码骨架（${task.units.length} 个候选单元、${task.unitEdges.length} 条单元间引用、${task.candidateExternals.length} 个候选外部包、${task.docs.length} 份核心文档）。请按 task.instructions 完成语义精化（可组织任意深度的纯容器 parent 与 shallowDirs），再调用 cartex_infer(action: "apply") 落盘。`;
+        : task.units.length === 0
+          ? `已为 ${targetRoot} 扫描完成：检测到 ${task.docs.length} 份核心文档、0 个 TS/JS/Python/Go/Rust 代码单元（纯文档/设计先行阶段或暂未内置探针的语言）。你可以直接依据文档规划概念模块（叶子模块传 unitIds: []），再调用 cartex_infer(action: "apply") 落盘设计期 draft 架构图。`
+          : `已为 ${targetRoot} 产出确定性代码骨架（${task.units.length} 个候选单元、${task.unitEdges.length} 条单元间引用、${task.candidateExternals.length} 个候选外部包、${task.docs.length} 份核心文档）。请按 task.instructions 完成语义精化（可组织任意深度的纯容器 parent 与 shallowDirs），再调用 cartex_infer(action: "apply") 落盘。`;
 
     return {
       action: "prepare",

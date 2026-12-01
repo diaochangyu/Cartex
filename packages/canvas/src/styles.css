@@ -185,8 +185,10 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
   left: 0;
   bottom: calc(100% + 6px);
   z-index: 60;
-  min-width: 210px;
-  max-width: 300px;
+  min-width: 220px;
+  max-width: 320px;
+  max-height: 60vh;
+  overflow-y: auto;
   padding: 4px;
   border-radius: 8px;
   background: var(--cx-surface);
@@ -195,6 +197,17 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.cx-hub-picker {
+  border-top: 1px solid var(--cx-border);
+  padding-top: 12px;
+}
+.cx-hub-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
 }
 .cx-ws-popover-divider {
   height: 1px;

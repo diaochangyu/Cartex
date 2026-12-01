@@ -2445,30 +2445,35 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                     或者在终端运行 <code>cartex infer .</code>（2 秒确定性启发式建图），落盘后画布同样会自动热重载。
                   </p>
                 ) : null}
-                {activeState.uninitialized &&
-                bridge.switchWorkspace &&
-                (activeState.availableWorkspaces ?? []).some((w) => w.initialized && w.repoRoot !== activeState.repoRoot) ? (
-                  <div className="cx-actions" style={{ marginTop: 12 }}>
-                    <span className="cx-muted">或切换到已有 Cartex 项目：</span>
-                    {(activeState.availableWorkspaces ?? [])
-                      .filter((w) => w.initialized && w.repoRoot !== activeState.repoRoot)
-                      .map((w) => (
-                        <button
-                          key={w.repoRoot}
-                          type="button"
-                          className="cx-btn cx-btn-sm"
-                          onClick={() =>
-                            void bridge
-                              .switchWorkspace!(w.repoRoot)
-                              .then((res) => {
-                                if (res.changed) applyIncomingState(res.state);
-                              })
-                              .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
-                          }
-                        >
-                          📁 切换到 {w.name}
-                        </button>
-                      ))}
+                {activeState.uninitialized && bridge.switchWorkspace && availableWorkspaces.length > 1 ? (
+                  <div className="cx-hub-picker" style={{ marginTop: 18 }}>
+                    <div className="cx-muted" style={{ marginBottom: 8, fontSize: 12 }}>
+                      Hub 已发现 {availableWorkspaces.length} 个项目（点击切换到任意项目查看或冷启动）：
+                    </div>
+                    <div className="cx-hub-grid">
+                      {availableWorkspaces.map((w) => {
+                        const isCurrent = w.repoRoot === activeState.repoRoot;
+                        return (
+                          <button
+                            key={w.repoRoot}
+                            type="button"
+                            className={`cx-btn cx-btn-sm ${isCurrent ? "active" : ""}`}
+                            title={`${w.repoRoot}（${w.initialized ? "已建图" : "未初始化"}）`}
+                            disabled={isCurrent}
+                            onClick={() =>
+                              void bridge
+                                .switchWorkspace!(w.repoRoot)
+                                .then((res) => {
+                                  if (res.changed) applyIncomingState(res.state);
+                                })
+                                .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+                            }
+                          >
+                            <span>{w.initialized ? "●" : "○"}</span> {w.name}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 ) : null}
               </div>
@@ -2731,7 +2736,10 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                         onClick={() => setWorkspaceMenuOpen((v) => !v)}
                       >
                         <span>{activeState.workspacePinned ? "📌" : "📁"}</span>
-                        <span>{currentWorkspaceName}</span>
+                        <span>
+                          {currentWorkspaceName}
+                          {availableWorkspaces.length > 1 ? ` (${availableWorkspaces.length})` : ""}
+                        </span>
                         <span>▾</span>
                       </button>
                       {workspaceMenuOpen ? (

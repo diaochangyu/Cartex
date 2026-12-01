@@ -8,6 +8,7 @@ import {
   type InferRefinement,
   type InferTask,
 } from "@cartex/core";
+import { toNodeId } from "./skeleton.ts";
 
 const InterfaceInputSchema = z.strictObject({
   id: LocalIdSchema,
@@ -67,24 +68,40 @@ export function buildHeuristicRefinement(task: InferTask): InferRefinement {
     .filter((d): d is NonNullable<typeof d> => Boolean(d))
     .map((d) => ({ path: d.path, ...(d.headings[0]?.anchor ? { anchor: d.headings[0].anchor } : {}) }));
 
-  const modules = task.units.map((u) => {
-    const symbolHint = u.exportedSymbols.length ? `导出 ${u.exportedSymbols.slice(0, 6).join("、")}` : `包含 ${u.fileCount} 个源码文件`;
-    const summary = u.description ?? `${u.suggestedName} 模块（${symbolHint}）。`;
-    const docs = u.relatedDocs.slice(0, 2).map((path) => ({ path }));
-    return {
-      id: u.suggestedId,
-      name: u.suggestedName,
-      summary,
-      unitIds: [u.unitId],
-      ...(docs.length ? { docs } : {}),
-      interfaces: [
-        {
-          id: "public-api",
-          summary: u.exportedSymbols.length ? `公开导出：${u.exportedSymbols.slice(0, 8).join(", ")}` : `${u.suggestedName} 对外能力`,
-        },
-      ],
-    };
-  });
+  const modules =
+    task.units.length > 0
+      ? task.units.map((u) => {
+          const symbolHint = u.exportedSymbols.length
+            ? `导出 ${u.exportedSymbols.slice(0, 6).join("、")}`
+            : `包含 ${u.fileCount} 个源码文件`;
+          const summary = u.description ?? `${u.suggestedName} 模块（${symbolHint}）。`;
+          const docs = u.relatedDocs.slice(0, 2).map((path) => ({ path }));
+          return {
+            id: u.suggestedId,
+            name: u.suggestedName,
+            summary,
+            unitIds: [u.unitId],
+            ...(docs.length ? { docs } : {}),
+            interfaces: [
+              {
+                id: "public-api",
+                summary: u.exportedSymbols.length
+                  ? `公开导出：${u.exportedSymbols.slice(0, 8).join(", ")}`
+                  : `${u.suggestedName} 对外能力`,
+              },
+            ],
+          };
+        })
+      : [
+          {
+            id: toNodeId(task.repoName),
+            name: task.repoName,
+            summary: rootReadme?.lead ?? `${task.repoName} 设计期架构草稿（尚未检测到代码单元，后续可补充模块与 paths）。`,
+            unitIds: [],
+            ...(task.docs.length ? { docs: task.docs.slice(0, 4).map((d) => ({ path: d.path })) } : {}),
+            interfaces: [{ id: "public-api", summary: `${task.repoName} 规划对外能力` }],
+          },
+        ];
 
   return {
     generatorId: "cartex-heuristic/v0",

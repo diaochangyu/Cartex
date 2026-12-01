@@ -220,9 +220,36 @@ export function applyInferRefinement(repoRoot: string, rawRefinement: unknown, o
       continue;
     }
 
-    // 叶子模块：必须有非空 unitIds 且匹配 >= 1 个源码文件
+    // 叶子模块：若仓库存在候选代码单元，则必须认领至少一个；
+    // 若仓库为纯文档/设计先行（units.length === 0），允许创建设计期 draft 概念模块（paths: []）。
     if (unitIds.length === 0) {
-      throw new CartexError("empty-leaf", `叶子模块 ${m.id} 没有子模块，必须通过 unitIds 认领至少一个候选单元`);
+      if (unitsById.size > 0) {
+        throw new CartexError("empty-leaf", `叶子模块 ${m.id} 没有子模块，必须通过 unitIds 认领至少一个候选单元`);
+      }
+      leafCount++;
+      const interfaces = (m.interfaces?.length ? m.interfaces : [{ id: "public-api", summary: `${m.name} 规划接口` }]).map((i) => ({
+        id: i.id,
+        level: "L0" as const,
+        summary: i.summary,
+      }));
+      const mod: ModuleNode = {
+        id: m.id,
+        kind: "module",
+        name: m.name,
+        summary: m.summary,
+        ...(m.parent ? { parent: m.parent } : {}),
+        maturity: "draft",
+        origin: "inferred",
+        reviewed: false,
+        axes: resolveInheritedAxes(m.id),
+        paths: [],
+        public: [],
+        docs: sanitizeDocLinks(root, m.id, m.docs, droppedDocLinks),
+        interfaces,
+        criteria: [],
+      };
+      nodes.set(mod.id, mod);
+      continue;
     }
     leafCount++;
 
