@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CartexError,
@@ -194,6 +194,90 @@ export function selectInitialWorkspace(activeWorkspaceFile?: string): { cartexDi
   return active;
 }
 
+const HUB_SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".cartex",
+  "dist",
+  "build",
+  "out",
+  "target",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".next",
+  ".turbo",
+  ".cache",
+]);
+
+/**
+ * 扫描 Hub 根目录（最多 2 层子目录，上限 maxWorkspaces），发现已初始化 `.cartex/` 或 Git 仓库工作区。
+ * 供单进程多项目 Hub（`cartex serve --hub <dir>`）在画布左下角直接下拉切换全部项目。
+ */
+export function scanHubWorkspaces(
+  hubRoots: readonly string[],
+  maxWorkspaces = 64,
+): { cartexDir: string; repoRoot: string }[] {
+  const found = new Map<string, { cartexDir: string; repoRoot: string }>();
+
+  const tryAdd = (dir: string): boolean => {
+    if (found.size >= maxWorkspaces) return false;
+    const resolved = resolve(dir);
+    if (found.has(resolved) || isForbiddenRoot(resolved)) return false;
+    const cartexDir = join(resolved, ".cartex");
+    const hasCartex = isCartexDir(cartexDir);
+    const hasGit = existsSync(join(resolved, ".git"));
+    if (hasCartex || hasGit) {
+      found.set(resolved, { repoRoot: resolved, cartexDir });
+      return true;
+    }
+    return false;
+  };
+
+  const walk = (dir: string, depth: number) => {
+    if (found.size >= maxWorkspaces || depth > 2) return;
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      if (found.size >= maxWorkspaces) return;
+      if (name.startsWith(".") || HUB_SKIP_DIRS.has(name)) continue;
+      const full = join(dir, name);
+      try {
+        if (!statSync(full).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      // 命中仓库根后不再下钻其内部子目录，避免把 monorepo 子包误判为独立仓库
+      if (tryAdd(full)) continue;
+      if (depth < 2) walk(full, depth + 1);
+    }
+  };
+
+  for (const rawRoot of hubRoots) {
+    if (!rawRoot.trim()) continue;
+    const resolvedRoot = resolve(rawRoot);
+    if (!existsSync(resolvedRoot)) continue;
+    try {
+      if (!statSync(resolvedRoot).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    tryAdd(resolvedRoot);
+    walk(resolvedRoot, 1);
+  }
+
+  return [...found.values()].sort((a, b) => {
+    const aInit = isCartexDir(a.cartexDir);
+    const bInit = isCartexDir(b.cartexDir);
+    if (aInit !== bInit) return aInit ? -1 : 1;
+    return basename(a.repoRoot).localeCompare(basename(b.repoRoot));
+  });
+}
+
 /** 纯内存投影：将 `alignmentReport.shouldBeStale` 中的 `locked`/`verified` 节点在克隆图上投影为 `stale`，绝不写盘。 */
 export function projectShouldBeStale(graph: IntentGraph): { graph: IntentGraph; alignment: AlignmentReport } {
   const alignment = alignmentReport(graph);
@@ -341,6 +425,7 @@ export class CartexRuntime {
   private _rootsSyncedAt = 0;
   private _workspacePinned = false;
   private _clientRootPaths: string[] = [];
+  private _hubRoots: string[] = [];
   private _rootsRefresher: (() => Promise<void>) | null = null;
   private _lastRootsRefreshAt = 0;
 
@@ -391,6 +476,11 @@ export class CartexRuntime {
     this._clientRootPaths = paths.map((p) => resolve(p));
   }
 
+  setHubRoots(roots: readonly string[]): void {
+    this._hubRoots = roots.map((r) => r.trim()).filter(Boolean).map((r) => resolve(r));
+    this.bumpVersion();
+  }
+
   setRootsRefresher(fn: (() => Promise<void>) | null): void {
     this._rootsRefresher = fn;
   }
@@ -416,12 +506,41 @@ export class CartexRuntime {
   /** 由画布显式切换工作区，并同步更新活跃工作区指针与已知工作区列表。 */
   switchWorkspace(targetRepoRoot: string): boolean {
     const resolvedRoot = resolve(targetRepoRoot);
-    if (!existsSync(resolvedRoot)) {
+    if (!existsSync(resolvedRoot) || !statSync(resolvedRoot).isDirectory()) {
       throw new CartexError("not-found", `目标工作区目录不存在：${resolvedRoot}`);
     }
+    if (isForbiddenRoot(resolvedRoot)) {
+      throw new CartexError("invalid-path", `禁止将根目录或用户主目录作为工作区：${resolvedRoot}`);
+    }
+    if (this._hubRoots.length > 0) {
+      const canonTarget = (() => {
+        try {
+          return realpathSync(resolvedRoot);
+        } catch {
+          return resolvedRoot;
+        }
+      })();
+      const inHub = this._hubRoots.some((hr) => {
+        const canonHub = (() => {
+          try {
+            return realpathSync(hr);
+          } catch {
+            return hr;
+          }
+        })();
+        return canonTarget === canonHub || canonTarget.startsWith(`${canonHub}${sep}`);
+      });
+      const knownOption = this.listAvailableWorkspaces().some((w) => w.repoRoot === resolvedRoot);
+      if (!inHub && !knownOption) {
+        throw new CartexError("permission-denied", `目标目录不在允许的 Hub 工作区范围内：${resolvedRoot}`);
+      }
+    }
+    const isGitRepo = existsSync(join(resolvedRoot, ".git"));
     const nextCartexDir = isCartexDir(resolvedRoot)
       ? resolvedRoot
-      : findExistingCartexDir(resolvedRoot) ?? join(resolvedRoot, ".cartex");
+      : isCartexDir(join(resolvedRoot, ".cartex")) || isGitRepo
+        ? join(resolvedRoot, ".cartex")
+        : findExistingCartexDir(resolvedRoot) ?? join(resolvedRoot, ".cartex");
     const effectiveRoot = isCartexDir(resolvedRoot) ? dirname(resolvedRoot) : resolvedRoot;
     const changed = this.retarget(nextCartexDir, effectiveRoot);
     if (this._activeWorkspaceFile) {
@@ -463,6 +582,7 @@ export class CartexRuntime {
 
     addCandidate(this._repoRoot, this._cartexDir);
     for (const p of this._clientRootPaths) addCandidate(p);
+    for (const h of scanHubWorkspaces(this._hubRoots)) addCandidate(h.repoRoot, h.cartexDir);
     for (const k of readKnownWorkspaces(this._activeWorkspaceFile)) addCandidate(k.repoRoot, k.cartexDir);
     if (this._activeWorkspaceFile) {
       const act = readActiveWorkspaceFile(this._activeWorkspaceFile);

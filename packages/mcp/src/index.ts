@@ -42,6 +42,7 @@ export {
   readActiveWorkspaceFile,
   readKnownWorkspaces,
   resolveCartexDir,
+  scanHubWorkspaces,
   selectCartexDirFromRoots,
   selectInitialWorkspace,
   type AutoRescanConfig,

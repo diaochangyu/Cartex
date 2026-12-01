@@ -27,7 +27,7 @@
 
 ```bash
 # 1. 全局安装 `cartex` 与 `cartex-hook`（每台机器只需一次）
-npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.1/cartex-0.1.1.tgz
+npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.2/cartex-0.1.2.tgz
 
 # 2. 全局注册（一次覆盖本机 Orca / Codex / Claude Code 所有项目）
 cartex setup --global
@@ -39,7 +39,7 @@ cartex setup --global
 
 ```bash
 mkdir -p ~/.gemini/config/plugins/cartex && \
-  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.1/cartex-agy-plugin-v0.1.1.tar.gz \
+  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.2/cartex-agy-plugin-v0.1.2.tar.gz \
   | tar -xz -C ~/.gemini/config/plugins/cartex
 ```
 

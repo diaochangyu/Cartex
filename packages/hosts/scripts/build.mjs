@@ -25,7 +25,7 @@ const MCP_SERVER_BUNDLE = join(MCP_PKG_DIR, "dist", "server.mjs");
 const CANVAS_PKG_DIR = join(REPO_ROOT, "packages", "canvas");
 const CANVAS_HTML_BUNDLE = join(CANVAS_PKG_DIR, "dist", "canvas.html");
 
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 const DESCRIPTION =
   "Shared architecture map for humans and AI agents: intent/reality reconciliation, proposal governance hooks, MCP tools, and interactive canvas.";
 

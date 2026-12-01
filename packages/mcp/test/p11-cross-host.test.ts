@@ -1,5 +1,6 @@
 // P11 跨宿主安全隔离、读写双 Token Web 画布服务与 Streamable HTTP 多会话 MCP 测试。
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,6 +15,7 @@ import {
   MODEL_TOOL_NAMES,
   CartexRuntime,
   createCartexMcpServer,
+  scanHubWorkspaces,
   selectInitialWorkspace,
   startHttpMcpServer,
   startWebCanvasServer,
@@ -198,6 +200,115 @@ describe("P11 WebCanvasServer security & F5 cookie isolation", () => {
       body: JSON.stringify({ entityKind: "node", id: "svc", reviewed: true }),
     });
     expect(okWrite.status).toBe(200);
+  });
+
+  it("[AC:mcp-5] supports single-port multi-project Hub (--hub) and Nginx 443 reverse-proxy (--public-origin subpath + fixed --token)", async () => {
+    const hubRoot = mkdtempSync(join(tmpdir(), "cartex-hub-"));
+    const outsideDir = mkdtempSync(join(tmpdir(), "cartex-outside-"));
+    cleanups.push(() => {
+      rmSync(hubRoot, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    });
+
+    // 构造 Hub 下 2 个仓库：proj-a（已初始化 .cartex/）与 proj-b（仅 .git 未初始化）
+    const projA = join(hubRoot, "proj-a");
+    const projB = join(hubRoot, "proj-b");
+    mkdirSync(join(projA, ".cartex"), { recursive: true });
+    writeFileSync(join(projA, ".cartex", "system.yaml"), "schema: cartex/v0\nname: ProjA\nsummary: s\n");
+    mkdirSync(join(projB, ".git"), { recursive: true });
+    mkdirSync(join(hubRoot, "node_modules", "ignored-pkg", ".git"), { recursive: true });
+
+    const discovered = scanHubWorkspaces([hubRoot]);
+    expect(discovered.map((d) => d.repoRoot)).toEqual([projA, projB]);
+
+    const runtime = new CartexRuntime(join(projA, ".cartex"));
+    runtime.setHubRoots([hubRoot]);
+    expect(runtime.listAvailableWorkspaces().map((w) => w.repoRoot)).toEqual([projA, projB]);
+
+    // Hub 模式下允许切换到 Hub 内其他仓库，但禁止越权切换到 Hub 之外的目录
+    expect(runtime.switchWorkspace(projB)).toBe(true);
+    expect(runtime.repoRoot).toBe(projB);
+    expect(() => runtime.switchWorkspace(outsideDir)).toThrow(/Hub 工作区范围内/);
+    expect(runtime.switchWorkspace(projA)).toBe(true);
+
+    // 模拟 Nginx 443 子路径反代：https://ops.example.com/cartex -> 127.0.0.1:<port>
+    const fixedToken = "my-super-secret-hub-token-0123456789";
+    const handle = await startWebCanvasServer(runtime, {
+      port: 0,
+      publicOrigin: "https://ops.example.com/cartex",
+      token: fixedToken,
+    });
+    cleanups.push(() => handle.close());
+
+    expect(handle.baseUrl).toBe("https://ops.example.com/cartex");
+    expect(handle.writeUrl).toBe(`https://ops.example.com/cartex/?token=${fixedToken}`);
+    expect(handle.readToken).not.toBe(fixedToken);
+
+    const rawHttp = (
+      method: string,
+      path: string,
+      headers: Record<string, string>,
+      body?: string,
+    ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> =>
+      new Promise((resolveReq, rejectReq) => {
+        const req = httpRequest(
+          { hostname: "127.0.0.1", port: handle.port, method, path, headers },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolveReq({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }),
+            );
+          },
+        );
+        req.on("error", rejectReq);
+        if (body !== undefined) req.write(body);
+        req.end();
+      });
+
+    // 1. 伪造 Host 被 403 拒绝
+    const badHost = await rawHttp("GET", `/cartex/?token=${fixedToken}`, { Host: "evil.example.com" });
+    expect(badHost.status).toBe(403);
+
+    // 2. 合法反代 Host + 子路径返回 HTML，注入公网 baseUrl 并下发 Secure + Path=/cartex Cookie
+    const okGet = await rawHttp("GET", `/cartex/?token=${fixedToken}`, {
+      Host: "ops.example.com",
+      "X-Forwarded-Proto": "https",
+    });
+    expect(okGet.status).toBe(200);
+    expect(okGet.body).toContain('"baseUrl":"https://ops.example.com/cartex"');
+    const setCookie = String(okGet.headers["set-cookie"] ?? "");
+    expect(setCookie).toContain("Path=/cartex");
+    expect(setCookie).toContain("Secure");
+
+    // 3. 合法 Origin + writeToken 通过子路径 POST 可切换工作区
+    const okSwitch = await rawHttp(
+      "POST",
+      "/cartex/api/app/cartex_app_get_state",
+      {
+        Host: "ops.example.com",
+        Origin: "https://ops.example.com",
+        "Content-Type": "application/json",
+        "X-Cartex-Token": fixedToken,
+      },
+      JSON.stringify({ switchRepoRoot: projB }),
+    );
+    expect(okSwitch.status).toBe(200);
+    expect(runtime.repoRoot).toBe(projB);
+
+    // 4. 只读 Token 严禁切换工作区（403）
+    const readSwitch = await rawHttp(
+      "POST",
+      "/cartex/api/app/cartex_app_get_state",
+      {
+        Host: "ops.example.com",
+        Origin: "https://ops.example.com",
+        "Content-Type": "application/json",
+        "X-Cartex-Token": handle.readToken,
+      },
+      JSON.stringify({ switchRepoRoot: projA }),
+    );
+    expect(readSwitch.status).toBe(403);
   });
 });
 

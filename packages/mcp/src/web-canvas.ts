@@ -20,6 +20,42 @@ export interface WebCanvasServerOptions {
   port?: number;
   /** 监听地址，默认 "127.0.0.1"。 */
   host?: string;
+  /**
+   * 可选反向代理公网入口（如 `https://cartex.example.com` 或 `https://example.com/cartex`），
+   * 仅显式配置时加入 Host/Origin 严格白名单并支持子路径路由与 Secure Cookie（适配 Nginx 443 / Cloudflare Tunnel / Tailscale）。
+   */
+  publicOrigin?: string;
+  /** 可选固定人权写 Token（>= 16 字符；供常驻 Hub 固定书签使用，省略则每次启动随机生成 256-bit Token）。 */
+  token?: string;
+}
+
+interface ParsedPublicOrigin {
+  origin: string;
+  host: string;
+  basePath: string;
+  baseUrl: string;
+  isHttps: boolean;
+}
+
+function parsePublicOrigin(raw: string | undefined): ParsedPublicOrigin | null {
+  if (!raw || !raw.trim()) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    throw new Error(`无效的 --public-origin：${raw}（示例：https://cartex.example.com 或 https://example.com/cartex）`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`--public-origin 仅支持 http:// 或 https:// 协议：${raw}`);
+  }
+  const basePath = parsed.pathname.replace(/\/+$/, "");
+  return {
+    origin: parsed.origin,
+    host: parsed.host,
+    basePath,
+    baseUrl: `${parsed.origin}${basePath}`,
+    isHttps: parsed.protocol === "https:",
+  };
 }
 
 export interface WebCanvasServerHandle {
@@ -57,14 +93,22 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
-function isAllowedHost(hostHeader: string | undefined, port: number): boolean {
+function isAllowedHost(hostHeader: string | undefined, port: number, publicConfig: ParsedPublicOrigin | null): boolean {
   if (!hostHeader) return false;
-  return hostHeader === `127.0.0.1:${port}` || hostHeader === `localhost:${port}`;
+  if (hostHeader === `127.0.0.1:${port}` || hostHeader === `localhost:${port}`) return true;
+  if (publicConfig && hostHeader.toLowerCase() === publicConfig.host.toLowerCase()) return true;
+  return false;
 }
 
-function isAllowedOrigin(originHeader: string | undefined, port: number): boolean {
+function isAllowedOrigin(
+  originHeader: string | undefined,
+  port: number,
+  publicConfig: ParsedPublicOrigin | null,
+): boolean {
   if (!originHeader) return false;
-  return originHeader === `http://127.0.0.1:${port}` || originHeader === `http://localhost:${port}`;
+  if (originHeader === `http://127.0.0.1:${port}` || originHeader === `http://localhost:${port}`) return true;
+  if (publicConfig && originHeader.toLowerCase() === publicConfig.origin.toLowerCase()) return true;
+  return false;
 }
 
 function injectWebConfig(html: string, config: WebCanvasClientConfig): string {
@@ -158,8 +202,16 @@ export async function startWebCanvasServer(
 ): Promise<WebCanvasServerHandle> {
   const host = options.host ?? "127.0.0.1";
   const requestedPort = options.port ?? 0;
-  const readToken = randomBytes(32).toString("hex");
-  const writeToken = randomBytes(32).toString("hex");
+  const publicConfig = parsePublicOrigin(options.publicOrigin);
+  const customToken = options.token?.trim();
+  if (customToken !== undefined && customToken.length > 0 && customToken.length < 16) {
+    throw new Error("--token 长度至少为 16 个字符，以保证人权治理通道安全");
+  }
+  const writeToken = customToken && customToken.length >= 16 ? customToken : randomBytes(32).toString("hex");
+  const readToken =
+    customToken && customToken.length >= 16
+      ? createHash("sha256").update(`cartex-read:${writeToken}`).digest("hex")
+      : randomBytes(32).toString("hex");
 
   const sseClients = new Set<ServerResponse>();
   let actualPort = requestedPort;
@@ -185,15 +237,25 @@ export async function startWebCanvasServer(
 
   const server: Server = createServer(async (req, res) => {
     const hostHeader = req.headers.host;
-    if (!isAllowedHost(hostHeader, actualPort)) {
+    if (!isAllowedHost(hostHeader, actualPort, publicConfig)) {
       sendJson(res, 403, { error: "Forbidden host" });
       return;
     }
 
     const reqUrl = new URL(req.url ?? "/", `http://127.0.0.1:${actualPort}`);
-    const pathname = reqUrl.pathname;
+    const rawPathname = reqUrl.pathname;
+    const pathname =
+      publicConfig?.basePath && (rawPathname === publicConfig.basePath || rawPathname.startsWith(`${publicConfig.basePath}/`))
+        ? rawPathname.slice(publicConfig.basePath.length) || "/"
+        : rawPathname;
     const method = (req.method ?? "GET").toUpperCase();
     const cookieName = `cartex_sid_${actualPort}`;
+    const isPublicRequest = Boolean(
+      publicConfig &&
+        (hostHeader?.toLowerCase() === publicConfig.host.toLowerCase() ||
+          typeof req.headers["x-forwarded-host"] === "string" ||
+          typeof req.headers["x-forwarded-proto"] === "string"),
+    );
 
     // 1. GET / — 返回画布 HTML，写入按端口隔离的 HttpOnly Cookie，并注入 WebCanvasClientConfig
     if (method === "GET" && (pathname === "/" || pathname === "/index.html")) {
@@ -207,7 +269,7 @@ export async function startWebCanvasServer(
       }
 
       const { html } = loadCanvasHtml(runtime);
-      const baseUrl = `http://${hostHeader}`;
+      const baseUrl = isPublicRequest && publicConfig ? publicConfig.baseUrl : `http://${hostHeader}`;
       const injected = injectWebConfig(html, {
         token,
         baseUrl,
@@ -215,11 +277,17 @@ export async function startWebCanvasServer(
         port: actualPort,
       });
 
+      const cookiePath = isPublicRequest && publicConfig?.basePath ? publicConfig.basePath : "/";
+      const useSecureCookie = Boolean(
+        (isPublicRequest && publicConfig?.isHttps) || req.headers["x-forwarded-proto"] === "https",
+      );
+      const cookieHeader = `${cookieName}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=${cookiePath}${useSecureCookie ? "; Secure" : ""}`;
+
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
-        "Set-Cookie": `${cookieName}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/`,
+        "Set-Cookie": cookieHeader,
         "Content-Security-Policy":
           "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:;",
       });
@@ -253,7 +321,7 @@ export async function startWebCanvasServer(
 
     // 3. POST /api/app/:toolName — 严格校验 Origin + X-Cartex-Token + 权限 + 体积上限
     if (method === "POST" && pathname.startsWith("/api/app/")) {
-      if (!isAllowedOrigin(req.headers.origin, actualPort)) {
+      if (!isAllowedOrigin(req.headers.origin, actualPort, publicConfig)) {
         sendJson(res, 403, { error: "Forbidden origin" });
         return;
       }
@@ -267,7 +335,7 @@ export async function startWebCanvasServer(
       const toolName = decodeURIComponent(pathname.slice("/api/app/".length));
       if (role === "read" && !READONLY_APP_TOOL_NAMES.has(toolName)) {
         sendJson(res, 403, {
-          error: `只读链接禁止调用写工具 ${toolName}，请在本地终端运行 npx cartex serve 获取人权治理链接。`,
+          error: `只读链接禁止调用写工具 ${toolName}，请使用完整人权治理链接。`,
         });
         return;
       }
@@ -282,6 +350,17 @@ export async function startWebCanvasServer(
           return;
         }
         sendJson(res, 400, { error: "Invalid JSON body" });
+        return;
+      }
+
+      if (
+        role === "read" &&
+        toolName === "cartex_app_get_state" &&
+        body &&
+        typeof body === "object" &&
+        ("switchRepoRoot" in body || "pinWorkspace" in body)
+      ) {
+        sendJson(res, 403, { error: "只读链接禁止切换或锁定服务端工作区。" });
         return;
       }
 
@@ -328,7 +407,7 @@ export async function startWebCanvasServer(
   }, 2000);
   pollTimer.unref();
 
-  const baseUrl = `http://${host}:${actualPort}`;
+  const baseUrl = publicConfig ? publicConfig.baseUrl : `http://${host}:${actualPort}`;
   const readUrl = `${baseUrl}/?token=${readToken}`;
   const writeUrl = `${baseUrl}/?token=${writeToken}`;
 

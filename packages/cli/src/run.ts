@@ -7,6 +7,7 @@ import { applyInferRefinement, inferRepo, prepareInferTask } from "@cartex/infer
 import {
   CartexRuntime,
   openBrowserUrl,
+  scanHubWorkspaces,
   startHttpMcpServer,
   startStdioMcpServer,
   startWebCanvasServer,
@@ -65,8 +66,8 @@ export const USAGE = `用法：
                                             反向生成 .cartex/ 草稿，或导出/应用宿主 Agent 精化任务包
   cartex eval <repo> [--cartex dir] [--emit-tasks dir | --score dir] [--commits n] [--json]
                                             运行三层自动评测，或导出独立盲测任务包/判分汇总
-  cartex serve [--port 0] [--no-open] [--dir d]
-                                            启动本地 Web 交互画布（含一次性人权治理 Token）
+  cartex serve [--port 0] [--hub dir1,dir2] [--public-origin https://...] [--token s] [--no-open] [--dir d]
+                                            启动本地 Web 交互画布（--hub 单进程切换多项目；--public-origin 适配 Nginx 443 反代）
   cartex mcp [--transport stdio|http] [--port 3847] [--token s] [--app-tools auto|enabled|disabled] [--dir d]
                                             启动 Cartex MCP Server（默认 stdio；http 供 ChatGPT 桌面版接入）
   cartex setup [--project | --global] [--target claude|cursor|codex|vscode|orca|chatgpt|all] [--dry-run] [--dir d]
@@ -167,6 +168,8 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         score: { type: "string" },
         commits: { type: "string" },
         port: { type: "string" },
+        hub: { type: "string" },
+        "public-origin": { type: "string" },
         transport: { type: "string" },
         token: { type: "string" },
         "allow-unauthenticated": { type: "boolean", default: false },
@@ -388,21 +391,43 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         return report.l1.passed ? 0 : 1;
       }
       case "serve": {
-        const dir = dirOf(positionals[0] ?? values.dir);
+        const hubRaw = values.hub ?? process.env.CARTEX_HUB_DIRS;
+        const hubRoots = hubRaw
+          ? hubRaw
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .map((s) => resolve(io.cwd, s))
+          : [];
+        const discovered = hubRoots.length > 0 ? scanHubWorkspaces(hubRoots) : [];
+        const explicitTarget = positionals[0] ?? values.dir;
+        const dir = explicitTarget
+          ? dirOf(explicitTarget)
+          : discovered.length > 0
+            ? discovered[0]!.cartexDir
+            : dirOf(undefined);
         const port = values.port !== undefined ? Number.parseInt(values.port, 10) : 0;
         if (!Number.isFinite(port) || port < 0 || port > 65535) {
           io.err(`--port 必须是 0~65535 的整数`);
           return 2;
         }
+        const publicOrigin = values["public-origin"] ?? process.env.CARTEX_PUBLIC_ORIGIN;
+        const token = values.token ?? process.env.CARTEX_WEB_TOKEN;
         const canvasHtmlPath = values["canvas-html"] ?? process.env.CARTEX_CANVAS_HTML;
         const runtime = new CartexRuntime(dir, undefined, canvasHtmlPath);
-        const handle = await startWebCanvasServer(runtime, { port });
-        io.out(`Cartex Web 画布已启动（本地回环，人权治理链接）：`);
-        io.out(`  ${handle.writeUrl}`);
-        io.out(`只读预览链接（安全分享/Orca 嵌入预览）：`);
-        io.out(`  ${handle.readUrl}`);
+        if (hubRoots.length > 0) {
+          runtime.setHubRoots(hubRoots);
+        }
+        const handle = await startWebCanvasServer(runtime, {
+          port,
+          ...(publicOrigin !== undefined ? { publicOrigin } : {}),
+          ...(token !== undefined ? { token } : {}),
+        });
+        io.out(`Cartex Web 画布已启动（监听 127.0.0.1:${handle.port}${hubRoots.length > 0 ? `，Hub 已发现 ${discovered.length} 个项目` : ""}）：`);
+        io.out(`  人权治理链接：${handle.writeUrl}`);
+        io.out(`  只读预览链接：${handle.readUrl}`);
         io.out(`按 Ctrl+C 停止服务。`);
-        if (!values["no-open"] && process.env.CARTEX_NO_OPEN !== "1") {
+        if (!values["no-open"] && !publicOrigin && process.env.CARTEX_NO_OPEN !== "1") {
           openBrowserUrl(handle.writeUrl);
         }
         await new Promise<void>((resolveStop) => {
