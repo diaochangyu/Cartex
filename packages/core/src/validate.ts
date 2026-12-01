@@ -245,6 +245,8 @@ export function validate(graph: IntentGraph, options: ValidateOptions = {}): Iss
 
   // ---- 批注 ----
   for (const note of graph.notes.values()) {
+    // 已关闭或放弃（closed / wontfix）的历史归档批注允许其原目标节点/依赖后续被移除，避免永久锁死废弃节点清理
+    if (note.status === "closed" || note.status === "wontfix") continue;
     const file = `notes/${note.id}.md`;
     const t = note.target;
     if (t.system === true) continue;

@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -799,5 +799,60 @@ describe("MCP roots/list workspace auto-discovery", () => {
     expect(res.isError).toBeFalsy();
     const sc = res.structuredContent as { outcomes: { node: string }[] };
     expect(Array.isArray(sc.outcomes)).toBe(true);
+  });
+
+  it("[AC:mcp-3] deletes deprecated node with archived note and removes its orphaned contract file", async () => {
+    const { client, runtime } = await setup();
+
+    // 1. 创建一个带内部契约文件的废弃孤立节点与一条已关闭历史批注
+    const contractPath = join(runtime.cartexDir, "contracts", "legacy", "api.ts");
+    mkdirSync(dirname(contractPath), { recursive: true });
+    writeFileSync(contractPath, "export interface LegacyApi {}\n", "utf8");
+    runtime.store.createNode({
+      id: "legacy",
+      kind: "module",
+      name: "Legacy",
+      summary: "待删除的废弃模块",
+      maturity: "deprecated",
+      origin: "human",
+      reviewed: true,
+      axes: { layer: "app" },
+      paths: [],
+      public: [],
+      docs: [],
+      interfaces: [{ id: "api", level: "L2", summary: "旧接口", contract: "contracts/legacy/api.ts" }],
+      criteria: [],
+    });
+    runtime.store.saveNote({
+      id: "note-legacy-closed",
+      target: { node: "legacy" },
+      status: "closed",
+      author: "human",
+      body: "已归档的历史批注",
+    });
+
+    // 2. 提交 delete_node 提议（因含接口走 locked 先审后生效）
+    const propRes = await client.callTool({
+      name: "cartex_propose",
+      arguments: {
+        reason: "物理移除已废弃模块 legacy",
+        ops: [{ op: "delete_node", id: "legacy" }],
+      },
+    });
+    expect(propRes.isError).toBeFalsy();
+    const proposalId = (propRes.structuredContent as { proposal: { id: string; status: string } }).proposal.id;
+    expect((propRes.structuredContent as { proposal: { status: string } }).proposal.status).toBe("pending");
+
+    // 3. 人在画布批准提议 → nodes/legacy.yaml 与孤立 contracts/legacy/api.ts 及其空目录均被物理清理
+    const approveRes = await client.callTool({
+      name: "cartex_app_review_proposal",
+      arguments: { proposalId, decision: "approve" },
+    });
+    expect(approveRes.isError).toBeFalsy();
+    expect(existsSync(join(runtime.cartexDir, "nodes", "legacy.yaml"))).toBe(false);
+    expect(existsSync(contractPath)).toBe(false);
+    expect(existsSync(dirname(contractPath))).toBe(false);
+    // 历史已关闭批注保留且全图校验零错
+    expect(existsSync(join(runtime.cartexDir, "notes", "note-legacy-closed.md"))).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 // 提议引擎：按区域生效（ADR-0007、ADR-0018）、文件哈希基线校验、内存预演校验、审阅与一键撤回。
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import {
   CartexError,
@@ -217,6 +217,8 @@ interface DryRunResult {
   deletedEdges: string[];
   systemChanged: boolean;
   contracts: { path: string; content: string }[];
+  /** 仅归属已删除节点且位于 `.cartex/contracts/**` 下的孤立契约相对路径，随 `delete_node` 落盘清理。 */
+  deletedContracts: string[];
 }
 
 function assertAiMaturityAllowed(nodeId: string, nextMaturity: unknown, prevMaturity?: string): void {
@@ -503,6 +505,30 @@ function dryRunOps(cartexDir: string, repoRoot: string, baseGraph: IntentGraph, 
     }
   }
 
+  // 收集仅归属被删除节点且位于 `.cartex/contracts/**` 下的孤立契约文件（绝不触碰源码仓库文件或仍被其他节点引用的契约）
+  const survivingContracts = new Set<string>();
+  for (const n of g.nodes.values()) {
+    if (n.kind === "spike") continue;
+    for (const iface of n.interfaces) {
+      if (iface.contract) survivingContracts.add(normalize(iface.contract).replace(/\\/g, "/"));
+    }
+  }
+  for (const c of contracts) {
+    survivingContracts.add(normalize(c.path).replace(/\\/g, "/"));
+  }
+  const deletedContractsSet = new Set<string>();
+  for (const id of deletedNodeIds) {
+    const prev = baseGraph.nodes.get(id);
+    if (!prev || prev.kind === "spike") continue;
+    for (const iface of prev.interfaces) {
+      if (!iface.contract) continue;
+      const clean = normalize(iface.contract).replace(/\\/g, "/");
+      if (!clean.startsWith("contracts/") || clean.startsWith("contracts/..") || isAbsolute(clean)) continue;
+      if (survivingContracts.has(clean)) continue;
+      deletedContractsSet.add(safeCartexRelPath(cartexDir, clean));
+    }
+  }
+
   return {
     nextGraph: g,
     normalizedOps,
@@ -514,6 +540,7 @@ function dryRunOps(cartexDir: string, repoRoot: string, baseGraph: IntentGraph, 
     deletedEdges: [...deletedEdgeIds],
     systemChanged,
     contracts,
+    deletedContracts: [...deletedContractsSet],
   };
 }
 
@@ -526,6 +553,20 @@ function commitDryRun(runtime: CartexRuntime, plan: DryRunResult): void {
   if (plan.systemChanged) runtime.store.saveSystem(plan.nextGraph.system);
   for (const id of plan.deletedEdges) runtime.store.deleteEdge(id);
   for (const id of plan.deletedNodes) runtime.store.deleteNode(id);
+  const contractsRoot = resolve(runtime.cartexDir, "contracts");
+  for (const rel of plan.deletedContracts) {
+    const full = resolve(runtime.cartexDir, safeCartexRelPath(runtime.cartexDir, rel));
+    if (full.startsWith(`${contractsRoot}/`) && existsSync(full)) {
+      rmSync(full, { force: true });
+      // 自底向上裁剪 `.cartex/contracts/` 下因删除孤立契约而产生的空目录
+      let parent = dirname(full);
+      while (parent !== contractsRoot && parent.startsWith(`${contractsRoot}/`)) {
+        if (!existsSync(parent) || readdirSync(parent).length > 0) break;
+        rmdirSync(parent);
+        parent = dirname(parent);
+      }
+    }
+  }
   for (const n of plan.createdNodes) runtime.store.createNode(n);
   for (const n of plan.updatedNodes) runtime.store.updateNode(n.id, n);
   for (const e of plan.createdEdges) runtime.store.createEdge(e);
@@ -593,9 +634,10 @@ export function submitProposal(
   const createdAt = new Date().toISOString();
 
   if (zone === "draft") {
-    const rollbackSnapshots = captureSnapshots(runtime.cartexDir, files);
+    const snapshotFiles = [...new Set([...files, ...plan.deletedContracts])];
+    const rollbackSnapshots = captureSnapshots(runtime.cartexDir, snapshotFiles);
     commitDryRun(runtime, plan);
-    const appliedHashes = captureHashes(runtime.cartexDir, files);
+    const appliedHashes = captureHashes(runtime.cartexDir, snapshotFiles);
     const stalePropagated = onContractMutated();
     const proposal: Proposal = {
       id,

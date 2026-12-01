@@ -98,6 +98,35 @@ describe("validate", () => {
     expect(validate({ ...g, notes })).toEqual([]);
   });
 
+  it("[AC:core-1] allows archived (closed/wontfix) notes whose target was later removed while rejecting active dangling notes", () => {
+    const g = loadFixture();
+    const notes = new Map(g.notes);
+    notes.set("n-archived-node", {
+      id: "n-archived-node",
+      target: { node: "removed-legacy" },
+      status: "closed",
+      author: "human",
+      body: "历史归档批注",
+    });
+    notes.set("n-archived-edge", {
+      id: "n-archived-edge",
+      target: { edge: "removed-legacy--depends--core" },
+      status: "wontfix",
+      author: "human",
+      body: "已放弃批注",
+    });
+    expect(validate({ ...g, notes })).toEqual([]);
+
+    notes.set("n-active-dangling", {
+      id: "n-active-dangling",
+      target: { node: "removed-legacy" },
+      status: "addressed",
+      author: "human",
+      body: "未关闭批注仍应拦截",
+    });
+    expect(validate({ ...g, notes }).map((i) => i.code)).toContain("note-target");
+  });
+
   it("reserves kind as a built-in axis and accepts kind:<种类> selectors", () => {
     const g = loadFixture();
     const reserved = { ...g.system, axes: { ...g.system.axes, kind: { values: ["x"] } } };
