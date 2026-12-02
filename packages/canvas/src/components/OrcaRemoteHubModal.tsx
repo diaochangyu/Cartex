@@ -46,7 +46,7 @@ function validateHubUrl(raw: string): string | null {
   return null;
 }
 
-const VER = typeof __CARTEX_VERSION__ === "string" && __CARTEX_VERSION__ ? __CARTEX_VERSION__ : "0.1.7";
+const VER = typeof __CARTEX_VERSION__ === "string" && __CARTEX_VERSION__ ? __CARTEX_VERSION__ : "0.1.8";
 const LOCAL_INSTALL_CMD = `npm i -g https://github.com/diaochangyu/Cartex/releases/download/v${VER}/cartex-${VER}.tgz`;
 
 export function OrcaRemoteHubModal({

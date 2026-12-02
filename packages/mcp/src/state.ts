@@ -1,7 +1,7 @@
 // MCP Server 运行时状态：定位 .cartex/、维护单调版本号、槽位级布局合并、纯只读画布投影与画布在场自动重扫。
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -859,6 +859,59 @@ export class CartexRuntime {
     if (this._activeWorkspaceFile) {
       const act = readActiveWorkspaceFile(this._activeWorkspaceFile);
       if (act) addCandidate(act.repoRoot, act.cartexDir);
+    }
+
+    // 本地无 Hub 沙箱模式（如 Antigravity / Claude Code / Codex stdio MCP）：
+    // 安全扫描当前项目父目录下的 1 层同级 Git/Cartex 仓库（跳过根目录、$HOME 与系统临时目录），
+    // 让侧栏左下角工作区切换器开箱即可一键切换同目录组内的其它项目。
+    if (this._hubRoots.length === 0) {
+      const homeNorm = resolve(homedir());
+      const tmpNorm = resolve(tmpdir());
+      const tmpReal = safeRealpathStr(tmpNorm);
+      const isUnsafeParent = (dir: string): boolean => {
+        const norm = resolve(dir);
+        if (norm === dirname(norm)) return true; // 文件系统根目录
+        if (norm === homeNorm || norm === "/Users" || norm === "/home" || norm === "/var" || norm === "/tmp" || norm === "/private/tmp" || norm === "/etc" || norm === "/opt" || norm === "/usr") {
+          return true;
+        }
+        const real = safeRealpathStr(norm);
+        if (
+          norm === tmpNorm ||
+          norm.startsWith(`${tmpNorm}${sep}`) ||
+          real === tmpReal ||
+          real.startsWith(`${tmpReal}${sep}`) ||
+          real.startsWith("/private/var/folders/") ||
+          norm.startsWith("/var/folders/")
+        ) {
+          return true;
+        }
+        return false;
+      };
+      const parentDirs = new Set<string>();
+      for (const anchor of [this._repoRoot, ...this._clientRootPaths]) {
+        const parent = dirname(resolve(anchor));
+        if (!isUnsafeParent(parent)) parentDirs.add(parent);
+      }
+      const SKIP_SIBLING_DIRS = new Set(["node_modules", "dist", "build", "target", ".git", ".cartex", "__pycache__", "vendor"]);
+      for (const parent of parentDirs) {
+        try {
+          const entries = readdirSync(parent, { withFileTypes: true });
+          let added = 0;
+          for (const ent of entries) {
+            if (added >= 32) break;
+            if (!ent.isDirectory() || ent.name.startsWith(".") || SKIP_SIBLING_DIRS.has(ent.name)) continue;
+            const childRoot = join(parent, ent.name);
+            const hasCartex = isCartexDir(join(childRoot, ".cartex"));
+            const hasGit = existsSync(join(childRoot, ".git"));
+            if (hasCartex || hasGit) {
+              addCandidate(childRoot);
+              added++;
+            }
+          }
+        } catch {
+          // 无权读取父目录时静默忽略
+        }
+      }
     }
 
     return [...seen.values()].sort((a, b) => {

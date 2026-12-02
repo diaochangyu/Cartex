@@ -1143,12 +1143,9 @@ export function createOrcaCartexWorker(
         };
       }
       if (toolName === "cartex_app_get_state") {
-        const syncedPath =
-          typeof effectiveArgs.switchRepoRoot === "string"
-            ? effectiveArgs.switchRepoRoot
-            : ws?.path;
-        if (syncedPath) {
-          lastSyncedRepoByTarget.set(targetKey, normalizePathKey(syncedPath));
+        // 仅记录当前 Orca 聚焦宿主机工作区路径，绝不用用户手动切入的 switchRepoRoot 覆盖，避免 2s 轮询把手动切项目拉回原工作区
+        if (ws?.path) {
+          lastSyncedRepoByTarget.set(targetKey, normalizePathKey(ws.path));
         }
         const obj = asPlainObject(res.data);
         if (ws?.path && obj.state !== undefined) {
@@ -1185,12 +1182,8 @@ export function createOrcaCartexWorker(
     }
 
     if (toolName === "cartex_app_get_state") {
-      const syncedPath =
-        typeof effectiveArgs.switchRepoRoot === "string"
-          ? effectiveArgs.switchRepoRoot
-          : ws?.path;
-      if (syncedPath) {
-        lastSyncedRepoByTarget.set(targetKey, normalizePathKey(syncedPath));
+      if (ws?.path) {
+        lastSyncedRepoByTarget.set(targetKey, normalizePathKey(ws.path));
       }
       const obj = asPlainObject(res.data);
       const st = asPlainObject(obj.state);

@@ -2052,7 +2052,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const bottomBarVisible = !(isPortrait && panelOpen);
   const availableWorkspaces = activeState.availableWorkspaces ?? [];
   const canSwitchWorkspace = Boolean(
-    !isHistoryMode && bridge.switchWorkspace && (availableWorkspaces.length > 1 || activeState.workspacePinned),
+    !isHistoryMode && bridge.switchWorkspace && (availableWorkspaces.length >= 1 || activeState.workspacePinned),
   );
   const currentWorkspaceOption = availableWorkspaces.find((w) => w.repoRoot === activeState.repoRoot);
   const currentWorkspaceName =
@@ -3302,6 +3302,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                                 .switchWorkspace(repoRoot)
                                 .then((res) => {
                                   if (res.changed) applyIncomingState(res.state);
+                                  if (!timelineOpenRef.current) void fetchOverlay(true);
                                 })
                                 .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
                             }}
