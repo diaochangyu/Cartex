@@ -9,6 +9,7 @@ import type {
   Maturity,
   NodeId,
   Note,
+  ProjectWorktreeOverlayResult,
 } from "@cartex/core";
 import type {
   AppConfirmCriterionInput,
@@ -40,6 +41,7 @@ export class MockHostBridge implements HostBridge {
   private state: CanvasState;
   private historyList: HistoryListResult = { commits: [] };
   private historySnapshots: Record<string, HistorySnapshotResult> = {};
+  private worktreeOverlay: ProjectWorktreeOverlayResult | null = null;
   readonly actions: RecordedHostAction[] = [];
   readonly toolCalls: { name: string; input: unknown }[] = [];
   private readonly focusListeners = new Set<(focus: NodeId | null, mode?: CanvasMode) => void>();
@@ -52,6 +54,10 @@ export class MockHostBridge implements HostBridge {
   setHistoryData(list: HistoryListResult, snapshots: Record<string, HistorySnapshotResult>): void {
     this.historyList = structuredClone(list);
     this.historySnapshots = structuredClone(snapshots);
+  }
+
+  setWorktreeOverlay(overlay: ProjectWorktreeOverlayResult | null): void {
+    this.worktreeOverlay = overlay ? structuredClone(overlay) : null;
   }
 
   get currentState(): CanvasState {
@@ -203,6 +209,34 @@ export class MockHostBridge implements HostBridge {
     const hit = this.historySnapshots[sha];
     if (!hit) throw new Error(`快照 ${sha} 不存在`);
     return structuredClone(hit);
+  }
+
+  async getWorktreeOverlay(force?: boolean): Promise<ProjectWorktreeOverlayResult> {
+    this.toolCalls.push({ name: "cartex_app_get_worktree_overlay", input: force ? { force: true } : {} });
+    if (this.worktreeOverlay) return structuredClone(this.worktreeOverlay);
+    const repoRoot = this.state.repoRoot ?? "/mock";
+    return {
+      projectKey: "mock",
+      projectName: this.state.system.name,
+      baselineRepoRoot: repoRoot,
+      baselineInitialized: !this.state.uninitialized,
+      activeRepoRoot: repoRoot,
+      worktrees: [
+        {
+          repoRoot,
+          name: this.state.system.name,
+          isMainRepo: true,
+          initialized: !this.state.uninitialized,
+          changedFiles: [],
+          touchedNodes: [],
+          touchedContracts: [],
+          dirtyCount: 0,
+          aheadCount: 0,
+        },
+      ],
+      conflicts: [],
+      scannedAt: new Date().toISOString(),
+    };
   }
 
   async refreshReality(): Promise<AppRefreshRealityOutput> {

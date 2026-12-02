@@ -20,30 +20,103 @@ import type { LayoutDirection } from "../layout/elk.ts";
 import { CanvasLegend } from "./CanvasLegend.tsx";
 import { NodeStatusIcon } from "./NodeStatusIcon.tsx";
 
+export interface NodeWorktreeBadge {
+  repoRoot: string;
+  name: string;
+  branch?: string;
+  color: string;
+  agentState?: "working" | "blocked" | "waiting" | "done";
+  agentName?: string;
+  dirtyCount: number;
+  aheadCount: number;
+}
+
+export interface NodeOverlayMeta {
+  worktrees: NodeWorktreeBadge[];
+  conflictSeverity?: "error" | "warning";
+  conflictCount: number;
+  conflictSummary?: string;
+  matchesFilter: boolean;
+}
+
 interface CartexFlowNodeData extends Record<string, unknown> {
   model: ViewNodeModel;
   direction: LayoutDirection;
   compact: boolean;
+  overlayMeta?: NodeOverlayMeta;
+  overlayFilterActive: boolean;
   onToggleCollapse: (id: NodeId) => void;
 }
 
 type CartexFlowNode = Node<CartexFlowNodeData, "cartex">;
 
 function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
-  const { model, direction, compact, onToggleCollapse } = data;
+  const { model, direction, compact, overlayMeta, overlayFilterActive, onToggleCollapse } = data;
   const n = model.node;
   const maturity = n.kind === "module" ? n.maturity : n.kind;
   const expandedGroup = model.isParent && !model.isCollapsed;
   const targetPos = direction === "DOWN" ? Position.Top : Position.Left;
   const sourcePos = direction === "DOWN" ? Position.Bottom : Position.Right;
   const showId = !compact || n.name.toLowerCase() !== n.id.toLowerCase();
+  const overlayFilterClass = overlayFilterActive
+    ? overlayMeta?.matchesFilter
+      ? "cx-node-wt-match"
+      : "cx-node-wt-dimmed"
+    : "";
+  const wtBadges = overlayMeta?.worktrees ?? [];
+  const visibleDots = wtBadges.slice(0, 3);
+  const extraDotCount = Math.max(0, wtBadges.length - visibleDots.length);
+  const wtTooltip = wtBadges
+    .map((w) => {
+      const label = w.branch && w.branch !== "HEAD" ? `${w.name} (${w.branch})` : w.name;
+      return w.agentState ? `${label} [${w.agentState}]` : label;
+    })
+    .join(" / ");
 
   return (
     <div
-      className={`cx-node cx-kind-${n.kind} cx-mat-${maturity} cx-hl-${model.highlight} ${compact ? "cx-node-compact" : ""} ${expandedGroup ? "cx-node-group-expanded" : ""}`}
+      className={`cx-node cx-kind-${n.kind} cx-mat-${maturity} cx-hl-${model.highlight} ${compact ? "cx-node-compact" : ""} ${expandedGroup ? "cx-node-group-expanded" : ""} ${overlayFilterClass}`}
       style={{ width: model.width, minHeight: model.height }}
     >
       <Handle type="target" position={targetPos} />
+      {wtBadges.length > 0 ? (
+        <div
+          className={`cx-node-wt-strip ${compact ? "cx-node-wt-strip-compact" : "cx-node-wt-strip-wide"}`}
+          title={`并发变更 Worktree：${wtTooltip}`}
+          aria-label={`并发变更 Worktree：${wtTooltip}`}
+        >
+          {visibleDots.map((w) => {
+            const isWorking = w.agentState === "working";
+            const isWaitingOrBlocked = w.agentState === "blocked" || w.agentState === "waiting";
+            return (
+              <span
+                key={w.repoRoot}
+                className={`cx-node-wt-item ${compact ? "cx-node-wt-dot-only" : "cx-node-wt-pill"}`}
+              >
+                <span
+                  className={`cx-node-wt-dot ${isWorking ? "cx-wt-dot-pulse" : isWaitingOrBlocked ? "cx-wt-dot-warn-pulse" : ""}`}
+                  style={{ backgroundColor: w.color }}
+                />
+                {!compact ? (
+                  <span className="cx-node-wt-pill-text">
+                    {(w.branch && w.branch !== "HEAD" ? w.branch : w.name).slice(0, 12)}
+                  </span>
+                ) : null}
+              </span>
+            );
+          })}
+          {extraDotCount > 0 ? <span className="cx-node-wt-extra">+{extraDotCount}</span> : null}
+        </div>
+      ) : null}
+      {overlayMeta?.conflictSeverity ? (
+        <span
+          className={`cx-node-wt-conflict cx-node-wt-conflict-${overlayMeta.conflictSeverity}`}
+          title={overlayMeta.conflictSummary || "检测到并发 Worktree 冲突或契约波及"}
+          aria-label={overlayMeta.conflictSeverity === "error" ? "同模块并发冲突" : "契约波及预警"}
+        >
+          {overlayMeta.conflictSeverity === "error" ? "⚔" : "⚡"}
+        </span>
+      ) : null}
       <div className="cx-node-header">
         <span className="cx-node-title" title={n.name}>
           {n.name}
@@ -326,6 +399,9 @@ export interface CanvasViewProps {
   /** Time Machine v2：温和三脚架相机兜底按钮（当前帧节点过小或出界时出现）。 */
   showRefocusButton?: boolean;
   onRefocusFrame?: () => void;
+  /** P13b：多 Worktree 并发叠加层节点元数据与筛选激活态（历史模式须不传入）。 */
+  nodeOverlayMap?: ReadonlyMap<NodeId, NodeOverlayMeta>;
+  overlayFilterActive?: boolean;
   onSelectNode: (id: NodeId | null) => void;
   onSelectEdge?: (id: string) => void;
   onNodeDoubleClick?: (id: NodeId) => void;
@@ -342,17 +418,29 @@ function buildFlowNodes(
   models: readonly ViewNodeModel[],
   direction: LayoutDirection,
   compact: boolean,
+  nodeOverlayMap: ReadonlyMap<NodeId, NodeOverlayMeta> | undefined,
+  overlayFilterActive: boolean,
   onToggleCollapse: (id: NodeId) => void,
 ): CartexFlowNode[] {
-  return models.map((m) => ({
-    id: m.id,
-    type: "cartex",
-    position: { x: m.x, y: m.y },
-    width: m.width,
-    height: m.height,
-    ...(m.parentId ? { parentId: m.parentId, extent: "parent" as const } : {}),
-    data: { model: m, direction, compact, onToggleCollapse },
-  }));
+  return models.map((m) => {
+    const overlayMeta = nodeOverlayMap?.get(m.id);
+    return {
+      id: m.id,
+      type: "cartex",
+      position: { x: m.x, y: m.y },
+      width: m.width,
+      height: m.height,
+      ...(m.parentId ? { parentId: m.parentId, extent: "parent" as const } : {}),
+      data: {
+        model: m,
+        direction,
+        compact,
+        ...(overlayMeta ? { overlayMeta } : {}),
+        overlayFilterActive,
+        onToggleCollapse,
+      },
+    };
+  });
 }
 
 function truncateEdgeLabel(label: string | undefined): string | undefined {
@@ -393,6 +481,8 @@ export function CanvasView({
   historyAnimated = false,
   showRefocusButton = false,
   onRefocusFrame,
+  nodeOverlayMap,
+  overlayFilterActive = false,
   onSelectNode,
   onSelectEdge,
   onNodeDoubleClick,
@@ -407,12 +497,12 @@ export function CanvasView({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<CartexFlowNode>(
-    buildFlowNodes(view.nodes, direction, compact, onToggleCollapse),
+    buildFlowNodes(view.nodes, direction, compact, nodeOverlayMap, overlayFilterActive, onToggleCollapse),
   );
 
   useEffect(() => {
-    setRfNodes(buildFlowNodes(view.nodes, direction, compact, onToggleCollapse));
-  }, [view.nodes, direction, compact, onToggleCollapse, setRfNodes]);
+    setRfNodes(buildFlowNodes(view.nodes, direction, compact, nodeOverlayMap, overlayFilterActive, onToggleCollapse));
+  }, [view.nodes, direction, compact, nodeOverlayMap, overlayFilterActive, onToggleCollapse, setRfNodes]);
 
   const rfEdges = useMemo<Edge[]>(
     () =>

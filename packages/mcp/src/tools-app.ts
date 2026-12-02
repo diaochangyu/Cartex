@@ -23,6 +23,7 @@ import { validateNoteTarget } from "./tools-model.ts";
 import { PROPOSAL_ID_PATTERN, type SetMaturityResult } from "./types.ts";
 import { checkForUpdates, performSafeUpgrade } from "./upgrade.ts";
 import { propagateDeprecationStale, runVerify, syncStalePropagation } from "./verify.ts";
+import { computeProjectWorktreeOverlay } from "./worktree-overlay.ts";
 
 export const APP_ONLY_META = { ui: { visibility: ["app"] } } as const;
 
@@ -33,6 +34,7 @@ export const READONLY_APP_TOOL_NAMES = new Set<string>([
   "cartex_app_get_snapshot",
   "cartex_app_get_history_atlas",
   "cartex_app_get_contract_diff",
+  "cartex_app_get_worktree_overlay",
   "cartex_app_refresh_reality",
   "cartex_app_check_update",
 ]);
@@ -107,6 +109,9 @@ const APP_TOOL_SHAPES = {
     toSha: z.string().min(1).max(128),
     maxLines: z.number().int().min(10).max(200).optional(),
   },
+  cartex_app_get_worktree_overlay: {
+    force: z.boolean().optional(),
+  },
   cartex_app_refresh_reality: {},
   cartex_app_verify: {
     nodeId: NodeIdSchema.optional(),
@@ -133,6 +138,7 @@ const APP_TOOL_VALIDATORS: Record<AppToolKey, z.ZodObject<z.ZodRawShape>> = {
   cartex_app_get_snapshot: z.object(APP_TOOL_SHAPES.cartex_app_get_snapshot),
   cartex_app_get_history_atlas: z.object(APP_TOOL_SHAPES.cartex_app_get_history_atlas),
   cartex_app_get_contract_diff: z.object(APP_TOOL_SHAPES.cartex_app_get_contract_diff),
+  cartex_app_get_worktree_overlay: z.object(APP_TOOL_SHAPES.cartex_app_get_worktree_overlay),
   cartex_app_refresh_reality: z.object(APP_TOOL_SHAPES.cartex_app_refresh_reality),
   cartex_app_verify: z.object(APP_TOOL_SHAPES.cartex_app_verify),
   cartex_app_check_update: z.object(APP_TOOL_SHAPES.cartex_app_check_update),
@@ -469,6 +475,22 @@ export async function executeAppTool(
         };
       }
 
+      case "cartex_app_get_worktree_overlay": {
+        const { force } = parsedArgs as McpAppToolProtocol["cartex_app_get_worktree_overlay"]["input"];
+        const res = await computeProjectWorktreeOverlay(runtime, {
+          ...(force !== undefined ? { force } : {}),
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: `项目 ${res.projectName} 共发现 ${res.worktrees.length} 个 worktree，检测到 ${res.conflicts.length} 项跨 worktree 冲突预警。`,
+            },
+          ],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      }
+
       case "cartex_app_refresh_reality": {
         const res = runtime.refreshReality();
         return {
@@ -580,6 +602,11 @@ const APP_TOOL_METADATA: Record<AppToolKey, { title: string; description: string
   cartex_app_get_contract_diff: {
     title: "读取契约行级 Diff",
     description: "仅画布可调用：按需懒加载计算两帧之间单个契约文件的行级 Unified Diff（带 256 KiB、二进制与 120 行截断保护）。",
+  },
+  cartex_app_get_worktree_overlay: {
+    title: "获取多 Worktree 并发叠加层与冲突雷达",
+    description:
+      "仅画布可调用（只读）：零锁扫描同项目下各 Git Worktree 的变更活动、模块认领、契约触达与跨 worktree 冲突预警（含父子 worktree 共享祖先去重与 Hub 沙箱裁剪）。",
   },
   cartex_app_refresh_reality: {
     title: "重新扫描代码现实图",

@@ -12,6 +12,15 @@
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+  --cx-bg: var(--color-background-primary, #f8fafc);
+  --cx-surface: var(--color-background-secondary, #ffffff);
+  --cx-border: var(--color-border-primary, #cbd5e1);
+  --cx-text: var(--color-text-primary, #0f172a);
+  --cx-muted: var(--color-text-secondary, #64748b);
+}
+
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background: var(--cx-bg); color: var(--cx-text); }
 
@@ -346,6 +355,7 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
 
 /* 节点卡片 */
 .cx-node {
+  position: relative;
   padding: 7px 9px; border-radius: 8px; background: var(--cx-surface);
   border: 1.5px solid var(--cx-border); border-left-width: 3.5px;
   color: var(--cx-text); font-size: 12px;
@@ -1134,4 +1144,407 @@ html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; background
   background: var(--cx-bg);
   border: 1px solid var(--cx-border);
   font-size: 10.5px;
+}
+
+/* P13b：多 Worktree 并发全貌单行窄栏（28-30px，360px 侧栏友好） */
+.cx-wt-bar {
+  flex-shrink: 0;
+  height: 28px;
+  min-height: 28px;
+  max-height: 30px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--cx-border);
+  background: color-mix(in srgb, var(--cx-surface) 94%, var(--cx-accent) 6%);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: none;
+  font-size: 11px;
+  z-index: 23;
+}
+.cx-wt-bar::-webkit-scrollbar {
+  display: none;
+  height: 0;
+}
+.cx-wt-bar-pinned {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.cx-wt-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.cx-wt-pill,
+.cx-wt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--cx-border);
+  background: var(--cx-bg);
+  color: var(--cx-text);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cx-wt-pill-overview.active {
+  border-color: var(--cx-accent);
+  background: rgba(59, 130, 246, 0.16);
+}
+.cx-wt-caret {
+  font-size: 9px;
+  color: var(--cx-muted);
+}
+.cx-wt-pill-error {
+  border-color: rgba(239, 68, 68, 0.65);
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+  font-weight: 600;
+}
+.cx-wt-pill-error.active {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #fff;
+}
+.cx-wt-pill-warn {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  font-weight: 600;
+}
+.cx-wt-pill-warn.active {
+  background: #f59e0b;
+  border-color: #f59e0b;
+  color: #000;
+}
+.cx-wt-pill-baseline {
+  border-color: rgba(59, 130, 246, 0.55);
+  color: #60a5fa;
+}
+.cx-wt-pill-drill {
+  border-color: var(--cx-accent);
+  background: var(--cx-accent);
+  color: #fff;
+  font-weight: 500;
+}
+.cx-wt-chip.selected {
+  border-color: var(--cx-accent);
+  background: rgba(59, 130, 246, 0.2);
+}
+.cx-wt-chip.is-active {
+  border-style: solid;
+  font-weight: 600;
+}
+.cx-wt-chip-label {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cx-wt-chip-stat {
+  font-size: 9.5px;
+  color: var(--cx-muted);
+}
+.cx-wt-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.cx-wt-agent-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.cx-wt-agent-working {
+  background: #22c55e;
+  animation: cx-wt-pulse 1.6s ease-in-out infinite;
+}
+.cx-wt-agent-blocked {
+  background: #ef4444;
+  animation: cx-wt-pulse 1.2s ease-in-out infinite;
+}
+.cx-wt-agent-waiting {
+  background: #f59e0b;
+  animation: cx-wt-pulse 1.8s ease-in-out infinite;
+}
+.cx-wt-refresh {
+  flex-shrink: 0;
+  margin-left: auto;
+  height: 20px;
+  min-width: 22px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cx-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.cx-wt-refresh:hover {
+  color: var(--cx-text);
+  border-color: var(--cx-border);
+}
+
+@keyframes cx-wt-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.25);
+  }
+}
+
+/* P13b：零增高节点 Worktree 叠加层角标与色点条（不破坏 156×54 / 196×68 盒子几何） */
+.cx-node-wt-conflict {
+  position: absolute;
+  top: -8px;
+  right: 6px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.cx-node-wt-conflict-error {
+  background: #ef4444;
+  color: #fff;
+}
+.cx-node-wt-conflict-warning {
+  background: #f59e0b;
+  color: #0f172a;
+}
+.cx-node-wt-strip {
+  position: absolute;
+  top: -5px;
+  left: 8px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 34px);
+  overflow: hidden;
+  pointer-events: auto;
+}
+.cx-node-wt-dot-only {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+  border-radius: 999px;
+  background: var(--cx-bg);
+}
+.cx-node-wt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--cx-bg);
+  border: 1px solid var(--cx-border);
+  font-size: 8.5px;
+  line-height: 1;
+  color: var(--cx-text);
+  max-width: 64px;
+  overflow: hidden;
+}
+.cx-node-wt-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cx-node-wt-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.cx-wt-dot-pulse {
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.45);
+  animation: cx-wt-pulse 1.5s ease-in-out infinite;
+}
+.cx-wt-dot-warn-pulse {
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45);
+  animation: cx-wt-pulse 1.5s ease-in-out infinite;
+}
+.cx-node-wt-extra {
+  font-size: 8.5px;
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 999px;
+  background: var(--cx-bg);
+  border: 1px solid var(--cx-border);
+  color: var(--cx-muted);
+}
+.cx-node-wt-match {
+  box-shadow: 0 0 0 2px var(--cx-accent);
+}
+.cx-node-wt-dimmed {
+  opacity: 0.28;
+}
+
+/* P13b：Inspector 并发动态与冲突雷达 */
+.cx-wt-radar {
+  border: 1px solid var(--cx-border);
+  border-radius: 8px;
+  padding: 8px;
+  background: color-mix(in srgb, var(--cx-surface) 92%, var(--cx-bg) 8%);
+}
+.cx-wt-radar-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.cx-wt-radar-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cx-wt-radar-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cx-wt-conflict-card {
+  margin-bottom: 0;
+  border-left-width: 3px;
+}
+.cx-wt-conflict-card-error {
+  border-left-color: var(--cx-danger);
+  background: rgba(239, 68, 68, 0.08);
+}
+.cx-wt-conflict-card-warning {
+  border-left-color: var(--cx-warn);
+  background: rgba(245, 158, 11, 0.08);
+}
+.cx-wt-contract-chain {
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.cx-wt-conflict-msg {
+  font-size: 11.5px;
+  line-height: 1.45;
+  margin-bottom: 5px;
+}
+.cx-wt-conflict-wts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.cx-wt-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--cx-border);
+  background: var(--cx-bg);
+}
+.cx-wt-files {
+  margin-top: 4px;
+}
+.cx-wt-radar-list {
+  margin: 0;
+}
+.cx-wt-radar-item {
+  margin-bottom: 0;
+}
+.cx-wt-radar-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cx-wt-file-list {
+  margin-top: 4px;
+  gap: 2px;
+}
+
+/* P13b：Orca 远程 Hub 配置卡片与弹窗（适配 360px 窄侧栏） */
+.cx-orca-inline-wrap {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding: 16px 8px;
+}
+.cx-orca-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(15, 23, 42, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+.cx-orca-card {
+  width: min(336px, calc(100vw - 16px));
+  max-height: 85vh;
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--cx-surface);
+  border: 1px solid var(--cx-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--cx-text);
+}
+.cx-orca-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.cx-orca-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cx-orca-host-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.cx-orca-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }

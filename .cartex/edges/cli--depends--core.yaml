@@ -7,7 +7,7 @@ uses:
 origin: ai
 reviewed: true
 aligned:
-  schema: 227eb26408aa
+  schema: ccef43b083c9
   store: 2a8d7c35a1f2
   graph: 3e6844bdfe23
   reconcile: cb998217a9bc

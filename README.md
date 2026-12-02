@@ -27,7 +27,7 @@ Read https://raw.githubusercontent.com/diaochangyu/Cartex/main/INSTALL.md and in
 
 ```bash
 # 1. Install `cartex` and `cartex-hook` globally (once per machine)
-npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.5/cartex-0.1.5.tgz
+npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.6/cartex-0.1.6.tgz
 
 # 2. Register globally across all projects (Orca / Codex / Claude Code)
 cartex setup --global
@@ -35,11 +35,20 @@ cartex setup --global
 # Or target a specific terminal: cartex setup --global --target orca|codex|claude|cursor|all
 ```
 
+For **Orca Desktop** native sidebar plugin (Multi-Worktree Project Overlay + Conflict Radar + dual local/remote Hub router + governance Hooks):
+
+```bash
+mkdir -p /tmp/orca-cartex && \
+  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.6/cartex-orca-plugin-v0.1.6.tar.gz \
+  | tar -xz -C /tmp/orca-cartex && \
+  orca plugin install /tmp/orca-cartex
+```
+
 For **Antigravity** native side-pane plugin (MCP Apps + Hooks):
 
 ```bash
 mkdir -p ~/.gemini/config/plugins/cartex && \
-  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.5/cartex-agy-plugin-v0.1.5.tar.gz \
+  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.6/cartex-agy-plugin-v0.1.6.tar.gz \
   | tar -xz -C ~/.gemini/config/plugins/cartex
 ```
 
@@ -78,7 +87,7 @@ flowchart LR
 | Terminal | Global (All Projects) | Project-Level (Git) | Interactive Canvas |
 | :--- | :--- | :--- | :--- |
 | **Antigravity** | Native plugin (`~/.gemini/config/plugins/cartex/`) | — | Native MCP Apps Side Pane (`cartex_canvas`) |
-| **Orca** | `cartex setup --global --target orca` (covers Codex & Claude worktrees) | `cartex setup --target orca` | `cartex serve` + `orca tab create --url "<url>" --split right --json` |
+| **Orca** | Native plugin (`cartex-orca-plugin`) + `cartex setup --global --target orca` | `cartex setup --target orca` | Native Orca Sidebar Panel (Multi-Worktree Overlay + Remote Hub Router) |
 | **Codex** | `cartex setup --global --target codex` | `cartex setup --target codex` | `cartex serve` |
 | **Claude Code** | `cartex setup --global --target claude` (auto-wires `cartex-hook`) | `cartex setup --target claude` | `cartex serve` / read-only `cartex_canvas` URL |
 | **Cursor** | `cartex setup --global --target cursor` | `cartex setup --target cursor` | `cartex serve` |

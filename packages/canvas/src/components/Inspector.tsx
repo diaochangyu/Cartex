@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
-import type { CanvasState, CartexNode, ContractTextDiffResult, IntentGraphDiff, NoteTarget } from "@cartex/core";
+import type {
+  CanvasState,
+  CartexNode,
+  ContractTextDiffResult,
+  IntentGraphDiff,
+  NoteTarget,
+  ProjectWorktreeOverlayResult,
+  WorktreeActivityItem,
+  WorktreeConflictItem,
+} from "@cartex/core";
 import type { HostBridge } from "../bridge/types.ts";
 import {
   InlineNotesSection,
@@ -7,6 +16,7 @@ import {
   type NoteDraftSeed,
   type NoteTargetOption,
 } from "./InlineNotesSection.tsx";
+import { buildWorktreeColorMap, formatWorktreeLabel, getWorktreeColor } from "./WorktreeOverlayBar.tsx";
 
 export interface InspectorProps {
   state: CanvasState;
@@ -28,6 +38,9 @@ export interface InspectorProps {
   onSelectNode?: (id: string) => void;
   verifyingTarget?: string | null;
   onVerifyNode?: (nodeId: string) => void;
+  worktreeOverlay?: ProjectWorktreeOverlayResult | null;
+  worktreeColorMap?: ReadonlyMap<string, string>;
+  onSwitchWorkspace?: (repoRoot: string) => void;
   onRefresh: () => Promise<void>;
   onError: (msg: string | null) => void;
 }
@@ -52,6 +65,298 @@ export function toFileUri(repoRoot: string | undefined, relPath: string): string
   return `file://${resolveRepoFilePath(repoRoot, relPath)}`;
 }
 
+function formatAgentStateBadge(state: WorktreeActivityItem["agentState"]): string | null {
+  if (state === "working") return "Agent 运行中";
+  if (state === "blocked") return "Agent 阻塞";
+  if (state === "waiting") return "Agent 等待";
+  if (state === "done") return "Agent 完成";
+  return null;
+}
+
+function buildConflictAlertPrompt(
+  conflict: WorktreeConflictItem,
+  overlay: ProjectWorktreeOverlayResult,
+): string {
+  const wtLabels = conflict.worktrees.map((root) => {
+    const found = overlay.worktrees.find((w) => w.repoRoot === root);
+    return found ? `${found.name}${found.branch ? `(${found.branch})` : ""}` : root;
+  });
+  if (conflict.kind === "same-module") {
+    const filesPart =
+      conflict.overlappingFiles && conflict.overlappingFiles.length > 0
+        ? `重叠加改文件：${conflict.overlappingFiles.join("、")}。`
+        : "";
+    return `[Cartex 冲突提醒] 检测到多个并发 Worktree（${wtLabels.join(" / ")}）同时修改模块 \`${conflict.nodeId}\`。${filesPart}说明：${conflict.message} 请先调用 cartex_slice("${conflict.nodeId}") 核对模块边界并协调合并方案。`;
+  }
+  const ifacePart = conflict.interfaceId ? `#${conflict.interfaceId}` : "";
+  return `[Cartex 契约波及提醒] 上游模块 \`${conflict.providerNodeId ?? "?"}\`${ifacePart} 在并发 Worktree（${wtLabels.join(" / ")}）中变更，可能波及下游模块 \`${conflict.nodeId}\`。说明：${conflict.message} 请先调用 cartex_impact("${conflict.providerNodeId ?? conflict.nodeId}") 评估契约兼容性。`;
+}
+
+function WorktreeConflictRadarSection({
+  overlay,
+  colorMap,
+  node,
+  repoRoot,
+  bridge,
+  canSendMessage,
+  onSelectNode,
+  onSwitchWorkspace,
+  onError,
+}: {
+  overlay: ProjectWorktreeOverlayResult;
+  colorMap: ReadonlyMap<string, string>;
+  node: CartexNode | null;
+  repoRoot?: string;
+  bridge: HostBridge;
+  canSendMessage: boolean;
+  onSelectNode?: (id: string) => void;
+  onSwitchWorkspace?: (repoRoot: string) => void;
+  onError: (msg: string | null) => void;
+}) {
+  const [expandedFiles, setExpandedFiles] = useState<Record<string, boolean>>({});
+  const touchingWorktrees = node
+    ? overlay.worktrees.filter((w) => w.touchedNodes.includes(node.id))
+    : overlay.worktrees;
+  const relevantConflicts = node
+    ? overlay.conflicts.filter((c) => c.nodeId === node.id || c.providerNodeId === node.id)
+    : overlay.conflicts;
+
+  if (node) {
+    if (touchingWorktrees.length === 0 && relevantConflicts.length === 0) return null;
+  } else if (relevantConflicts.length === 0 && overlay.worktrees.length < 2) {
+    return null;
+  }
+
+  const wtByRoot = new Map(overlay.worktrees.map((w) => [w.repoRoot, w]));
+
+  const safeOpen = (path: string) => {
+    void bridge.openFile(path).catch((e) => onError(e instanceof Error ? e.message : String(e)));
+  };
+
+  return (
+    <details open className="cx-section cx-wt-radar">
+      <summary className="cx-wt-radar-summary">
+        <strong>并发动态与冲突雷达</strong>
+        <span className="cx-muted">
+          {touchingWorktrees.length} 分支
+          {relevantConflicts.length > 0 ? ` · ${relevantConflicts.length} 冲突` : ""}
+        </span>
+      </summary>
+
+      <div className="cx-wt-radar-body">
+        {relevantConflicts.length > 0 ? (
+          <div className="cx-wt-radar-group">
+            {relevantConflicts.map((c, idx) => (
+              <div
+                key={`${c.kind}-${c.nodeId}-${c.providerNodeId ?? ""}-${c.interfaceId ?? ""}-${idx}`}
+                className={`cx-card cx-wt-conflict-card cx-wt-conflict-card-${c.severity}`}
+              >
+                <div className="cx-card-head">
+                  <span
+                    className={`cx-badge ${
+                      c.severity === "error" ? "cx-badge-removed" : "cx-badge-warn"
+                    }`}
+                  >
+                    {c.kind === "same-module" ? "⚔ 同模块冲突" : "⚡ 契约波及"}
+                  </span>
+                  {c.kind === "contract-impact" ? (
+                    <span className="cx-wt-contract-chain">
+                      {c.providerNodeId ? (
+                        onSelectNode ? (
+                          <button
+                            type="button"
+                            className="cx-link"
+                            onClick={() => onSelectNode(c.providerNodeId!)}
+                          >
+                            {c.providerNodeId}
+                          </button>
+                        ) : (
+                          <code>{c.providerNodeId}</code>
+                        )
+                      ) : null}
+                      <span> → </span>
+                      {onSelectNode ? (
+                        <button
+                          type="button"
+                          className="cx-link"
+                          onClick={() => onSelectNode(c.nodeId)}
+                        >
+                          {c.nodeId}
+                        </button>
+                      ) : (
+                        <code>{c.nodeId}</code>
+                      )}
+                      {c.interfaceId ? <code>#{c.interfaceId}</code> : null}
+                    </span>
+                  ) : !node && onSelectNode ? (
+                    <button type="button" className="cx-link" onClick={() => onSelectNode(c.nodeId)}>
+                      {c.nodeId}
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="cx-wt-conflict-msg">{c.message}</div>
+
+                <div className="cx-wt-conflict-wts">
+                  {c.worktrees.map((root, wIdx) => {
+                    const wt = wtByRoot.get(root);
+                    const color = colorMap.get(root) ?? getWorktreeColor(wIdx);
+                    return (
+                      <span key={root} className="cx-wt-mini-tag">
+                        <span className="cx-wt-dot" style={{ backgroundColor: color }} />
+                        <span>{wt ? formatWorktreeLabel(wt) : root}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+
+                {c.kind === "same-module" && c.overlappingFiles && c.overlappingFiles.length > 0 ? (
+                  <div className="cx-wt-files">
+                    <div className="cx-muted">重叠加改文件（{c.overlappingFiles.length}）：</div>
+                    <ul className="cx-list">
+                      {c.overlappingFiles.slice(0, 6).map((f) => (
+                        <li key={f}>
+                          <button
+                            type="button"
+                            className="cx-link"
+                            title={`打开 ${f}`}
+                            onClick={() => safeOpen(resolveRepoFilePath(repoRoot, f))}
+                          >
+                            {f}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
+                {canSendMessage ? (
+                  <div className="cx-actions">
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-sm"
+                      onClick={() =>
+                        void bridge
+                          .sendMessage(buildConflictAlertPrompt(c, overlay), "current")
+                          .catch((e) => onError(e instanceof Error ? e.message : String(e)))
+                      }
+                    >
+                      📨 发送冲突提醒给 Agent
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {touchingWorktrees.length > 0 ? (
+          <ul className="cx-list cx-wt-radar-list">
+            {touchingWorktrees.map((wt, idx) => {
+              const color = colorMap.get(wt.repoRoot) ?? getWorktreeColor(idx);
+              const isCurrent = wt.repoRoot === overlay.activeRepoRoot;
+              const agentBadge = formatAgentStateBadge(wt.agentState);
+              const nodeContracts = node
+                ? wt.touchedContracts.filter((tc) => tc.nodeId === node.id)
+                : wt.touchedContracts;
+              const showAll = Boolean(expandedFiles[wt.repoRoot]);
+              const visibleFiles = showAll ? wt.changedFiles : wt.changedFiles.slice(0, 5);
+
+              return (
+                <li key={wt.repoRoot} className="cx-card cx-wt-radar-item">
+                  <div className="cx-card-head">
+                    <span className="cx-wt-dot" style={{ backgroundColor: color }} />
+                    <strong className="cx-wt-radar-name" title={wt.repoRoot}>
+                      {formatWorktreeLabel(wt)}
+                    </strong>
+                    {isCurrent ? <span className="cx-badge cx-badge-info">当前</span> : null}
+                    {agentBadge ? (
+                      <span
+                        className={`cx-badge ${
+                          wt.agentState === "working"
+                            ? "cx-badge-mat-verified"
+                            : wt.agentState === "blocked"
+                              ? "cx-badge-removed"
+                              : "cx-badge-warn"
+                        }`}
+                      >
+                        {agentBadge}
+                        {wt.agentName ? ` · ${wt.agentName}` : ""}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="cx-muted">
+                    {wt.aheadCount > 0 ? `领先 +${wt.aheadCount} 提交` : "与基线同步"}
+                    {wt.dirtyCount > 0 ? ` · 未提交 ${wt.dirtyCount} 项` : ""}
+                    {wt.touchedNodes.length > 0 ? ` · 触及 ${wt.touchedNodes.length} 模块` : ""}
+                  </div>
+
+                  {nodeContracts.length > 0 ? (
+                    <div className="cx-muted" style={{ marginTop: 3 }}>
+                      契约触达：
+                      {nodeContracts.map((tc, cIdx) => (
+                        <span key={`${tc.nodeId}-${cIdx}`} style={{ marginRight: 6 }}>
+                          {tc.touchedPublic ? "公开入口" : ""}
+                          {tc.interfaceIds.length > 0
+                            ? `${tc.touchedPublic ? " + " : ""}${tc.interfaceIds.map((id) => `#${id}`).join(", ")}`
+                            : ""}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {visibleFiles.length > 0 ? (
+                    <ul className="cx-list cx-wt-file-list">
+                      {visibleFiles.map((f) => (
+                        <li key={f}>
+                          <button
+                            type="button"
+                            className="cx-link"
+                            title={`打开 ${f}`}
+                            onClick={() => safeOpen(resolveRepoFilePath(wt.repoRoot, f))}
+                          >
+                            {f}
+                          </button>
+                        </li>
+                      ))}
+                      {wt.changedFiles.length > 5 ? (
+                        <li>
+                          <button
+                            type="button"
+                            className="cx-link"
+                            onClick={() =>
+                              setExpandedFiles((prev) => ({ ...prev, [wt.repoRoot]: !prev[wt.repoRoot] }))
+                            }
+                          >
+                            {showAll ? "收起文件列表" : `展开其余 ${wt.changedFiles.length - 5} 个文件…`}
+                          </button>
+                        </li>
+                      ) : null}
+                    </ul>
+                  ) : null}
+
+                  {!isCurrent && onSwitchWorkspace ? (
+                    <div className="cx-actions">
+                      <button
+                        type="button"
+                        className="cx-btn cx-btn-sm"
+                        onClick={() => onSwitchWorkspace(wt.repoRoot)}
+                      >
+                        切换至此分支
+                      </button>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
 export function Inspector({
   state,
   node,
@@ -72,9 +377,17 @@ export function Inspector({
   onSelectNode,
   verifyingTarget = null,
   onVerifyNode,
+  worktreeOverlay = null,
+  worktreeColorMap,
+  onSwitchWorkspace,
   onRefresh,
   onError,
 }: InspectorProps) {
+  const effectiveColorMap = useMemo(
+    () => worktreeColorMap ?? buildWorktreeColorMap(worktreeOverlay?.worktrees ?? []),
+    [worktreeColorMap, worktreeOverlay],
+  );
+  const inspectorCaps = bridge.getCapabilities?.() ?? { message: true, updateModelContext: true };
   const systemNotes = useMemo(
     () => state.notes.filter((n) => n.target.system === true),
     [state.notes],
@@ -231,6 +544,20 @@ export function Inspector({
           </ul>
         </div>
 
+        {!readOnly && worktreeOverlay ? (
+          <WorktreeConflictRadarSection
+            overlay={worktreeOverlay}
+            colorMap={effectiveColorMap}
+            node={null}
+            {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}
+            bridge={bridge}
+            canSendMessage={inspectorCaps.message}
+            {...(onSelectNode ? { onSelectNode } : {})}
+            {...(onSwitchWorkspace ? { onSwitchWorkspace } : {})}
+            onError={onError}
+          />
+        ) : null}
+
         <InlineNotesSection
           heading="全局批注"
           notes={systemNotes}
@@ -331,6 +658,20 @@ export function Inspector({
           ) : null}
           {historyCommitBody ? <pre className="cx-note-body">{historyCommitBody}</pre> : null}
         </div>
+      ) : null}
+
+      {!readOnly && worktreeOverlay ? (
+        <WorktreeConflictRadarSection
+          overlay={worktreeOverlay}
+          colorMap={effectiveColorMap}
+          node={node}
+          {...(state.repoRoot !== undefined ? { repoRoot: state.repoRoot } : {})}
+          bridge={bridge}
+          canSendMessage={inspectorCaps.message}
+          {...(onSelectNode ? { onSelectNode } : {})}
+          {...(onSwitchWorkspace ? { onSwitchWorkspace } : {})}
+          onError={onError}
+        />
       ) : null}
 
       {node.kind === "module" ? (

@@ -4,6 +4,7 @@ import type { HostsAdaptersContract } from "../../../.cartex/contracts/hosts/ada
 import {
   AGY_PLUGIN_BUNDLE_REL_DIR,
   CLAUDE_PLUGIN_BUNDLE_REL_DIR,
+  ORCA_PLUGIN_BUNDLE_REL_DIR,
   detectHostAdapter,
   dispatchCanonicalHook,
   getHostAdapter,
@@ -12,6 +13,7 @@ import {
   runHostSetup,
   validateAntigravityPluginBundle,
   validateClaudePluginBundle,
+  validateOrcaPluginBundle,
 } from "../src/index.ts";
 
 describe("hosts L2 contract", () => {
@@ -19,6 +21,7 @@ describe("hosts L2 contract", () => {
     const contract: HostsAdaptersContract = {
       AGY_PLUGIN_BUNDLE_REL_DIR,
       CLAUDE_PLUGIN_BUNDLE_REL_DIR,
+      ORCA_PLUGIN_BUNDLE_REL_DIR,
       getHostAdapter,
       listHostAdapters,
       detectHostAdapter,
@@ -27,6 +30,7 @@ describe("hosts L2 contract", () => {
       runHostSetup,
       validateAntigravityPluginBundle,
       validateClaudePluginBundle,
+      validateOrcaPluginBundle,
     };
     expect(contract.listHostAdapters().length).toBe(7);
   });

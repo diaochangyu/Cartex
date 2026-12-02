@@ -1,7 +1,14 @@
 // Antigravity MCP App 宿主桥接实现（使用 @modelcontextprotocol/ext-apps 瘦身入口）。
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod";
-import type { CanvasMode, CanvasState, LayoutData, LayoutSaveScope, NodeId } from "@cartex/core";
+import type {
+  CanvasMode,
+  CanvasState,
+  LayoutData,
+  LayoutSaveScope,
+  NodeId,
+  ProjectWorktreeOverlayResult,
+} from "@cartex/core";
 
 declare const __CARTEX_VERSION__: string | undefined;
 const CANVAS_APP_VERSION = typeof __CARTEX_VERSION__ === "string" ? __CARTEX_VERSION__ : "0.1.5";
@@ -35,6 +42,7 @@ const AuxPaneResponseSchema = z.object({ isError: z.boolean().optional() }).pass
 
 export class McpAppHostBridge implements HostBridge {
   readonly mode = "mcp-app" as const;
+  readonly kind = "mcp" as const;
   private readonly app: App;
   private readonly focusListeners = new Set<(focus: NodeId | null, mode?: CanvasMode) => void>();
   private readonly stateListeners = new Set<(state: CanvasState) => void>();
@@ -168,6 +176,13 @@ export class McpAppHostBridge implements HostBridge {
 
   getContractDiff(input: AppGetContractDiffInput): Promise<AppGetContractDiffOutput> {
     return this.callTool<AppGetContractDiffOutput>("cartex_app_get_contract_diff", input as unknown as Record<string, unknown>);
+  }
+
+  getWorktreeOverlay(force?: boolean): Promise<ProjectWorktreeOverlayResult> {
+    return this.callTool<ProjectWorktreeOverlayResult>(
+      "cartex_app_get_worktree_overlay",
+      force ? { force: true } : {},
+    );
   }
 
   refreshReality(): Promise<AppRefreshRealityOutput> {

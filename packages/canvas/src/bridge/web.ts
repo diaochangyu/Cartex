@@ -1,5 +1,13 @@
 // 本地 HTTP/SSE Web 画布桥接实现（供非 MCP-App 终端与 `cartex serve` 使用，ADR-0019）。
-import type { CanvasMode, CanvasState, LayoutData, LayoutSaveScope, NodeId, WebCanvasClientConfig } from "@cartex/core";
+import type {
+  CanvasMode,
+  CanvasState,
+  LayoutData,
+  LayoutSaveScope,
+  NodeId,
+  ProjectWorktreeOverlayResult,
+  WebCanvasClientConfig,
+} from "@cartex/core";
 import type {
   AppCheckUpdateOutput,
   AppConfirmCriterionInput,
@@ -65,6 +73,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export class WebHostBridge implements HostBridge {
   readonly mode = "web" as const;
+  readonly kind = "web" as const;
   readonly readOnly: boolean;
 
   private readonly token: string;
@@ -264,6 +273,10 @@ export class WebHostBridge implements HostBridge {
 
   getContractDiff(input: AppGetContractDiffInput): Promise<AppGetContractDiffOutput> {
     return this.callTool("cartex_app_get_contract_diff", input as unknown as Record<string, unknown>);
+  }
+
+  getWorktreeOverlay(force?: boolean): Promise<ProjectWorktreeOverlayResult> {
+    return this.callTool("cartex_app_get_worktree_overlay", force ? { force: true } : {});
   }
 
   refreshReality(): Promise<AppRefreshRealityOutput> {

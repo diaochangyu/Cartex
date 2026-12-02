@@ -192,6 +192,7 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         "app-tools": { type: "string" },
         "no-open": { type: "boolean", default: false },
         "open-browser": { type: "boolean", default: false },
+        "exit-on-stdin-eof": { type: "boolean", default: false },
         "canvas-html": { type: "string" },
         project: { type: "boolean", default: false },
         global: { type: "boolean", default: false },
@@ -444,21 +445,49 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
           ...(publicOrigin !== undefined ? { publicOrigin } : {}),
           ...(token !== undefined ? { token } : {}),
         });
-        io.out(`Cartex Web 画布已启动（监听 127.0.0.1:${handle.port}${hubRoots.length > 0 ? `，Hub 已发现 ${discovered.length} 个项目` : ""}）：`);
-        io.out(`  人权治理链接：${handle.writeUrl}`);
-        io.out(`  只读预览链接：${handle.readUrl}`);
-        io.out(`按 Ctrl+C 停止服务。`);
-        if (!values["no-open"] && !publicOrigin && process.env.CARTEX_NO_OPEN !== "1") {
+        if (values.json) {
+          io.out(
+            JSON.stringify({
+              ready: true,
+              port: handle.port,
+              host: handle.host,
+              baseUrl: handle.baseUrl,
+              writeToken: handle.writeToken,
+              readToken: handle.readToken,
+              writeUrl: handle.writeUrl,
+              readUrl: handle.readUrl,
+              hubCount: discovered.length,
+            }),
+          );
+        } else {
+          io.out(`Cartex Web 画布已启动（监听 127.0.0.1:${handle.port}${hubRoots.length > 0 ? `，Hub 已发现 ${discovered.length} 个项目` : ""}）：`);
+          io.out(`  人权治理链接：${handle.writeUrl}`);
+          io.out(`  只读预览链接：${handle.readUrl}`);
+          io.out(`按 Ctrl+C 停止服务。`);
+        }
+        if (!values["no-open"] && !values.json && !publicOrigin && process.env.CARTEX_NO_OPEN !== "1") {
           openBrowserUrl(handle.writeUrl);
         }
         await new Promise<void>((resolveStop) => {
-          const onSignal = () => {
-            process.removeListener("SIGINT", onSignal);
-            process.removeListener("SIGTERM", onSignal);
+          let stopped = false;
+          const shutdown = () => {
+            if (stopped) return;
+            stopped = true;
+            process.removeListener("SIGINT", shutdown);
+            process.removeListener("SIGTERM", shutdown);
+            if (values["exit-on-stdin-eof"]) {
+              process.stdin.removeListener("end", shutdown);
+              process.stdin.removeListener("close", shutdown);
+            }
             void handle.close().finally(resolveStop);
           };
-          process.on("SIGINT", onSignal);
-          process.on("SIGTERM", onSignal);
+          process.on("SIGINT", shutdown);
+          process.on("SIGTERM", shutdown);
+          if (values["exit-on-stdin-eof"]) {
+            process.stdin.resume();
+            process.stdin.on("end", shutdown);
+            process.stdin.on("close", shutdown);
+          }
         });
         return 0;
       }

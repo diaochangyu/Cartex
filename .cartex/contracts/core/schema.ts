@@ -50,6 +50,7 @@ import type {
   MilestoneGap,
   MilestoneProgress,
   Note,
+  ProjectWorktreeOverlayResult,
   Proposal,
   ProposalDecision,
   ProposalOp,
@@ -68,6 +69,9 @@ import type {
   VerifyRunResult,
   WebCanvasClientConfig,
   WorkspaceOption,
+  WorktreeActivityItem,
+  WorktreeConflictItem,
+  WorktreeContractTouch,
 } from "../../../packages/core/src/index.ts";
 
 export type {
@@ -119,6 +123,7 @@ export type {
   MilestoneGap,
   MilestoneProgress,
   Note,
+  ProjectWorktreeOverlayResult,
   Proposal,
   ProposalDecision,
   ProposalOp,
@@ -137,6 +142,9 @@ export type {
   VerifyRunResult,
   WebCanvasClientConfig,
   WorkspaceOption,
+  WorktreeActivityItem,
+  WorktreeConflictItem,
+  WorktreeContractTouch,
 };
 
 export interface CoreSchemaContract {

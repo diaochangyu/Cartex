@@ -44,6 +44,7 @@ export const APP_TOOL_NAMES = [
   "cartex_app_get_snapshot",
   "cartex_app_get_history_atlas",
   "cartex_app_get_contract_diff",
+  "cartex_app_get_worktree_overlay",
   "cartex_app_refresh_reality",
   "cartex_app_verify",
   "cartex_app_check_update",

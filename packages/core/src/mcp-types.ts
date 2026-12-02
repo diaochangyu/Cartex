@@ -354,6 +354,70 @@ export interface UpgradeResult {
   environment: InstallEnvironmentInfo;
 }
 
+/** 某个 worktree 触及模块公开入口或契约文件的明细（供接口级冲突雷达使用）。 */
+export interface WorktreeContractTouch {
+  nodeId: NodeId;
+  /** 命中的具体接口 ID（当变更文件命中 `interfaces[].contract` 时填入）。 */
+  interfaceIds: string[];
+  /** 变更文件是否命中模块的 `public` 公开入口源码。 */
+  touchedPublic: boolean;
+}
+
+/** 同项目下单个并发 worktree 的轻量变更活动快照（只读，不落盘）。 */
+export interface WorktreeActivityItem {
+  repoRoot: string;
+  name: string;
+  branch?: string;
+  isMainRepo?: boolean;
+  initialized: boolean;
+  headSha?: string;
+  /** 相对项目基线的变更文件列表（合并 diff + 工作区未提交改动，最多截断至 500 条）。 */
+  changedFiles: string[];
+  /** 变更文件映射到当前渲染意图图的模块 ID 列表（合并单认领与认领冲突）。 */
+  touchedNodes: NodeId[];
+  /** 变更文件命中模块公开入口或契约文件的明细。 */
+  touchedContracts: WorktreeContractTouch[];
+  dirtyCount: number;
+  aheadCount: number;
+  lastModifiedMs?: number;
+  /** 可选：由 Orca Plugin 客户端侧实时注入的 Agent 运行态，不落盘。 */
+  agentState?: "working" | "blocked" | "waiting" | "done";
+  agentName?: string;
+}
+
+/** 跨 worktree 架构冲突与契约波及预警条目。 */
+export interface WorktreeConflictItem {
+  kind: "same-module" | "contract-impact";
+  severity: "error" | "warning";
+  /** same-module：碰撞模块；contract-impact：受波及的下游使用方模块。 */
+  nodeId: NodeId;
+  /** contract-impact 时的上游提供方模块 ID。 */
+  providerNodeId?: NodeId;
+  /** 命中具体接口契约时的接口 ID。 */
+  interfaceId?: string;
+  /** 参与冲突的 worktree repoRoot 列表。 */
+  worktrees: string[];
+  /** same-module 时精确重叠加改的文件路径（已排除父子 worktree 共享祖先提交）。 */
+  overlappingFiles?: string[];
+  message: string;
+}
+
+/** 项目级多 Worktree 并发叠加层与冲突雷达快照。 */
+export interface ProjectWorktreeOverlayResult {
+  projectKey: string;
+  projectName: string;
+  /** 建议作为项目基线的权威工作区路径（主仓 > 当前仓 > 最近活跃已建图 worktree）。 */
+  baselineRepoRoot: string;
+  baselineBranch?: string;
+  baselineInitialized: boolean;
+  /** 当前画布渲染与写入所绑定的实际工作区（始终与 runtime.repoRoot 一致）。 */
+  activeRepoRoot: string;
+  worktrees: WorktreeActivityItem[];
+  conflicts: WorktreeConflictItem[];
+  scannedAt: string;
+  truncated?: boolean;
+}
+
 /** 画布轮询获取的完整状态快照（ADR-0009）。 */
 export interface CanvasState {
   version: number;
@@ -504,7 +568,7 @@ export interface McpModelToolProtocol {
   };
 }
 
-/** 仅画布可调用的 15 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
+/** 仅画布可调用的 16 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
 export interface McpAppToolProtocol {
   cartex_app_get_state: {
     input: { sinceVersion?: number; switchRepoRoot?: string; pinWorkspace?: boolean; refreshWorkspaces?: boolean };
@@ -549,6 +613,10 @@ export interface McpAppToolProtocol {
   cartex_app_get_contract_diff: {
     input: { path: string; fromSha?: string | null; toSha: string; maxLines?: number };
     output: ContractTextDiffResult;
+  };
+  cartex_app_get_worktree_overlay: {
+    input: { force?: boolean };
+    output: ProjectWorktreeOverlayResult;
   };
   cartex_app_refresh_reality: {
     input: Record<string, never>;

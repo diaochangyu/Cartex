@@ -51,9 +51,30 @@ const html = `<!doctype html>
 mkdirSync(DIST_DIR, { recursive: true });
 writeFileSync(OUT_HTML, html, "utf8");
 
+// 同步产出抗严格 CSP（script-src 'self'）的外链静态目录 dist/orca-panel/（供 Orca 原生插件侧栏使用）
+const ORCA_PANEL_DIR = join(DIST_DIR, "orca-panel");
+mkdirSync(ORCA_PANEL_DIR, { recursive: true });
+writeFileSync(join(ORCA_PANEL_DIR, "app.js"), jsFile.text, "utf8");
+writeFileSync(join(ORCA_PANEL_DIR, "app.css"), cssFile?.text ?? "", "utf8");
+const orcaPanelHtml = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Cartex Canvas</title>
+  <link rel="stylesheet" href="./app.css" />
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
+`;
+writeFileSync(join(ORCA_PANEL_DIR, "index.html"), orcaPanelHtml, "utf8");
+
 const bytes = Buffer.byteLength(html, "utf8");
 const mib = bytes / (1024 * 1024);
 if (mib >= 10) {
   throw new Error(`canvas.html 体积 ${mib.toFixed(2)} MiB 超过 10 MiB 上限`);
 }
-console.log(`Built ${OUT_HTML} (${mib.toFixed(2)} MiB)`);
+console.log(`Built ${OUT_HTML} (${mib.toFixed(2)} MiB) + ${ORCA_PANEL_DIR}`);

@@ -27,7 +27,7 @@
 
 ```bash
 # 1. 全局安装 `cartex` 与 `cartex-hook`（每台机器只需一次）
-npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.5/cartex-0.1.5.tgz
+npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.6/cartex-0.1.6.tgz
 
 # 2. 全局注册（一次覆盖本机 Orca / Codex / Claude Code 所有项目）
 cartex setup --global
@@ -35,11 +35,20 @@ cartex setup --global
 # 或指定终端：cartex setup --global --target orca|codex|claude|cursor|all
 ```
 
+**Orca Desktop** 原生侧边栏插件（项目级多 Worktree 并发沙盘 + 冲突雷达 + 本地/多远程 Hub 双模路由 + 跨 Agent 治理 Hooks）：
+
+```bash
+mkdir -p /tmp/orca-cartex && \
+  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.6/cartex-orca-plugin-v0.1.6.tar.gz \
+  | tar -xz -C /tmp/orca-cartex && \
+  orca plugin install /tmp/orca-cartex
+```
+
 **Antigravity** 原生侧边栏插件（内嵌 MCP Apps 画布 + 全套 Hooks）：
 
 ```bash
 mkdir -p ~/.gemini/config/plugins/cartex && \
-  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.5/cartex-agy-plugin-v0.1.5.tar.gz \
+  curl -fSL https://github.com/diaochangyu/Cartex/releases/download/v0.1.6/cartex-agy-plugin-v0.1.6.tar.gz \
   | tar -xz -C ~/.gemini/config/plugins/cartex
 ```
 
@@ -78,7 +87,7 @@ flowchart LR
 | 终端 | 全局安装（覆盖本机全部项目） | 项目级安装（提交 Git 共享） | 交互式架构画布 |
 | :--- | :--- | :--- | :--- |
 | **Antigravity** | 原生插件（`~/.gemini/config/plugins/cartex/`） | — | 侧边栏原生 MCP Apps（`cartex_canvas`） |
-| **Orca** | `cartex setup --global --target orca`（同时覆盖 Codex 与 Claude worktree） | `cartex setup --target orca` | `cartex serve` + `orca tab create --url "<url>" --split right --json` |
+| **Orca** | 原生插件（`cartex-orca-plugin`）+ `cartex setup --global --target orca` | `cartex setup --target orca` | Orca 原生右侧栏插件（含多 Worktree 并发沙盘与远程 Hub 路由） |
 | **Codex** | `cartex setup --global --target codex` | `cartex setup --target codex` | `cartex serve` |
 | **Claude Code** | `cartex setup --global --target claude`（自动接入 `cartex-hook`） | `cartex setup --target claude` | `cartex serve` / 只读 `cartex_canvas` 链接 |
 | **Cursor** | `cartex setup --global --target cursor` | `cartex setup --target cursor` | `cartex serve` |

@@ -390,6 +390,16 @@ export async function startWebCanvasServer(
         return;
       }
 
+      if (
+        role === "read" &&
+        toolName === "cartex_app_get_worktree_overlay" &&
+        body &&
+        typeof body === "object" &&
+        "force" in body
+      ) {
+        body = { ...(body as Record<string, unknown>), force: false };
+      }
+
       const result = await executeAppTool(runtime, toolName, body);
       if (!result.isError && !READONLY_APP_TOOL_NAMES.has(toolName)) {
         lastBroadcastVersion = runtime.getVersion();

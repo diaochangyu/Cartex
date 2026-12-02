@@ -1,4 +1,4 @@
-// 其余 5 大主流 AI 终端的 HostAdapter 实现（Cursor / Codex / VS Code / Orca / ChatGPT Desktop，ADR-0020）。
+// 其余 4 大主流 AI 终端的 HostAdapter 实现（Cursor / Codex / VS Code / ChatGPT Desktop，ADR-0020）；Orca 独立于 orca.ts。
 import { join } from "node:path";
 import { CURSOR_RULE_MDC } from "../core/templates.ts";
 import type { HostAdapter } from "../spi.ts";
@@ -8,14 +8,11 @@ import {
   mergeJsonFile,
   writeCodexConfigToml,
   writeGlobalAgentSkill,
-  writeGlobalClaudeMcpJson,
-  writeGlobalClaudeSkill,
   writeGlobalCodexConfigToml,
   writeProjectAgentSkill,
-  writeProjectMcpJson,
   writeTextIfChanged,
 } from "./setup-helpers.ts";
-import { claudeCodeAdapter } from "./claude-code.ts";
+export { orcaAdapter } from "./orca.ts";
 
 export const cursorAdapter: HostAdapter = {
   id: "cursor",
@@ -108,38 +105,6 @@ export const vscodeAdapter: HostAdapter = {
       );
       ctx.record(rel, action);
       writeProjectAgentSkill(ctx);
-    },
-  },
-};
-
-export const orcaAdapter: HostAdapter = {
-  id: "orca",
-  displayName: "Orca",
-  supportsMcpApps: false,
-  setup: {
-    applyProjectSetup(ctx) {
-      writeProjectMcpJson(ctx);
-      writeCodexConfigToml(ctx);
-      writeProjectAgentSkill(ctx);
-      ctx.addNote(
-        'Orca 提示：.mcp.json、.codex/config.toml 与 .agents/skills/cartex/SKILL.md 会随 Git / worktree 自动继承。打开画布时可运行 `cartex serve`，并用 `orca tab create --url "<url>" --split right --json` 在 Orca 嵌入式浏览器中直接打开。',
-      );
-    },
-    applyGlobalSetup(ctx) {
-      const homeDir = ctx.homeDir;
-      if (!homeDir) return;
-      // Orca 底层按 worktree 拉起 Codex 与 Claude Code；同时写入两套用户级全局配置即可一次覆盖本机全部项目与 worktree
-      writeGlobalCodexConfigToml(ctx, homeDir);
-      writeGlobalAgentSkill(ctx, homeDir);
-      if (claudeCodeAdapter.setup?.applyGlobalSetup) {
-        claudeCodeAdapter.setup.applyGlobalSetup(ctx);
-      } else {
-        writeGlobalClaudeMcpJson(ctx, homeDir);
-        writeGlobalClaudeSkill(ctx, homeDir);
-      }
-      ctx.addNote(
-        'Orca 全局安装完成：本机在 Orca 中打开的任意项目与 worktree（Codex / Claude Code）都将自动加载 Cartex MCP 与 Skill。需要打开交互画布时运行 `cartex serve`，再用 `orca tab create --url "<url>" --split right --json` 分屏打开。',
-      );
     },
   },
 };

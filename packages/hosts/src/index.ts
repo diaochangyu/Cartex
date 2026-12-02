@@ -14,9 +14,13 @@ export {
   chatgptAdapter,
   codexAdapter,
   cursorAdapter,
-  orcaAdapter,
   vscodeAdapter,
 } from "./adapters/editors.ts";
+export {
+  ORCA_PLUGIN_BUNDLE_REL_DIR,
+  orcaAdapter,
+  validateOrcaPluginBundle,
+} from "./adapters/orca.ts";
 export {
   detectHostAdapter,
   getHostAdapter,

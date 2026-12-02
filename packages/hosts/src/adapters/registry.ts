@@ -11,7 +11,8 @@ import type {
 } from "../spi.ts";
 import { antigravityAdapter } from "./antigravity.ts";
 import { claudeCodeAdapter } from "./claude-code.ts";
-import { chatgptAdapter, codexAdapter, cursorAdapter, orcaAdapter, vscodeAdapter } from "./editors.ts";
+import { chatgptAdapter, codexAdapter, cursorAdapter, vscodeAdapter } from "./editors.ts";
+import { orcaAdapter } from "./orca.ts";
 import { writeCodexConfigToml, writeProjectAgentSkill, writeProjectMcpJson } from "./setup-helpers.ts";
 
 const BUILTIN_ADAPTERS: readonly HostAdapter[] = [

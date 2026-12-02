@@ -1,4 +1,4 @@
-// hosts#adapters（L2 契约）：HostAdapter SPI、Canonical Hook 治理引擎、多终端配置生成与原生插件构建校验公开 API（ADR-0020）。
+// hosts#adapters（L2 契约）：HostAdapter SPI、Canonical Hook 治理引擎、多终端配置生成与 Antigravity / Claude / Orca 原生插件构建校验公开 API（ADR-0020）。
 import type {
   AGY_PLUGIN_BUNDLE_REL_DIR,
   CLAUDE_PLUGIN_BUNDLE_REL_DIR,
@@ -10,6 +10,7 @@ import type {
   HostId,
   HostSetupResult,
   HostSetupTarget,
+  ORCA_PLUGIN_BUNDLE_REL_DIR,
   PluginValidationResult,
   detectHostAdapter,
   dispatchCanonicalHook,
@@ -19,6 +20,7 @@ import type {
   runHostSetup,
   validateAntigravityPluginBundle,
   validateClaudePluginBundle,
+  validateOrcaPluginBundle,
 } from "../../../packages/hosts/src/index.ts";
 
 export type {
@@ -36,6 +38,7 @@ export type {
 export interface HostsAdaptersContract {
   readonly AGY_PLUGIN_BUNDLE_REL_DIR: typeof AGY_PLUGIN_BUNDLE_REL_DIR;
   readonly CLAUDE_PLUGIN_BUNDLE_REL_DIR: typeof CLAUDE_PLUGIN_BUNDLE_REL_DIR;
+  readonly ORCA_PLUGIN_BUNDLE_REL_DIR: typeof ORCA_PLUGIN_BUNDLE_REL_DIR;
   getHostAdapter: typeof getHostAdapter;
   listHostAdapters: typeof listHostAdapters;
   detectHostAdapter: typeof detectHostAdapter;
@@ -44,4 +47,5 @@ export interface HostsAdaptersContract {
   runHostSetup: typeof runHostSetup;
   validateAntigravityPluginBundle: typeof validateAntigravityPluginBundle;
   validateClaudePluginBundle: typeof validateClaudePluginBundle;
+  validateOrcaPluginBundle: typeof validateOrcaPluginBundle;
 }

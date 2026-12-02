@@ -1,7 +1,7 @@
 kind: module
 name: Host Adapters
 summary: 多宿主适配层：基于 HostAdapter SPI 与 Canonical Hook IR 提供宿主无关的治理门禁内核、单一真相源模板、7
-  终端配置生成及 Antigravity/Claude 原生插件构建。
+  终端配置生成及 Antigravity/Claude/Orca 原生插件构建。
 maturity: verified
 origin: ai
 reviewed: true
@@ -20,7 +20,7 @@ docs:
 interfaces:
   - id: adapters
     level: L2
-    summary: HostAdapter SPI、Canonical Hook 策略引擎、7 终端项目配置生成与 Antigravity/Claude
+    summary: HostAdapter SPI、Canonical Hook 策略引擎、7 终端项目配置生成与 Antigravity/Claude/Orca
       原生插件构建校验 API
     contract: contracts/hosts/adapters.ts
 criteria:

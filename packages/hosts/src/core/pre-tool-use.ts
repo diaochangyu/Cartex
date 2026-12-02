@@ -17,17 +17,27 @@ import {
 import { resolveWorkspaceRoot } from "./session-start.ts";
 
 const WRITE_TOOL_SUFFIX_RE =
-  /(?:^|[_./:-])(?:write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|create_file|delete_file|patch_file|apply_patch|write|edit|multiedit|multi_edit|notebookedit|notebook_edit)$/;
+  /(?:^|[_./:-])(?:write_file|edit_file|replace_file_content|multi_replace_file_content|write_to_file|create_file|delete_file|save_file|update_file|modify_file|remove_file|append_file|patch_file|apply_patch|str_replace_editor|str_replace_based_edit_tool|str_replace|replace_in_file|text_editor|write|edit|multiedit|multi_edit|notebookedit|notebook_edit|patch)$/;
 
-const COMMAND_TOOL_SUFFIX_RE = /(?:^|[_./:-])(?:run_command|execute_command|bash|shell)$/;
+const COMMAND_TOOL_SUFFIX_RE =
+  /(?:^|[_./:-])(?:run_command|execute_command|exec_command|shell_command|run_terminal_cmd|run_shell|run_shell_command|local_shell|run_bash|bash|shell)$/;
 
 const PATH_KEYS = [
   "Path",
   "path",
   "TargetFile",
   "targetFile",
+  "target_file",
+  "TargetPath",
+  "targetPath",
+  "target_path",
   "file_path",
   "filePath",
+  "filepath",
+  "filename",
+  "fileName",
+  "file",
+  "File",
   "notebook_path",
   "notebookPath",
   "AbsolutePath",
@@ -37,8 +47,16 @@ const PATH_KEYS = [
 ];
 
 const ARRAY_PATH_KEYS = ["paths", "Paths", "files", "Files"];
-const PATCH_TEXT_KEYS = ["patch", "Patch", "diff", "Diff", "input", "content"];
-const COMMAND_KEYS = ["CommandLine", "commandLine", "command", "cmd"];
+const PATCH_TEXT_KEYS = ["patch", "Patch", "patch_text", "patchText", "diff", "Diff", "input", "content"];
+const COMMAND_KEYS = ["CommandLine", "commandLine", "command", "cmd", "script", "Script", "shell_command", "shellCommand"];
+
+export function isWriteToolName(toolName: string): boolean {
+  return WRITE_TOOL_SUFFIX_RE.test(toolName.trim().toLowerCase());
+}
+
+export function isCommandToolName(toolName: string): boolean {
+  return COMMAND_TOOL_SUFFIX_RE.test(toolName.trim().toLowerCase());
+}
 
 const CARTEX_TOKEN_RE = /(?:^|[/\\'"`])\.cartex(?:$|[/\\'"`*?])|\.carte[*?]/;
 const MUTATING_VERBS = new Set([
@@ -91,7 +109,7 @@ function extractPatchPaths(text: string): string[] {
   return out;
 }
 
-function extractTargetPaths(toolArgs: Record<string, unknown>, isPatchTool: boolean): string[] {
+export function extractToolTargetPaths(toolArgs: Record<string, unknown>, isPatchTool: boolean): string[] {
   const out = new Set<string>();
   for (const key of PATH_KEYS) {
     const val = toolArgs[key];
@@ -107,7 +125,7 @@ function extractTargetPaths(toolArgs: Record<string, unknown>, isPatchTool: bool
       }
     }
   }
-  if (isPatchTool) {
+  if (isPatchTool || typeof toolArgs.patch === "string" || typeof toolArgs.diff === "string") {
     for (const key of PATCH_TEXT_KEYS) {
       const val = toolArgs[key];
       if (typeof val === "string" && val.length > 0) {
@@ -118,11 +136,22 @@ function extractTargetPaths(toolArgs: Record<string, unknown>, isPatchTool: bool
   return [...out];
 }
 
-function extractCommandLine(toolArgs: Record<string, unknown>): string {
+export function extractToolCommandLine(toolArgs: Record<string, unknown>): string {
   for (const key of COMMAND_KEYS) {
     const val = toolArgs[key];
     if (typeof val === "string" && val.trim().length > 0) {
       return val.trim();
+    }
+    if (Array.isArray(val) && val.length > 0 && val.every((item) => typeof item === "string")) {
+      const argv = val as string[];
+      const head = argv[0]!.split("/").pop()?.toLowerCase() ?? "";
+      if (SUBSHELL_BINARIES.has(head) && argv.length >= 3 && /^-[a-zA-Z]*c$/.test(argv[1]!)) {
+        return argv[2]!.trim();
+      }
+      return argv
+        .map((part) => (/[\s"'$`\\|&;<>()]/.test(part) ? JSON.stringify(part) : part))
+        .join(" ")
+        .trim();
     }
   }
   return "";
@@ -577,8 +606,8 @@ export function analyzeShellCommand(commandLine: string, initialCwd = "", depth 
       continue;
     }
 
-    if (SUBSHELL_BINARIES.has(head) && (inCartexCwd || anyArgCartex)) {
-      const cIdx = args.indexOf("-c");
+    if (SUBSHELL_BINARIES.has(head)) {
+      const cIdx = args.findIndex((a) => /^-[a-zA-Z]*c$/.test(a));
       if (cIdx >= 0 && args[cIdx + 1]) {
         const inner = analyzeShellCommand(args[cIdx + 1]!, currentCwd, depth + 1);
         if (inner.mutatesCartex) mutatesCartex = true;
@@ -676,22 +705,24 @@ export function evaluateBeforeTool(input: CanonicalHookInput): CanonicalHookDeci
   const baseDir = resolveBaseDir(input, toolArgs);
   const workspaceRoot = resolveWorkspaceRoot(input);
   const primaryLoc = findCartexDir(baseDir) ?? findCartexDir(workspaceRoot);
-  if (primaryLoc) {
-    recordActiveWorkspace(primaryLoc, { allowGlobalCache: input.allowWorkspacePointer });
-  } else {
-    // 无 .cartex/ 的工作区：仅在显式调用 cartex_* 工具（如 cartex_infer 冷启动）时才允许覆盖已初始化项目指针，防后台无关项目抢占
-    const uninit = resolveUninitializedWorkspace(workspaceRoot);
-    if (uninit) {
-      recordActiveWorkspace(uninit, {
-        allowGlobalCache: input.allowWorkspacePointer,
-        allowOverwriteInitialized: normalizedName.includes("cartex_"),
-      });
+  if (input.allowWorkspacePointer) {
+    if (primaryLoc) {
+      recordActiveWorkspace(primaryLoc, { allowGlobalCache: true });
+    } else {
+      // 无 .cartex/ 的工作区：仅在显式调用 cartex_* 工具（如 cartex_infer 冷启动）时才允许覆盖已初始化项目指针，防后台无关项目抢占
+      const uninit = resolveUninitializedWorkspace(workspaceRoot);
+      if (uninit) {
+        recordActiveWorkspace(uninit, {
+          allowGlobalCache: true,
+          allowOverwriteInitialized: normalizedName.includes("cartex_"),
+        });
+      }
     }
   }
 
   // 门禁 2：拦截命令行直接修改 .cartex/**（含 .cartex/.runtime/**）以及写入待审 locked 模块源码
   if (COMMAND_TOOL_SUFFIX_RE.test(normalizedName)) {
-    const cmd = extractCommandLine(toolArgs);
+    const cmd = extractToolCommandLine(toolArgs);
     if (cmd) {
       const analysis = analyzeShellCommand(cmd, baseDir ?? "");
       if (analysis.mutatesCartex) {
@@ -715,8 +746,15 @@ export function evaluateBeforeTool(input: CanonicalHookInput): CanonicalHookDeci
 
   // 门禁 3：拦截写工具直写 .cartex/**（含软链归约）与待审 locked 提议覆盖的源码写入
   if (WRITE_TOOL_SUFFIX_RE.test(normalizedName)) {
+    // str_replace_editor / str_replace_based_edit_tool 的显式只读 view 子命令放行
+    if (
+      (normalizedName.endsWith("str_replace_editor") || normalizedName.endsWith("str_replace_based_edit_tool")) &&
+      toolArgs.command === "view"
+    ) {
+      return { action: "allow" };
+    }
     const isPatchTool = normalizedName.includes("patch");
-    const targets = extractTargetPaths(toolArgs, isPatchTool);
+    const targets = extractToolTargetPaths(toolArgs, isPatchTool);
     for (const target of targets) {
       if (isTargetInsideCartex(target, baseDir, primaryLoc?.cartexDir)) {
         return {

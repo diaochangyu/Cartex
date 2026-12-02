@@ -48,7 +48,7 @@ const MATURITY_RANK: Record<Maturity, number> = {
  * - 若目录名为 `.cartex` 且包含 `system.yaml`，直接认定；
  * - 若目录名非 `.cartex`，必须校验 `system.yaml` 声明了 `schema: cartex/v0`，避免把含同名 `system.yaml` 的普通外部仓库误判为 `cartexDir`。
  */
-function isCartexDir(dir: string): boolean {
+export function isCartexDir(dir: string): boolean {
   const sysPath = join(dir, "system.yaml");
   if (!existsSync(sysPath)) return false;
   if (basename(dir) === ".cartex") return true;
@@ -225,7 +225,7 @@ export interface ScanHubOptions {
   maxDirsVisited?: number;
 }
 
-function safeRealpathStr(p: string): string {
+export function safeRealpathStr(p: string): string {
   try {
     return realpathSync(p);
   } catch {
@@ -247,7 +247,7 @@ export function isHubNoiseDirName(name: string, hasCartex: boolean): boolean {
   return classes >= 2;
 }
 
-interface GitWorkspaceMeta {
+export interface GitWorkspaceMeta {
   branch?: string;
   lastModifiedMs?: number;
   isWorktree: boolean;
@@ -255,7 +255,7 @@ interface GitWorkspaceMeta {
 }
 
 /** 零子进程读取 `.git` 元数据（兼容普通仓库与 worktree 相对/绝对 `gitdir:` 指针、Detached HEAD 与轻量 index mtime）。 */
-function readGitWorkspaceMeta(repoRoot: string): GitWorkspaceMeta {
+export function readGitWorkspaceMeta(repoRoot: string): GitWorkspaceMeta {
   const dotGit = join(repoRoot, ".git");
   let gitDir: string | null = null;
   let commonDir: string | undefined;
@@ -668,6 +668,10 @@ export class CartexRuntime {
     this._hubRoots = roots.map((r) => r.trim()).filter(Boolean).map((r) => resolve(r));
     this._hubScanCache = null;
     this.bumpVersion();
+  }
+
+  getHubRoots(): string[] {
+    return [...this._hubRoots];
   }
 
   invalidateWorkspaceCache(): void {

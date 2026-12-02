@@ -104,6 +104,18 @@ export {
 } from "./proposals.ts";
 export { propagateDeprecationStale, runVerify, syncStalePropagation } from "./verify.ts";
 export {
+  clearWorktreeOverlayCache,
+  computeProjectWorktreeOverlay,
+  isValidGitSha,
+  matchGlobPattern,
+  parseNullSeparatedPaths,
+  parseStatusPorcelainZ,
+  parseWorktreeListPorcelain,
+  resolveContractRepoRelPaths,
+  type ParsedWorktreeEntry,
+  type WorktreeOverlayOptions,
+} from "./worktree-overlay.ts";
+export {
   AppNoteInputSchema,
   ConfirmCriterionInputSchema,
   MarkReviewedInputSchema,

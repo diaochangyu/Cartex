@@ -24,7 +24,8 @@ interfaces:
     summary: "仅画布可调用（visibility: [app]）：cartex_app_get_state / review_proposal /
       set_maturity / confirm_criterion / update_note / save_layout /
       mark_reviewed / list_history / get_snapshot / get_history_atlas /
-      get_contract_diff / refresh_reality / verify / check_update / upgrade"
+      get_contract_diff / get_worktree_overlay / refresh_reality / verify /
+      check_update / upgrade"
     contract: contracts/mcp/app-tools.ts
 criteria:
   - id: mcp-1

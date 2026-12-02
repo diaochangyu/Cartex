@@ -1,8 +1,9 @@
-// 构建单包 npm 分发目录（dist/npm/）与三套 Release 归档产物（dist/releases/）：
-// 1. cartex-0.1.0.tgz（单包 CLI + MCP stdio/HTTP + Web 画布 + Hook CLI）
-// 2. cartex-agy-plugin-v0.1.0.tar.gz（Antigravity 原生插件）
-// 3. cartex-claude-plugin-v0.1.0.tar.gz（Claude Code 原生插件）
-// 注意：应在 `pnpm -r build` 完成后顺序执行，避免与 @cartex/agy-plugin 构建产生并发竞态。
+// 构建单包 npm 分发目录（dist/npm/）与四套 Release 归档产物（dist/releases/）：
+// 1. cartex-<version>.tgz（单包 CLI + MCP stdio/HTTP + Web 画布 + Hook CLI）
+// 2. cartex-agy-plugin-v<version>.tar.gz（Antigravity 原生插件）
+// 3. cartex-claude-plugin-v<version>.tar.gz（Claude Code 原生插件）
+// 4. cartex-orca-plugin-v<version>.tar.gz（Orca Desktop 原生插件）
+// 注意：应在 `pnpm -r build` 完成后顺序执行，避免与 @cartex/canvas / @cartex/hosts 构建产生并发竞态。
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -26,6 +27,7 @@ const CANVAS_HTML = join(REPO_ROOT, "packages", "canvas", "dist", "canvas.html")
 const HOSTS_DIST = join(REPO_ROOT, "packages", "hosts", "dist");
 const AGY_PLUGIN_DIR = join(HOSTS_DIST, "antigravity-plugin");
 const CLAUDE_PLUGIN_DIR = join(HOSTS_DIST, "claude-plugin");
+const ORCA_PLUGIN_DIR = join(HOSTS_DIST, "orca-plugin");
 const HOOK_BUNDLE = join(HOSTS_DIST, "bin", "hook.mjs");
 const MCP_PKG = JSON.parse(readFileSync(join(REPO_ROOT, "packages", "mcp", "package.json"), "utf8"));
 const OXC_PARSER_VERSION = MCP_PKG?.dependencies?.["oxc-parser"] ?? "^0.160.0";
@@ -33,13 +35,17 @@ const OXC_PARSER_VERSION = MCP_PKG?.dependencies?.["oxc-parser"] ?? "^0.160.0";
 const skipUpstream = process.argv.includes("--skip-upstream");
 if (!skipUpstream) {
   console.log("Building upstream workspace bundles (@cartex/canvas, @cartex/mcp, @cartex/hosts)...");
+  execFileSync("pnpm", ["--filter", "@cartex/canvas", "build"], {
+    cwd: REPO_ROOT,
+    stdio: "inherit",
+  });
   execFileSync("pnpm", ["--filter", "@cartex/hosts", "build"], {
     cwd: REPO_ROOT,
     stdio: "inherit",
   });
 }
 
-for (const req of [CANVAS_HTML, HOOK_BUNDLE, AGY_PLUGIN_DIR, CLAUDE_PLUGIN_DIR]) {
+for (const req of [CANVAS_HTML, HOOK_BUNDLE, AGY_PLUGIN_DIR, CLAUDE_PLUGIN_DIR, ORCA_PLUGIN_DIR]) {
   if (!existsSync(req)) {
     throw new Error(`缺少上游构建产物：${req}（请先执行 pnpm -r build）`);
   }
@@ -111,6 +117,7 @@ const npmPkg = {
     "cursor",
     "codex",
     "antigravity",
+    "orca",
   ],
   dependencies: {
     "oxc-parser": OXC_PARSER_VERSION,
@@ -118,7 +125,7 @@ const npmPkg = {
 };
 writeFileSync(join(DIST_NPM, "package.json"), `${JSON.stringify(npmPkg, null, 2)}\n`, "utf8");
 
-// 6. 产出三套 Release 归档：cartex-0.1.0.tgz + 双原生插件 .tar.gz
+// 6. 产出四套 Release 归档：cartex-<ver>.tgz + 三大宿主原生插件 .tar.gz
 const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
 execFileSync(npmCmd, ["pack", "--pack-destination", DIST_RELEASES], {
   cwd: DIST_NPM,
@@ -127,11 +134,14 @@ execFileSync(npmCmd, ["pack", "--pack-destination", DIST_RELEASES], {
 
 const agyArchive = join(DIST_RELEASES, `cartex-agy-plugin-v${VERSION}.tar.gz`);
 const claudeArchive = join(DIST_RELEASES, `cartex-claude-plugin-v${VERSION}.tar.gz`);
+const orcaArchive = join(DIST_RELEASES, `cartex-orca-plugin-v${VERSION}.tar.gz`);
 execFileSync("tar", ["-czf", agyArchive, "-C", AGY_PLUGIN_DIR, "."], { stdio: "inherit" });
 execFileSync("tar", ["-czf", claudeArchive, "-C", CLAUDE_PLUGIN_DIR, "."], { stdio: "inherit" });
+execFileSync("tar", ["-czf", orcaArchive, "-C", ORCA_PLUGIN_DIR, "."], { stdio: "inherit" });
 
 console.log(`Built single-package npm bundle at ${DIST_NPM}`);
 console.log(`Built release archives in ${DIST_RELEASES}:`);
 console.log(`  - cartex-${VERSION}.tgz`);
 console.log(`  - cartex-agy-plugin-v${VERSION}.tar.gz`);
 console.log(`  - cartex-claude-plugin-v${VERSION}.tar.gz`);
+console.log(`  - cartex-orca-plugin-v${VERSION}.tar.gz`);

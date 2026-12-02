@@ -9,15 +9,22 @@ import type {
   LayoutData,
   NodeId,
   NoteTarget,
+  ProjectWorktreeOverlayResult,
   UpdateCheckResult,
 } from "@cartex/core";
-import type { HostBridge } from "./bridge/types.ts";
-import { CanvasView } from "./components/CanvasView.tsx";
+import {
+  OrcaBridgeError,
+  type HostBridge,
+  type OrcaAgentStateEntry,
+  type OrcaHostContext,
+} from "./bridge/types.ts";
+import { CanvasView, type NodeOverlayMeta, type NodeWorktreeBadge } from "./components/CanvasView.tsx";
 import { EdgeInspector } from "./components/EdgeInspector.tsx";
 import { type NoteDraftSeed } from "./components/InlineNotesSection.tsx";
 import { Inspector, resolveRepoFilePath, toFileUri } from "./components/Inspector.tsx";
 import { NodeSearchPopover } from "./components/NodeSearchPopover.tsx";
 import { NotePanel, parseEdgeEnds } from "./components/NotePanel.tsx";
+import { OrcaRemoteHubModal } from "./components/OrcaRemoteHubModal.tsx";
 import { ProposalPanel } from "./components/ProposalPanel.tsx";
 import { SelectionNotePopover } from "./components/SelectionNotePopover.tsx";
 import { TimeMachineHeader } from "./components/TimeMachineHeader.tsx";
@@ -25,6 +32,7 @@ import { TimelineBar } from "./components/TimelineBar.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
 import { UpgradePopover } from "./components/UpgradePopover.tsx";
 import { WorkspaceListContent, formatWorkspaceCapsuleLabel } from "./components/WorkspacePicker.tsx";
+import { WorktreeOverlayBar, buildWorktreeColorMap, getWorktreeColor } from "./components/WorktreeOverlayBar.tsx";
 import { isIsolatedDeprecatedNode, transformCanvasView } from "./graph/transform.ts";
 import { computeElkLayout, layoutBucketKey, type LayoutDirection, type LayoutResult } from "./layout/elk.ts";
 import {
@@ -184,6 +192,52 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
   const [submittedNoteIds, setSubmittedNoteIds] = useState<Set<string>>(() => new Set());
   const prevSubmittedRepoRef = useRef<string | undefined>(undefined);
+
+  // P13b：多 Worktree 并发全貌叠加层与 Orca 宿主态
+  const [rawOverlay, setRawOverlay] = useState<ProjectWorktreeOverlayResult | null>(null);
+  const [overlayRefreshing, setOverlayRefreshing] = useState(false);
+  const [selectedWorktrees, setSelectedWorktrees] = useState<Set<string>>(() => new Set());
+  const [conflictFilterActive, setConflictFilterActive] = useState(false);
+  const [orcaContext, setOrcaContext] = useState<OrcaHostContext | null>(null);
+  const [orcaAgentStates, setOrcaAgentStates] = useState<Record<string, OrcaAgentStateEntry>>({});
+  const [orcaSetupError, setOrcaSetupError] = useState<{
+    code: "remote_hub_unconfigured" | "local_cli_missing";
+    message: string;
+    hostId?: string;
+  } | null>(null);
+  const [orcaConfigModalOpen, setOrcaConfigModalOpen] = useState(false);
+  const overlayInFlightRef = useRef(false);
+  const lastOverlayRepoRef = useRef<string | undefined>(undefined);
+  const orcaWorkspacePathRef = useRef<string | undefined>(undefined);
+
+  const mergedOverlay = useMemo<ProjectWorktreeOverlayResult | null>(() => {
+    if (!rawOverlay) return null;
+    const entries = Object.entries(orcaAgentStates);
+    if (entries.length === 0) return rawOverlay;
+    const normKey = (p: string): string =>
+      p.replace(/\\/g, "/").replace(/\/+$/, "").replace(/^\/private(?=\/(?:var|tmp|etc)\/)/, "");
+    const normalizedStates = new Map<string, OrcaAgentStateEntry>();
+    for (const [k, v] of entries) {
+      normalizedStates.set(normKey(k), v);
+    }
+    return {
+      ...rawOverlay,
+      worktrees: rawOverlay.worktrees.map((wt) => {
+        const entry = orcaAgentStates[wt.repoRoot] ?? normalizedStates.get(normKey(wt.repoRoot));
+        if (!entry) return wt;
+        return {
+          ...wt,
+          agentState: entry.state,
+          ...(entry.agentName !== undefined ? { agentName: entry.agentName } : {}),
+        };
+      }),
+    };
+  }, [rawOverlay, orcaAgentStates]);
+
+  const worktreeColorMap = useMemo(
+    () => buildWorktreeColorMap(mergedOverlay?.worktrees ?? []),
+    [mergedOverlay],
+  );
 
   const markNotesSubmitted = useCallback((ids: readonly string[]) => {
     if (ids.length === 0) return;
@@ -568,6 +622,25 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     }
   }, [bridge]);
 
+  const fetchOverlay = useCallback(
+    async (force = false) => {
+      if (!bridge.getWorktreeOverlay || overlayInFlightRef.current) return;
+      if (!force && timelineOpenRef.current) return;
+      overlayInFlightRef.current = true;
+      if (force) setOverlayRefreshing(true);
+      try {
+        const res = await bridge.getWorktreeOverlay(force);
+        setRawOverlay(res);
+      } catch {
+        // 叠加层为只读增强视图，旧版后端或瞬态错误时静默降级，不阻塞主画布
+      } finally {
+        overlayInFlightRef.current = false;
+        if (force) setOverlayRefreshing(false);
+      }
+    },
+    [bridge],
+  );
+
   const refreshNow = useCallback(async () => {
     if (inFlightRef.current) {
       // 避免写后刷新被在途轮询吞掉（BUG-5）
@@ -581,7 +654,18 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         applyIncomingState(res.state);
       }
       setPollError(null);
+      setOrcaSetupError(null);
     } catch (e) {
+      if (
+        e instanceof OrcaBridgeError &&
+        (e.code === "remote_hub_unconfigured" || e.code === "local_cli_missing")
+      ) {
+        setOrcaSetupError({
+          code: e.code,
+          message: e.message,
+          ...(e.hostId !== undefined ? { hostId: e.hostId } : {}),
+        });
+      }
       setPollError(e instanceof Error ? e.message : String(e));
     } finally {
       inFlightRef.current = false;
@@ -591,6 +675,29 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       }
     }
   }, [bridge, applyIncomingState]);
+
+  // 首次拿到状态或切换工作区后，惰性拉取一次 Worktree 并发叠加层（绝不放入 2s 轮询）
+  useEffect(() => {
+    const repo = state?.repoRoot;
+    if (!repo || !bridge.getWorktreeOverlay) return;
+    if (lastOverlayRepoRef.current === repo) return;
+    lastOverlayRepoRef.current = repo;
+    setSelectedWorktrees(new Set());
+    setConflictFilterActive(false);
+    void fetchOverlay(false);
+  }, [state?.repoRoot, bridge, fetchOverlay]);
+
+  // 独立的 25 秒惰性刷新定时器（历史回放或页面隐藏时暂停）
+  useEffect(() => {
+    if (!bridge.getWorktreeOverlay) return;
+    const timer = setInterval(() => {
+      if (timelineOpenRef.current) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (!stateRef.current) return;
+      void fetchOverlay(false);
+    }, 25_000);
+    return () => clearInterval(timer);
+  }, [bridge, fetchOverlay]);
 
   useEffect(() => {
     let active = true;
@@ -631,13 +738,51 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     const unsubPush = bridge.onStatePush((pushed) => {
       if (active) applyIncomingState(pushed);
     });
+    const unsubNotice = bridge.onNotice?.((msg) => setVerifyNotice(msg));
+    const unsubOrcaContext = bridge.onOrcaContextChange?.((ctx) => {
+      if (!active) return;
+      setOrcaContext(ctx);
+      if (ctx.agentStates) {
+        setOrcaAgentStates(ctx.agentStates);
+      }
+      if (ctx.isRemote && ctx.hubConfigured) {
+        setOrcaSetupError((prev) => (prev?.code === "remote_hub_unconfigured" ? null : prev));
+      } else if (!ctx.isRemote && ctx.localCliFound) {
+        setOrcaSetupError((prev) => (prev?.code === "local_cli_missing" ? null : prev));
+      }
+      const prevWs = orcaWorkspacePathRef.current;
+      orcaWorkspacePathRef.current = ctx.workspacePath;
+      if (prevWs !== undefined && ctx.workspacePath && ctx.workspacePath !== prevWs) {
+        void refreshNow();
+        if (!timelineOpenRef.current) void fetchOverlay(true);
+      }
+    });
+    const unsubOrcaAgent = bridge.onOrcaAgentStatus?.((ev) => {
+      if (!active) return;
+      setOrcaAgentStates(ev.agentStates ?? {});
+    });
+    const unsubOverlayInvalidated = bridge.onOverlayInvalidated?.(() => {
+      if (!active || timelineOpenRef.current) return;
+      void fetchOverlay(true);
+    });
 
     void (async () => {
       try {
         await bridge.connect();
         if (active) await refreshNow();
       } catch (e) {
-        if (active) setPollError(e instanceof Error ? e.message : String(e));
+        if (!active) return;
+        if (
+          e instanceof OrcaBridgeError &&
+          (e.code === "remote_hub_unconfigured" || e.code === "local_cli_missing")
+        ) {
+          setOrcaSetupError({
+            code: e.code,
+            message: e.message,
+            ...(e.hostId !== undefined ? { hostId: e.hostId } : {}),
+          });
+        }
+        setPollError(e instanceof Error ? e.message : String(e));
       }
     })();
 
@@ -648,7 +793,6 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
             void refreshNow();
           }, pollIntervalMs)
         : null;
-    const unsubNotice = bridge.onNotice?.((msg) => setVerifyNotice(msg));
     const onVisible = () => {
       if (document.visibilityState === "visible") void refreshNow();
     };
@@ -663,10 +807,14 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       unsubPush();
       if (timer) clearInterval(timer);
       unsubNotice?.();
+      unsubOrcaContext?.();
+      unsubOrcaAgent?.();
+      unsubOverlayInvalidated?.();
+      bridge.disconnect?.();
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocusWindow);
     };
-  }, [bridge, pollIntervalMs, refreshNow, applyIncomingState]);
+  }, [bridge, pollIntervalMs, refreshNow, applyIncomingState, fetchOverlay]);
 
   // Time Machine v2：按 (direction, collapsedKey, unionSig) 一次性计算并缓存 Canonical Super-Graph 统一时空舞台
   useEffect(() => {
@@ -1261,6 +1409,11 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
+        if (orcaConfigModalOpen) {
+          ev.preventDefault();
+          setOrcaConfigModalOpen(false);
+          return;
+        }
         if (searchOpen) {
           ev.preventDefault();
           setSearchOpen(false);
@@ -1387,6 +1540,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    orcaConfigModalOpen,
     searchOpen,
     legendOpen,
     contextMenu,
@@ -1730,12 +1884,120 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     return { system: true };
   }, [selectedNode, selectedEdge]);
 
+  const overlayFilterActive = !isHistoryMode && (selectedWorktrees.size > 0 || conflictFilterActive);
+
+  const nodeOverlayMap = useMemo(() => {
+    const map = new Map<NodeId, NodeOverlayMeta>();
+    if (isHistoryMode || !mergedOverlay || mergedOverlay.worktrees.length < 2 || !effectiveLayoutResult) {
+      return map;
+    }
+    const repOf = (id: NodeId): NodeId => effectiveLayoutResult.representativeOf[id] ?? id;
+    const ensure = (id: NodeId): NodeOverlayMeta => {
+      let existing = map.get(id);
+      if (!existing) {
+        existing = { worktrees: [], conflictCount: 0, matchesFilter: false };
+        map.set(id, existing);
+      }
+      return existing;
+    };
+
+    mergedOverlay.worktrees.forEach((wt, idx) => {
+      const color = worktreeColorMap.get(wt.repoRoot) ?? getWorktreeColor(idx);
+      const badge: NodeWorktreeBadge = {
+        repoRoot: wt.repoRoot,
+        name: wt.name,
+        ...(wt.branch !== undefined ? { branch: wt.branch } : {}),
+        color,
+        ...(wt.agentState !== undefined ? { agentState: wt.agentState } : {}),
+        ...(wt.agentName !== undefined ? { agentName: wt.agentName } : {}),
+        dirtyCount: wt.dirtyCount,
+        aheadCount: wt.aheadCount,
+      };
+      const seenReps = new Set<NodeId>();
+      for (const nid of wt.touchedNodes) {
+        const rep = repOf(nid);
+        if (seenReps.has(rep)) continue;
+        seenReps.add(rep);
+        ensure(rep).worktrees.push(badge);
+      }
+    });
+
+    const summaryLines = new Map<NodeId, string[]>();
+    for (const c of mergedOverlay.conflicts) {
+      const rep = repOf(c.nodeId);
+      const meta = ensure(rep);
+      meta.conflictCount += 1;
+      if (c.severity === "error" || !meta.conflictSeverity) {
+        meta.conflictSeverity = c.severity;
+      }
+      const lines = summaryLines.get(rep) ?? [];
+      lines.push(c.message);
+      summaryLines.set(rep, lines);
+    }
+    for (const [rep, lines] of summaryLines.entries()) {
+      const meta = map.get(rep);
+      if (meta) meta.conflictSummary = lines.join("；");
+    }
+
+    for (const meta of map.values()) {
+      const hasSelectedWt =
+        selectedWorktrees.size === 0 || meta.worktrees.some((w) => selectedWorktrees.has(w.repoRoot));
+      const hasConflict = !conflictFilterActive || meta.conflictCount > 0;
+      meta.matchesFilter = hasSelectedWt && hasConflict;
+    }
+
+    return map;
+  }, [isHistoryMode, mergedOverlay, effectiveLayoutResult, worktreeColorMap, selectedWorktrees, conflictFilterActive]);
+
+  const handleSwitchWorkspace = useCallback(
+    (repoRoot: string, alsoFocusInOrca = false) => {
+      if (!bridge.switchWorkspace) return;
+      void bridge
+        .switchWorkspace(repoRoot)
+        .then((res) => {
+          if (res.changed) applyIncomingState(res.state);
+          if (alsoFocusInOrca && bridge.focusWorkspace) {
+            void bridge.focusWorkspace(repoRoot).catch(() => {
+              // 忽略宿主焦点切换失败
+            });
+          }
+          if (bridge.getWorktreeOverlay) {
+            void fetchOverlay(false);
+          }
+        })
+        .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+    },
+    [bridge, applyIncomingState, fetchOverlay],
+  );
+
   const displayError = actionError ?? pollError;
 
   if (!activeState || !view) {
+    if (orcaSetupError) {
+      return (
+        <div ref={rootRef} className="cx-loading">
+          <OrcaRemoteHubModal
+            key={`inline:${orcaSetupError.code}:${orcaSetupError.hostId ?? orcaContext?.hostId ?? "local"}`}
+            inline
+            mode={orcaSetupError.code === "local_cli_missing" ? "local_cli_missing" : "remote_hub"}
+            hostId={orcaSetupError.hostId ?? orcaContext?.hostId ?? null}
+            initialHubUrl={orcaContext?.hubUrl ?? ""}
+            errorMessage={orcaSetupError.message}
+            {...(bridge.testRemoteHub ? { onTest: (input) => bridge.testRemoteHub!(input) } : {})}
+            {...(bridge.configureRemoteHub ? { onSave: (input) => bridge.configureRemoteHub!(input) } : {})}
+            onRetry={() => {
+              setOrcaSetupError(null);
+              setPollError(null);
+              void refreshNow();
+            }}
+            onNotice={setVerifyNotice}
+          />
+        </div>
+      );
+    }
     return (
       <div ref={rootRef} className="cx-loading">
-        <div>正在连接 Cartex MCP Server…</div>
+        <div>正在连接 Cartex Server…</div>
         {displayError ? <div className="cx-error">{displayError}</div> : null}
       </div>
     );
@@ -2099,6 +2361,15 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           onSelectNode={handleSearchSelectNode}
           verifyingTarget={verifyingTarget}
           {...(!isReadOnly && bridge.verify ? { onVerifyNode: (id: string) => void handleVerify(id) } : {})}
+          {...(!isHistoryMode && mergedOverlay
+            ? {
+                worktreeOverlay: mergedOverlay,
+                worktreeColorMap,
+                ...(bridge.switchWorkspace
+                  ? { onSwitchWorkspace: (root: string) => handleSwitchWorkspace(root, bridge.mode === "orca") }
+                  : {}),
+              }
+            : {})}
           onRefresh={async () => {
             setActionError(null);
             await refreshNow();
@@ -2543,6 +2814,37 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
 
       {modeBanner}
 
+      {!isHistoryMode ? (
+        <WorktreeOverlayBar
+          overlay={mergedOverlay}
+          isHistoryMode={isHistoryMode}
+          selectedWorktrees={selectedWorktrees}
+          conflictFilterActive={conflictFilterActive}
+          refreshing={overlayRefreshing}
+          compact={toolbarCompact}
+          onToggleWorktree={(repoRoot) => {
+            setSelectedWorktrees((prev) => {
+              const next = new Set(prev);
+              if (next.has(repoRoot)) next.delete(repoRoot);
+              else next.add(repoRoot);
+              return next;
+            });
+          }}
+          onClearSelection={() => {
+            setSelectedWorktrees(new Set());
+            setConflictFilterActive(false);
+          }}
+          onToggleConflictFilter={() => setConflictFilterActive((v) => !v)}
+          {...(bridge.switchWorkspace
+            ? {
+                onSwitchToBaseline: (repoRoot: string) => handleSwitchWorkspace(repoRoot, false),
+                onDrillIntoWorktree: (repoRoot: string) => handleSwitchWorkspace(repoRoot, bridge.mode === "orca"),
+              }
+            : {})}
+          onRefresh={(force) => void fetchOverlay(force)}
+        />
+      ) : null}
+
       <main ref={mainRef} className={`cx-main ${isPortrait ? "cx-main-portrait" : "cx-main-landscape"}`}>
         {activeState.uninitialized || activeState.nodes.length === 0 ? (
           (() => {
@@ -2566,12 +2868,35 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
               );
             }
             const coldStartPrompt = `请对当前工作区执行 Cartex 冷启动：先调用 cartex_infer(action: "prepare"${activeState.repoRoot ? `, repoRoot: ${JSON.stringify(activeState.repoRoot)}` : ""})，完成语义精化后调用 cartex_infer(action: "apply"${activeState.repoRoot ? `, repoRoot: ${JSON.stringify(activeState.repoRoot)}` : ""})，落盘后画布会自动热重载。`;
+            const canSwitchToBaseline = Boolean(
+              activeState.uninitialized &&
+                bridge.switchWorkspace &&
+                mergedOverlay?.baselineInitialized &&
+                mergedOverlay.baselineRepoRoot !== mergedOverlay.activeRepoRoot,
+            );
+            const baselineName = canSwitchToBaseline && mergedOverlay
+              ? (mergedOverlay.worktrees.find((w) => w.repoRoot === mergedOverlay.baselineRepoRoot)?.name ??
+                  mergedOverlay.baselineBranch ??
+                  mergedOverlay.baselineRepoRoot.split(/[\\/]/).filter(Boolean).pop() ??
+                  "main")
+              : "";
             return (
               <div className="cx-empty-workspace" role="status" style={{ padding: 32, maxWidth: 540, margin: "48px auto" }}>
                 <h3>{activeState.uninitialized ? "当前工作区尚未初始化 Cartex 架构地图" : "架构地图暂无节点"}</h3>
                 <p className="cx-muted">
                   工作区：<code>{activeState.repoRoot ?? "（未知）"}</code>
                 </p>
+                {canSwitchToBaseline && mergedOverlay ? (
+                  <div className="cx-actions" style={{ marginBottom: 14 }}>
+                    <button
+                      type="button"
+                      className="cx-btn cx-btn-primary"
+                      onClick={() => handleSwitchWorkspace(mergedOverlay.baselineRepoRoot, false)}
+                    >
+                      🌐 切换到项目基线（{baselineName}）查看并发全貌
+                    </button>
+                  </div>
+                ) : null}
                 <p>
                   {activeState.uninitialized
                     ? "点击下方按钮即可引导 AI 完成冷启动建图：先提取确定性代码骨架（prepare），再按架构语义分组落盘（apply）。落盘后本画布会自动热重载。"
@@ -2678,6 +3003,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           historyAnimated={isHistoryMode && historyLayoutMode === "unified"}
           showRefocusButton={showRefocusButton}
           onRefocusFrame={() => setFitTrigger((t) => t + 1)}
+          {...(!isHistoryMode && nodeOverlayMap.size > 0 ? { nodeOverlayMap } : {})}
+          overlayFilterActive={overlayFilterActive}
           onSelectNode={(id) => {
             setContextMenu(null);
             setFocusNodeId(null);
@@ -2980,6 +3307,21 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
               </div>
 
               <div className="cx-bottom-actions">
+                {bridge.mode === "orca" && bridge.configureRemoteHub ? (
+                  <button
+                    type="button"
+                    className="cx-btn cx-btn-sm"
+                    aria-label="配置 Orca 远程 Hub"
+                    title={
+                      orcaContext?.isRemote
+                        ? `远程主机 ${orcaContext.hostId ?? ""}（点击配置 Cartex Hub）`
+                        : "配置 Orca 远程 Cartex Hub 连接"
+                    }
+                    onClick={() => setOrcaConfigModalOpen(true)}
+                  >
+                    {orcaContext?.isRemote ? "⚙ Hub" : "⚙"}
+                  </button>
+                ) : null}
                 {cartexVersion && (!toolbarCompact || updateInfo?.updateAvailable) ? (
                   <div ref={upgradeMenuRef} className="cx-upgrade-wrap">
                     <button
@@ -3100,6 +3442,26 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         >
           {renderContextMenu()}
         </div>
+      ) : null}
+
+      {/* Orca 远程 Hub 配置弹窗 */}
+      {orcaConfigModalOpen ? (
+        <OrcaRemoteHubModal
+          key={`modal:${orcaContext?.hostId ?? orcaSetupError?.hostId ?? "local"}`}
+          mode="remote_hub"
+          hostId={orcaContext?.hostId ?? orcaSetupError?.hostId ?? null}
+          initialHubUrl={orcaContext?.hubUrl ?? ""}
+          {...(bridge.testRemoteHub ? { onTest: (input) => bridge.testRemoteHub!(input) } : {})}
+          {...(bridge.configureRemoteHub ? { onSave: (input) => bridge.configureRemoteHub!(input) } : {})}
+          onRetry={() => {
+            setOrcaSetupError(null);
+            setPollError(null);
+            void refreshNow();
+            void fetchOverlay(true);
+          }}
+          onClose={() => setOrcaConfigModalOpen(false)}
+          onNotice={setVerifyNotice}
+        />
       ) : null}
 
       {/* 面板划词即评浮动气泡（只读态卸载，杜绝隐蔽写入口） */}
