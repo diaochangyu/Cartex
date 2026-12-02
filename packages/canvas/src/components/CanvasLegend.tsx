@@ -8,7 +8,7 @@ export interface CanvasLegendProps {
   onToggleShowIsolatedDeprecated?: () => void;
 }
 
-const MATURITY_KEYS: NodeStatusKey[] = ["verified", "locked", "draft", "stale", "deprecated"];
+const MATURITY_KEYS: NodeStatusKey[] = ["verified", "locked", "draft", "stale", "deprecated", "unreviewed"];
 
 export function CanvasLegend({
   onClose,

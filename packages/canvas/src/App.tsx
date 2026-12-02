@@ -201,7 +201,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [orcaContext, setOrcaContext] = useState<OrcaHostContext | null>(null);
   const [orcaAgentStates, setOrcaAgentStates] = useState<Record<string, OrcaAgentStateEntry>>({});
   const [orcaSetupError, setOrcaSetupError] = useState<{
-    code: "remote_hub_unconfigured" | "local_cli_missing";
+    code: "remote_hub_unconfigured" | "local_cli_missing" | "unauthorized" | "backend_unreachable";
     message: string;
     hostId?: string;
   } | null>(null);
@@ -658,11 +658,17 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     } catch (e) {
       if (
         e instanceof OrcaBridgeError &&
-        (e.code === "remote_hub_unconfigured" || e.code === "local_cli_missing")
+        (e.code === "remote_hub_unconfigured" ||
+          e.code === "local_cli_missing" ||
+          e.code === "unauthorized" ||
+          (e.code === "backend_unreachable" && Boolean(e.hostId && e.hostId !== "local")))
       ) {
         setOrcaSetupError({
           code: e.code,
-          message: e.message,
+          message:
+            e.code === "unauthorized" && !/basic auth|nginx/i.test(e.message)
+              ? `访问令牌无效或已过期（${e.message}），请更新 Token 后重新保存。`
+              : e.message,
           ...(e.hostId !== undefined ? { hostId: e.hostId } : {}),
         });
       }
@@ -774,11 +780,17 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
         if (!active) return;
         if (
           e instanceof OrcaBridgeError &&
-          (e.code === "remote_hub_unconfigured" || e.code === "local_cli_missing")
+          (e.code === "remote_hub_unconfigured" ||
+            e.code === "local_cli_missing" ||
+            e.code === "unauthorized" ||
+            (e.code === "backend_unreachable" && Boolean(e.hostId && e.hostId !== "local")))
         ) {
           setOrcaSetupError({
             code: e.code,
-            message: e.message,
+            message:
+              e.code === "unauthorized" && !/basic auth|nginx/i.test(e.message)
+                ? `访问令牌无效或已过期（${e.message}），请更新 Token 后重新保存。`
+                : e.message,
             ...(e.hostId !== undefined ? { hostId: e.hostId } : {}),
           });
         }
@@ -1973,20 +1985,25 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const displayError = actionError ?? pollError;
 
   if (!activeState || !view) {
-    if (orcaSetupError) {
+    if (orcaSetupError || orcaConfigModalOpen) {
+      const effectiveMode =
+        orcaSetupError?.code === "local_cli_missing" && !orcaConfigModalOpen
+          ? "local_cli_missing"
+          : "remote_hub";
       return (
         <div ref={rootRef} className="cx-loading">
           <OrcaRemoteHubModal
-            key={`inline:${orcaSetupError.code}:${orcaSetupError.hostId ?? orcaContext?.hostId ?? "local"}`}
+            key={`inline:${effectiveMode}:${orcaSetupError?.hostId ?? orcaContext?.hostId ?? "local"}:${orcaContext?.hubUrl ?? ""}`}
             inline
-            mode={orcaSetupError.code === "local_cli_missing" ? "local_cli_missing" : "remote_hub"}
-            hostId={orcaSetupError.hostId ?? orcaContext?.hostId ?? null}
+            mode={effectiveMode}
+            hostId={orcaSetupError?.hostId ?? orcaContext?.hostId ?? null}
             initialHubUrl={orcaContext?.hubUrl ?? ""}
-            errorMessage={orcaSetupError.message}
+            errorMessage={orcaSetupError?.message ?? displayError}
             {...(bridge.testRemoteHub ? { onTest: (input) => bridge.testRemoteHub!(input) } : {})}
             {...(bridge.configureRemoteHub ? { onSave: (input) => bridge.configureRemoteHub!(input) } : {})}
             onRetry={() => {
               setOrcaSetupError(null);
+              setOrcaConfigModalOpen(false);
               setPollError(null);
               void refreshNow();
             }}
@@ -1999,6 +2016,30 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
       <div ref={rootRef} className="cx-loading">
         <div>正在连接 Cartex Server…</div>
         {displayError ? <div className="cx-error">{displayError}</div> : null}
+        {displayError ? (
+          <div className="cx-actions" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="cx-btn cx-btn-primary"
+              onClick={() => {
+                setPollError(null);
+                setActionError(null);
+                void refreshNow();
+              }}
+            >
+              ↻ 重试连接
+            </button>
+            {bridge.mode === "orca" && bridge.configureRemoteHub ? (
+              <button
+                type="button"
+                className="cx-btn"
+                onClick={() => setOrcaConfigModalOpen(true)}
+              >
+                ⚙ 修改远程 Hub 配置
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -2881,7 +2922,18 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                   "main")
               : "";
             return (
-              <div className="cx-empty-workspace" role="status" style={{ padding: 32, maxWidth: 540, margin: "48px auto" }}>
+              <div
+                className="cx-empty-workspace"
+                role="status"
+                style={{
+                  padding: "20px 16px",
+                  maxWidth: 540,
+                  width: "100%",
+                  boxSizing: "border-box",
+                  margin: "20px auto",
+                  overflowWrap: "anywhere",
+                }}
+              >
                 <h3>{activeState.uninitialized ? "当前工作区尚未初始化 Cartex 架构地图" : "架构地图暂无节点"}</h3>
                 <p className="cx-muted">
                   工作区：<code>{activeState.repoRoot ?? "（未知）"}</code>

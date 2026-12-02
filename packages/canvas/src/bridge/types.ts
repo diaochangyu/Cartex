@@ -97,6 +97,8 @@ export interface OrcaConfigureRemoteHubInput {
   hostId: string;
   hubUrl: string;
   token?: string;
+  basicAuthUser?: string;
+  basicAuthPass?: string;
   clear?: boolean;
 }
 
@@ -110,6 +112,8 @@ export interface OrcaTestRemoteHubInput {
   hostId: string;
   hubUrl: string;
   token?: string;
+  basicAuthUser?: string;
+  basicAuthPass?: string;
 }
 
 export interface OrcaTestRemoteHubOutput {

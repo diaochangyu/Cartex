@@ -46,7 +46,7 @@ function validateHubUrl(raw: string): string | null {
   return null;
 }
 
-const VER = typeof __CARTEX_VERSION__ === "string" && __CARTEX_VERSION__ ? __CARTEX_VERSION__ : "0.1.6";
+const VER = typeof __CARTEX_VERSION__ === "string" && __CARTEX_VERSION__ ? __CARTEX_VERSION__ : "0.1.7";
 const LOCAL_INSTALL_CMD = `npm i -g https://github.com/diaochangyu/Cartex/releases/download/v${VER}/cartex-${VER}.tgz`;
 
 export function OrcaRemoteHubModal({
@@ -63,6 +63,9 @@ export function OrcaRemoteHubModal({
 }: OrcaRemoteHubModalProps) {
   const [hubUrl, setHubUrl] = useState(initialHubUrl);
   const [token, setToken] = useState("");
+  const [basicAuthUser, setBasicAuthUser] = useState("");
+  const [basicAuthPass, setBasicAuthPass] = useState("");
+  const [showBasicAuth, setShowBasicAuth] = useState(() => /basic auth|nginx|401/i.test(errorMessage ?? ""));
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -73,8 +76,16 @@ export function OrcaRemoteHubModal({
   useEffect(() => {
     setHubUrl(initialHubUrl);
     setToken("");
+    setBasicAuthUser("");
+    setBasicAuthPass("");
     setStatusMsg(null);
   }, [trimmedHostId, initialHubUrl, mode]);
+
+  useEffect(() => {
+    if (/basic auth|nginx|401/i.test(errorMessage ?? "")) {
+      setShowBasicAuth(true);
+    }
+  }, [errorMessage]);
 
   const handleTest = async () => {
     if (!onTest || testing || !hasRemoteHost) return;
@@ -87,10 +98,12 @@ export function OrcaRemoteHubModal({
     setStatusMsg(null);
     try {
       const trimmedToken = token.trim();
+      const trimmedUser = basicAuthUser.trim();
       const res = await onTest({
         hostId: trimmedHostId,
         hubUrl: hubUrl.trim(),
         ...(trimmedToken ? { token: trimmedToken } : {}),
+        ...(trimmedUser && basicAuthPass ? { basicAuthUser: trimmedUser, basicAuthPass } : {}),
       });
       if (res.ok) {
         setStatusMsg({
@@ -98,7 +111,9 @@ export function OrcaRemoteHubModal({
           text: `连接成功${res.version ? `（Cartex v${res.version}）` : ""}`,
         });
       } else {
-        setStatusMsg({ kind: "err", text: res.error || "连接测试失败，请检查地址与 Token" });
+        const msg = res.error || "连接测试失败，请检查地址与 Token";
+        if (/basic auth|nginx|401/i.test(msg)) setShowBasicAuth(true);
+        setStatusMsg({ kind: "err", text: msg });
       }
     } catch (e) {
       setStatusMsg({ kind: "err", text: e instanceof Error ? e.message : String(e) });
@@ -119,10 +134,12 @@ export function OrcaRemoteHubModal({
     setStatusMsg(null);
     try {
       const trimmedToken = token.trim();
+      const trimmedUser = basicAuthUser.trim();
       const res = await onSave({
         hostId: trimmedHostId,
         hubUrl: hubUrl.trim(),
         ...(trimmedToken ? { token: trimmedToken } : {}),
+        ...(trimmedUser && basicAuthPass ? { basicAuthUser: trimmedUser, basicAuthPass } : {}),
       });
       if (res.ok) {
         setStatusMsg({ kind: "ok", text: "配置已保存，正在重新连接…" });
@@ -151,6 +168,8 @@ export function OrcaRemoteHubModal({
       if (res.ok) {
         setHubUrl("");
         setToken("");
+        setBasicAuthUser("");
+        setBasicAuthPass("");
         setStatusMsg({ kind: "ok", text: "已清除此远程主机的 Hub 配置。" });
       } else {
         setStatusMsg({ kind: "err", text: res.error || "清除配置失败" });
@@ -255,11 +274,45 @@ export function OrcaRemoteHubModal({
               type="password"
               className="cx-input"
               aria-label="访问令牌"
-              placeholder="填入 cartex serve 输出的 Token"
+              placeholder="填入 cartex serve 输出的 Token（留空保持已存）"
               value={token}
               onChange={(e) => setToken(e.target.value)}
             />
           </label>
+
+          <details
+            open={showBasicAuth}
+            onToggle={(e) => setShowBasicAuth((e.currentTarget as HTMLDetailsElement).open)}
+            style={{ marginTop: 4 }}
+          >
+            <summary className="cx-muted" style={{ cursor: "pointer", fontSize: 12, userSelect: "none" }}>
+              🔐 反向代理 Basic Auth（Nginx 启用密码保护时填写）
+            </summary>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+              <label className="cx-orca-field">
+                <span className="cx-muted">代理用户名</span>
+                <input
+                  type="text"
+                  className="cx-input"
+                  aria-label="代理用户名"
+                  placeholder="Nginx Basic Auth 用户名"
+                  value={basicAuthUser}
+                  onChange={(e) => setBasicAuthUser(e.target.value)}
+                />
+              </label>
+              <label className="cx-orca-field">
+                <span className="cx-muted">代理密码</span>
+                <input
+                  type="password"
+                  className="cx-input"
+                  aria-label="代理密码"
+                  placeholder="Nginx Basic Auth 密码（加密存入钥匙串）"
+                  value={basicAuthPass}
+                  onChange={(e) => setBasicAuthPass(e.target.value)}
+                />
+              </label>
+            </div>
+          </details>
 
           {statusMsg ? (
             <div

@@ -939,19 +939,31 @@ export function createOrcaCartexWorker(
     }
   }
 
-  async function getRemoteHubConfig(hostId: string): Promise<{ url: string; token: string | null } | null> {
+  function encodeBasicAuthHeader(user: string, pass: string): string {
+    return `Basic ${Buffer.from(`${user}:${pass}`, "utf8").toString("base64")}`;
+  }
+
+  async function getRemoteHubConfig(
+    hostId: string,
+  ): Promise<{ url: string; token: string | null; basicAuth: string | null } | null> {
     const map = await getHubMap();
     const entry = map[hostId];
     if (!entry?.url) return null;
     const validated = validateAndNormalizeHubUrl(entry.url);
     if (!validated.ok) return null;
     let token: string | null = null;
+    let basicAuth: string | null = null;
     try {
       token = await orca.secrets.get(`hubToken:${hostId}`);
     } catch {
       token = null;
     }
-    return { url: validated.url, token };
+    try {
+      basicAuth = await orca.secrets.get(`hubBasicAuth:${hostId}`);
+    } catch {
+      basicAuth = null;
+    }
+    return { url: validated.url, token, basicAuth };
   }
 
   async function buildContext(): Promise<OrcaCartexContext> {
@@ -997,6 +1009,7 @@ export function createOrcaCartexWorker(
     token: string | null | undefined,
     toolName: string,
     args: Record<string, unknown>,
+    basicAuth?: string | null,
   ): Promise<
     | { ok: true; data: unknown }
     | { ok: false; error: string; code: CartexToolErrorCode }
@@ -1022,6 +1035,9 @@ export function createOrcaCartexWorker(
     };
     if (token && token.length > 0) {
       headers["X-Cartex-Token"] = token;
+    }
+    if (basicAuth && basicAuth.length > 0) {
+      headers.Authorization = basicAuth;
     }
 
     const controller = new AbortController();
@@ -1056,6 +1072,16 @@ export function createOrcaCartexWorker(
     };
 
     if (res.status === 401 || res.status === 403) {
+      const wwwAuth = res.headers?.get?.("www-authenticate") ?? "";
+      if (res.status === 401 && /\bbasic\b/i.test(wwwAuth)) {
+        const realmMatch = wwwAuth.match(/realm="([^"]+)"/i);
+        const realmHint = realmMatch?.[1] ? `（${realmMatch[1]}）` : "";
+        return {
+          ok: false,
+          error: `反向代理（Nginx）要求 HTTP Basic Auth 认证${realmHint}，请填写下方代理用户名与密码。`,
+          code: "unauthorized",
+        };
+      }
       const msg = payload.error ?? `Unauthorized (${res.status}). Check Cartex token and origin settings.`;
       return { ok: false, error: msg, code: "unauthorized" };
     }
@@ -1106,7 +1132,7 @@ export function createOrcaCartexWorker(
           ...(ws?.path ? { workspacePath: ws.path } : {}),
         };
       }
-      const res = await callBackendHttp(hub.url, hub.token, toolName, effectiveArgs);
+      const res = await callBackendHttp(hub.url, hub.token, toolName, effectiveArgs, hub.basicAuth);
       if (!res.ok) {
         return {
           ok: false,
@@ -1478,6 +1504,11 @@ export function createOrcaCartexWorker(
             } catch {
               // ignore if secret was absent
             }
+            try {
+              await orca.secrets.delete(`hubBasicAuth:${hostId}`);
+            } catch {
+              // ignore if secret was absent
+            }
             const ctx = await buildContext();
             orca.panels.post("cartex.contextChanged", ctx);
             return { ok: true };
@@ -1492,6 +1523,10 @@ export function createOrcaCartexWorker(
           await orca.storage.set(HUB_STORAGE_KEY, map as unknown as OrcaJsonValue);
           if (typeof input.token === "string" && input.token.trim().length > 0) {
             await orca.secrets.set(`hubToken:${hostId}`, input.token.trim());
+          }
+          const basicUser = typeof input.basicAuthUser === "string" ? input.basicAuthUser.trim() : "";
+          if (basicUser.length > 0 && typeof input.basicAuthPass === "string" && input.basicAuthPass.length > 0) {
+            await orca.secrets.set(`hubBasicAuth:${hostId}`, encodeBasicAuthHeader(basicUser, input.basicAuthPass));
           }
           const ctx = await buildContext();
           orca.panels.post("cartex.contextChanged", ctx);
@@ -1517,7 +1552,19 @@ export function createOrcaCartexWorker(
             token = null;
           }
         }
-        const res = await callBackendHttp(validated.url, token, "cartex_app_get_state", {});
+        const basicUser = typeof input.basicAuthUser === "string" ? input.basicAuthUser.trim() : "";
+        let basicAuth =
+          basicUser.length > 0 && typeof input.basicAuthPass === "string" && input.basicAuthPass.length > 0
+            ? encodeBasicAuthHeader(basicUser, input.basicAuthPass)
+            : null;
+        if (!basicAuth && hostId) {
+          try {
+            basicAuth = await orca.secrets.get(`hubBasicAuth:${hostId}`);
+          } catch {
+            basicAuth = null;
+          }
+        }
+        const res = await callBackendHttp(validated.url, token, "cartex_app_get_state", {}, basicAuth);
         if (!res.ok) {
           return { ok: false, error: res.error };
         }

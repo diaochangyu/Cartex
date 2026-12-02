@@ -6,6 +6,7 @@ export type NodeStatusKey =
   | "draft"
   | "stale"
   | "deprecated"
+  | "unreviewed"
   | "data"
   | "external"
   | "spike";
@@ -47,6 +48,12 @@ export const NODE_STATUS_META: Record<NodeStatusKey, NodeStatusMeta> = {
     labelEn: "deprecated",
     description: "不再建议新增依赖，待清理",
     title: "已废弃 (deprecated)：不再建议新增依赖，待清理",
+  },
+  unreviewed: {
+    labelZh: "待审阅",
+    labelEn: "unreviewed",
+    description: "由 AI 创建或修改，尚未人工确认",
+    title: "待人审阅 (unreviewed)：由 AI 创建或修改，尚未人工确认",
   },
   data: {
     labelZh: "数据存储",
@@ -121,6 +128,14 @@ function renderStatusSvgPath(status: NodeStatusKey): React.ReactNode {
         <>
           <circle cx="6" cy="6" r="4.6" />
           <path d="M2.8 2.8L9.2 9.2" />
+        </>
+      );
+    case "unreviewed":
+      // 审阅之眼
+      return (
+        <>
+          <path d="M1.3 6s1.8-3.1 4.7-3.1S10.7 6 10.7 6 8.9 9.1 6 9.1 1.3 6 1.3 6Z" />
+          <circle cx="6" cy="6" r="1.4" />
         </>
       );
     case "data":

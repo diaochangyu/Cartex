@@ -317,6 +317,8 @@ export interface CartexConfigureRemoteHubInput {
   hostId: string;
   hubUrl: string;
   token?: string;
+  basicAuthUser?: string;
+  basicAuthPass?: string;
   clear?: boolean;
 }
 
@@ -330,6 +332,8 @@ export interface CartexTestRemoteHubInput {
   hostId: string;
   hubUrl: string;
   token?: string;
+  basicAuthUser?: string;
+  basicAuthPass?: string;
 }
 
 export interface CartexTestRemoteHubOutput {

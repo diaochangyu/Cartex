@@ -147,11 +147,7 @@ function CartexNodeCard({ data }: NodeProps<CartexFlowNode>) {
             ←{model.renamedFrom}
           </span>
         ) : null}
-        {!n.reviewed ? (
-          <span className="cx-badge cx-badge-warn" title="待人审阅：由 AI 创建或修改，尚未人工确认">
-            {compact ? "审" : "待审"}
-          </span>
-        ) : null}
+        {!n.reviewed ? <NodeStatusIcon status="unreviewed" /> : null}
         {model.isParent ? (
           <button
             type="button"
