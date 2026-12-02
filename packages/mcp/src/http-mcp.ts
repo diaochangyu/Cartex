@@ -9,6 +9,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import { CARTEX_VERSION } from "@cartex/core";
 import { createCartexMcpServer, type CartexMcpInstance } from "./server.ts";
 import { CartexRuntime, resolveCartexDir } from "./state.ts";
 import { safeTokenEqual } from "./web-canvas.ts";
@@ -147,7 +148,7 @@ export async function startHttpMcpServer(options: HttpMcpServerOptions): Promise
 
     // 1. 只读健康检查（不暴露本机路径）
     if (method === "GET" && pathname === "/health") {
-      sendJson(res, 200, { ok: true, transport: "streamable-http", version: "0.1.4" });
+      sendJson(res, 200, { ok: true, transport: "streamable-http", version: CARTEX_VERSION });
       return;
     }
 

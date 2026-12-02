@@ -1,10 +1,11 @@
 // MCP Server 运行时状态：定位 .cartex/、维护单调版本号、槽位级布局合并、纯只读画布投影与画布在场自动重扫。
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  CARTEX_VERSION,
   CartexError,
   IntentStore,
   SCHEMA_VERSION,
@@ -210,17 +211,143 @@ const HUB_SKIP_DIRS = new Set([
   ".cache",
 ]);
 
+export interface HubWorkspaceEntry {
+  cartexDir: string;
+  repoRoot: string;
+  group?: string;
+  isMainRepo?: boolean;
+  branch?: string;
+  lastModifiedMs?: number;
+}
+
+export interface ScanHubOptions {
+  maxDepth?: number;
+  maxDirsVisited?: number;
+}
+
+function safeRealpathStr(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+/** 噪音临时目录判定：仅对无 `.cartex/` 的目录生效；过滤 URL 编码目录名与高熵 mktemp 后缀（至少含两类字符），避免误杀 `.github`/`.backend`。 */
+export function isHubNoiseDirName(name: string, hasCartex: boolean): boolean {
+  if (hasCartex) return false;
+  if (/%[0-9A-Fa-f]{2}/.test(name)) return true;
+  const m = /\.([A-Za-z0-9]{6,10})$/.exec(name);
+  if (!m?.[1]) return false;
+  const suffix = m[1];
+  let classes = 0;
+  if (/[a-z]/.test(suffix)) classes++;
+  if (/[A-Z]/.test(suffix)) classes++;
+  if (/[0-9]/.test(suffix)) classes++;
+  return classes >= 2;
+}
+
+interface GitWorkspaceMeta {
+  branch?: string;
+  lastModifiedMs?: number;
+  isWorktree: boolean;
+  commonDir?: string;
+}
+
+/** 零子进程读取 `.git` 元数据（兼容普通仓库与 worktree 相对/绝对 `gitdir:` 指针、Detached HEAD 与轻量 index mtime）。 */
+function readGitWorkspaceMeta(repoRoot: string): GitWorkspaceMeta {
+  const dotGit = join(repoRoot, ".git");
+  let gitDir: string | null = null;
+  let commonDir: string | undefined;
+  let isWorktree = false;
+
+  try {
+    const lst = lstatSync(dotGit);
+    if (lst.isDirectory()) {
+      gitDir = dotGit;
+      commonDir = safeRealpathStr(dotGit);
+    } else if (lst.isFile()) {
+      const content = readFileSync(dotGit, "utf8");
+      const m = /^gitdir:\s*(.+)$/m.exec(content);
+      if (m?.[1]) {
+        gitDir = resolve(repoRoot, m[1].trim());
+        isWorktree = true;
+        const commonFile = join(gitDir, "commondir");
+        if (existsSync(commonFile)) {
+          try {
+            const rawCommon = readFileSync(commonFile, "utf8").trim();
+            if (rawCommon) commonDir = safeRealpathStr(resolve(gitDir, rawCommon));
+          } catch {
+            // 忽略 commondir 读取失败
+          }
+        }
+      }
+    }
+  } catch {
+    // 非 Git 仓库或无权限
+  }
+
+  let branch: string | undefined;
+  let lastModifiedMs: number | undefined;
+
+  if (gitDir) {
+    try {
+      const headRaw = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+      if (headRaw.startsWith("ref:")) {
+        const ref = headRaw.slice(4).trim();
+        branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+      } else if (/^[0-9a-f]{40}$/i.test(headRaw)) {
+        branch = `@${headRaw.slice(0, 7)}`;
+      }
+    } catch {
+      // 忽略 HEAD 读取失败
+    }
+    for (const candidate of [join(gitDir, "index"), join(gitDir, "HEAD"), repoRoot]) {
+      try {
+        lastModifiedMs = Math.trunc(statSync(candidate).mtimeMs);
+        break;
+      } catch {
+        // 尝试下一个回退文件
+      }
+    }
+  } else {
+    try {
+      lastModifiedMs = Math.trunc(statSync(repoRoot).mtimeMs);
+    } catch {
+      // 忽略
+    }
+  }
+
+  return {
+    ...(branch ? { branch } : {}),
+    ...(lastModifiedMs !== undefined ? { lastModifiedMs } : {}),
+    isWorktree,
+    ...(commonDir ? { commonDir } : {}),
+  };
+}
+
 /**
- * 扫描 Hub 根目录（最多 2 层子目录，上限 maxWorkspaces），发现已初始化 `.cartex/` 或 Git 仓库工作区。
- * 供单进程多项目 Hub（`cartex serve --hub <dir>`）在画布左下角直接下拉切换全部项目。
+ * 扫描 Hub 根目录（默认最多 3 层子目录、上限 128 个工作区与 500 个目录遍历预算），发现已初始化 `.cartex/` 或 Git 仓库/worktree。
+ * 供单进程多项目 Hub（`cartex serve --hub <dir>`）在画布分组搜索并切换全部项目与 worktree。
  */
 export function scanHubWorkspaces(
   hubRoots: readonly string[],
-  maxWorkspaces = 64,
-): { cartexDir: string; repoRoot: string }[] {
-  const found = new Map<string, { cartexDir: string; repoRoot: string }>();
+  maxWorkspaces = 128,
+  options: ScanHubOptions = {},
+): HubWorkspaceEntry[] {
+  const maxDepth = Math.max(1, Math.min(options.maxDepth ?? 3, 5));
+  const maxDirsVisited = Math.max(1, options.maxDirsVisited ?? 500);
+  let dirsVisited = 0;
 
-  const tryAdd = (dir: string): boolean => {
+  interface InternalHubEntry extends HubWorkspaceEntry {
+    commonDir?: string;
+    isWorktree: boolean;
+    hasCartex: boolean;
+  }
+
+  const found = new Map<string, InternalHubEntry>();
+
+  const tryAdd = (dir: string, group?: string): boolean => {
     if (found.size >= maxWorkspaces) return false;
     const resolved = resolve(dir);
     if (found.has(resolved) || isForbiddenRoot(resolved)) return false;
@@ -228,14 +355,26 @@ export function scanHubWorkspaces(
     const hasCartex = isCartexDir(cartexDir);
     const hasGit = existsSync(join(resolved, ".git"));
     if (hasCartex || hasGit) {
-      found.set(resolved, { repoRoot: resolved, cartexDir });
+      if (isHubNoiseDirName(basename(resolved), hasCartex)) return true; // 跳过噪音目录且不继续下钻
+      const meta = readGitWorkspaceMeta(resolved);
+      found.set(resolved, {
+        repoRoot: resolved,
+        cartexDir,
+        ...(group ? { group } : {}),
+        ...(meta.branch ? { branch: meta.branch } : {}),
+        ...(meta.lastModifiedMs !== undefined ? { lastModifiedMs: meta.lastModifiedMs } : {}),
+        ...(meta.commonDir ? { commonDir: meta.commonDir } : {}),
+        isWorktree: meta.isWorktree,
+        hasCartex,
+      });
       return true;
     }
     return false;
   };
 
-  const walk = (dir: string, depth: number) => {
-    if (found.size >= maxWorkspaces || depth > 2) return;
+  const walk = (dir: string, depth: number, parentGroup?: string) => {
+    if (found.size >= maxWorkspaces || depth > maxDepth || dirsVisited >= maxDirsVisited) return;
+    dirsVisited++;
     let entries: string[];
     try {
       entries = readdirSync(dir);
@@ -243,17 +382,23 @@ export function scanHubWorkspaces(
       return;
     }
     for (const name of entries) {
-      if (found.size >= maxWorkspaces) return;
+      if (found.size >= maxWorkspaces || dirsVisited >= maxDirsVisited) return;
       if (name.startsWith(".") || HUB_SKIP_DIRS.has(name)) continue;
       const full = join(dir, name);
       try {
-        if (!statSync(full).isDirectory()) continue;
+        // 使用 lstatSync 跳过符号链接，防止循环软链或悬空软链崩溃
+        const lst = lstatSync(full);
+        if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
       } catch {
         continue;
       }
+      const nextGroup = depth >= 2 ? (parentGroup ?? basename(dir)) : undefined;
       // 命中仓库根后不再下钻其内部子目录，避免把 monorepo 子包误判为独立仓库
-      if (tryAdd(full)) continue;
-      if (depth < 2) walk(full, depth + 1);
+      if (tryAdd(full, nextGroup)) continue;
+      if (isHubNoiseDirName(name, false)) continue;
+      if (depth < maxDepth) {
+        walk(full, depth + 1, depth === 1 ? name : parentGroup);
+      }
     }
   };
 
@@ -270,12 +415,42 @@ export function scanHubWorkspaces(
     walk(resolvedRoot, 1);
   }
 
-  return [...found.values()].sort((a, b) => {
-    const aInit = isCartexDir(a.cartexDir);
-    const bInit = isCartexDir(b.cartexDir);
-    if (aInit !== bInit) return aInit ? -1 : 1;
-    return basename(a.repoRoot).localeCompare(basename(b.repoRoot));
-  });
+  // 主仓自动归组：若顶层仓库与某组 worktree 共享 Git commondir 或同名，合并至同一 group 并标记 isMainRepo
+  const groupNames = new Set<string>();
+  const commonDirToGroup = new Map<string, string>();
+  for (const entry of found.values()) {
+    if (entry.group) {
+      groupNames.add(entry.group);
+      if (entry.commonDir && !commonDirToGroup.has(entry.commonDir)) {
+        commonDirToGroup.set(entry.commonDir, entry.group);
+      }
+    }
+  }
+  for (const entry of found.values()) {
+    if (!entry.group) {
+      const matched =
+        (entry.commonDir ? commonDirToGroup.get(entry.commonDir) : undefined) ??
+        (groupNames.has(basename(entry.repoRoot)) ? basename(entry.repoRoot) : undefined);
+      if (matched) {
+        entry.group = matched;
+        if (!entry.isWorktree) entry.isMainRepo = true;
+      }
+    } else if (!entry.isWorktree) {
+      entry.isMainRepo = true;
+    }
+  }
+
+  return [...found.values()]
+    .sort((a, b) => {
+      if (a.hasCartex !== b.hasCartex) return a.hasCartex ? -1 : 1;
+      const gCmp = (a.group ?? "").localeCompare(b.group ?? "");
+      if (gCmp !== 0) return gCmp;
+      if (Boolean(a.isMainRepo) !== Boolean(b.isMainRepo)) return a.isMainRepo ? -1 : 1;
+      const tDiff = (b.lastModifiedMs ?? 0) - (a.lastModifiedMs ?? 0);
+      if (tDiff !== 0) return tDiff;
+      return basename(a.repoRoot).localeCompare(basename(b.repoRoot));
+    })
+    .map(({ commonDir: _cd, isWorktree: _wt, hasCartex: _hc, ...publicEntry }) => publicEntry);
 }
 
 /** 纯内存投影：将 `alignmentReport.shouldBeStale` 中的 `locked`/`verified` 节点在克隆图上投影为 `stale`，绝不写盘。 */
@@ -355,14 +530,18 @@ function collectDiskDigest(dir: string, relBase = "", parts: string[] = []): str
     if (e.isDirectory()) {
       collectDiskDigest(full, rel, parts);
     } else if (e.isFile()) {
-      const st = statSync(full);
-      // 对意图图、布局文件、ui-state.json 及 <=256KB 的 .runtime/*.json 做内容哈希，彻底消除同毫秒摘要碰撞
-      const isRuntimeJson = rel.startsWith(".runtime/") && rel.endsWith(".json");
-      if ((!rel.startsWith(".runtime/") || isRuntimeJson) && st.size <= 256 * 1024) {
-        const h = createHash("sha1").update(readFileSync(full)).digest("hex").slice(0, 12);
-        parts.push(`${rel}:${h}`);
-      } else {
-        parts.push(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+      try {
+        const st = statSync(full);
+        // 对意图图、布局文件、ui-state.json 及 <=256KB 的 .runtime/*.json 做内容哈希，彻底消除同毫秒摘要碰撞
+        const isRuntimeJson = rel.startsWith(".runtime/") && rel.endsWith(".json");
+        if ((!rel.startsWith(".runtime/") || isRuntimeJson) && st.size <= 256 * 1024) {
+          const h = createHash("sha1").update(readFileSync(full)).digest("hex").slice(0, 12);
+          parts.push(`${rel}:${h}`);
+        } else {
+          parts.push(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+        }
+      } catch {
+        // 忽略悬空软链或瞬时删除文件，避免 getVersion 抛错
       }
     }
   }
@@ -426,8 +605,17 @@ export class CartexRuntime {
   private _workspacePinned = false;
   private _clientRootPaths: string[] = [];
   private _hubRoots: string[] = [];
+  private _hubScanCache: { key: string; at: number; items: HubWorkspaceEntry[] } | null = null;
+  private static readonly HUB_SCAN_TTL_MS = 15_000;
   private _rootsRefresher: (() => Promise<void>) | null = null;
   private _lastRootsRefreshAt = 0;
+
+  // 服务端部署能力标记（用于判断是否满足平滑自动重启三条件：systemd + 固定端口 + 固定 Token）
+  private _autoRestartCapability: { hasFixedPort: boolean; hasFixedToken: boolean } = {
+    hasFixedPort: false,
+    hasFixedToken: false,
+  };
+  private _upgradeRunning = false;
 
   // 以时间戳起步，避免进程重启后 version 归 1 导致长连接画布错过轮询更新
   private _version = Date.now();
@@ -478,7 +666,42 @@ export class CartexRuntime {
 
   setHubRoots(roots: readonly string[]): void {
     this._hubRoots = roots.map((r) => r.trim()).filter(Boolean).map((r) => resolve(r));
+    this._hubScanCache = null;
     this.bumpVersion();
+  }
+
+  invalidateWorkspaceCache(): void {
+    this._hubScanCache = null;
+  }
+
+  setAutoRestartCapability(cap: { hasFixedPort: boolean; hasFixedToken: boolean }): void {
+    this._autoRestartCapability = { ...cap };
+  }
+
+  getAutoRestartCapability(): { hasFixedPort: boolean; hasFixedToken: boolean } {
+    return { ...this._autoRestartCapability };
+  }
+
+  get isUpgradeRunning(): boolean {
+    return this._upgradeRunning;
+  }
+
+  /** 升级与扫描互斥锁：防止并发点击一键升级，并在 npm 替换目录期间阻塞扫描/验真。 */
+  async withUpgradeLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (this._upgradeRunning) {
+      throw new CartexError("busy", "已有升级任务正在执行，请等待当前升级完成");
+    }
+    if (this._scanRunning) {
+      throw new CartexError("busy", "当前正在执行代码扫描或验真，请稍后再试");
+    }
+    this._upgradeRunning = true;
+    this._scanRunning = true;
+    try {
+      return await fn();
+    } finally {
+      this._upgradeRunning = false;
+      this._scanRunning = false;
+    }
   }
 
   setRootsRefresher(fn: (() => Promise<void>) | null): void {
@@ -506,36 +729,32 @@ export class CartexRuntime {
   /** 由画布显式切换工作区，并同步更新活跃工作区指针与已知工作区列表。 */
   switchWorkspace(targetRepoRoot: string): boolean {
     const resolvedRoot = resolve(targetRepoRoot);
-    if (!existsSync(resolvedRoot) || !statSync(resolvedRoot).isDirectory()) {
+    let isDir = false;
+    try {
+      isDir = statSync(resolvedRoot).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) {
       throw new CartexError("not-found", `目标工作区目录不存在：${resolvedRoot}`);
     }
     if (isForbiddenRoot(resolvedRoot)) {
       throw new CartexError("invalid-path", `禁止将根目录或用户主目录作为工作区：${resolvedRoot}`);
     }
+    const isGitRepo = existsSync(join(resolvedRoot, ".git"));
+    const isValidRepoRoot = isGitRepo || isCartexDir(resolvedRoot) || isCartexDir(join(resolvedRoot, ".cartex"));
     if (this._hubRoots.length > 0) {
-      const canonTarget = (() => {
-        try {
-          return realpathSync(resolvedRoot);
-        } catch {
-          return resolvedRoot;
-        }
-      })();
+      const canonTarget = safeRealpathStr(resolvedRoot);
       const inHub = this._hubRoots.some((hr) => {
-        const canonHub = (() => {
-          try {
-            return realpathSync(hr);
-          } catch {
-            return hr;
-          }
-        })();
+        const canonHub = safeRealpathStr(hr);
         return canonTarget === canonHub || canonTarget.startsWith(`${canonHub}${sep}`);
       });
-      const knownOption = this.listAvailableWorkspaces().some((w) => w.repoRoot === resolvedRoot);
-      if (!inHub && !knownOption) {
+      // 仅允许切到 Hub 下合法 Git/Cartex 仓库根（禁止切入任意深度的非仓库子目录如 node_modules），并短路避免冗余扫描
+      const allowed = (inHub && isValidRepoRoot) || this.listAvailableWorkspaces().some((w) => w.repoRoot === resolvedRoot);
+      if (!allowed) {
         throw new CartexError("permission-denied", `目标目录不在允许的 Hub 工作区范围内：${resolvedRoot}`);
       }
     }
-    const isGitRepo = existsSync(join(resolvedRoot, ".git"));
     const nextCartexDir = isCartexDir(resolvedRoot)
       ? resolvedRoot
       : isCartexDir(join(resolvedRoot, ".cartex")) || isGitRepo
@@ -565,24 +784,73 @@ export class CartexRuntime {
     return changed;
   }
 
-  /** 列出画布可一键切换的候选工作区（聚合当前工作区、roots/list 与 known-workspaces.json）。 */
-  listAvailableWorkspaces(): WorkspaceOption[] {
+  /** 列出画布可一键切换的候选工作区（聚合 Hub 3 层扫描缓存、当前工作区、roots/list 与 known-workspaces.json）。 */
+  listAvailableWorkspaces(options: { forceRefresh?: boolean } = {}): WorkspaceOption[] {
     const seen = new Map<string, WorkspaceOption>();
-    const addCandidate = (repoRoot: string, cartexDir?: string) => {
+    const hubKey = this._hubRoots.join("\0");
+    let hubEntries: HubWorkspaceEntry[] = [];
+    if (this._hubRoots.length > 0) {
+      const now = Date.now();
+      if (
+        !options.forceRefresh &&
+        this._hubScanCache &&
+        this._hubScanCache.key === hubKey &&
+        now - this._hubScanCache.at < CartexRuntime.HUB_SCAN_TTL_MS
+      ) {
+        hubEntries = this._hubScanCache.items;
+      } else {
+        hubEntries = scanHubWorkspaces(this._hubRoots);
+        this._hubScanCache = { key: hubKey, at: now, items: hubEntries };
+      }
+    }
+
+    const addCandidate = (
+      repoRoot: string,
+      cartexDir?: string,
+      extra?: Partial<Pick<WorkspaceOption, "group" | "isMainRepo" | "branch" | "lastModifiedMs">>,
+    ) => {
       const resolvedRoot = resolve(repoRoot);
-      if (!existsSync(resolvedRoot) || seen.has(resolvedRoot)) return;
+      if (!existsSync(resolvedRoot)) return;
+      const existing = seen.get(resolvedRoot);
+      if (existing) {
+        if (extra?.group && !existing.group) existing.group = extra.group;
+        if (extra?.isMainRepo && !existing.isMainRepo) existing.isMainRepo = true;
+        if (extra?.branch && !existing.branch) existing.branch = extra.branch;
+        if (extra?.lastModifiedMs !== undefined && existing.lastModifiedMs === undefined) {
+          existing.lastModifiedMs = extra.lastModifiedMs;
+        }
+        return;
+      }
       const cDir = cartexDir ?? join(resolvedRoot, ".cartex");
+      const meta =
+        extra?.branch !== undefined || extra?.lastModifiedMs !== undefined
+          ? null
+          : readGitWorkspaceMeta(resolvedRoot);
+      const branch = extra?.branch ?? meta?.branch;
+      const lastModifiedMs = extra?.lastModifiedMs ?? meta?.lastModifiedMs;
       seen.set(resolvedRoot, {
         repoRoot: resolvedRoot,
         name: basename(resolvedRoot) || resolvedRoot,
         initialized: isCartexDir(cDir),
         active: resolvedRoot === this._repoRoot,
+        ...(extra?.group ? { group: extra.group } : {}),
+        ...(extra?.isMainRepo ? { isMainRepo: true } : {}),
+        ...(branch ? { branch } : {}),
+        ...(lastModifiedMs !== undefined ? { lastModifiedMs } : {}),
       });
     };
 
+    // 先加载 Hub 扫描结果（携带完整 group / isMainRepo / branch / mtime），再补齐当前与历史工作区
+    for (const h of hubEntries) {
+      addCandidate(h.repoRoot, h.cartexDir, {
+        ...(h.group ? { group: h.group } : {}),
+        ...(h.isMainRepo ? { isMainRepo: true } : {}),
+        ...(h.branch ? { branch: h.branch } : {}),
+        ...(h.lastModifiedMs !== undefined ? { lastModifiedMs: h.lastModifiedMs } : {}),
+      });
+    }
     addCandidate(this._repoRoot, this._cartexDir);
     for (const p of this._clientRootPaths) addCandidate(p);
-    for (const h of scanHubWorkspaces(this._hubRoots)) addCandidate(h.repoRoot, h.cartexDir);
     for (const k of readKnownWorkspaces(this._activeWorkspaceFile)) addCandidate(k.repoRoot, k.cartexDir);
     if (this._activeWorkspaceFile) {
       const act = readActiveWorkspaceFile(this._activeWorkspaceFile);
@@ -592,6 +860,11 @@ export class CartexRuntime {
     return [...seen.values()].sort((a, b) => {
       if (a.initialized !== b.initialized) return a.initialized ? -1 : 1;
       if (a.active !== b.active) return a.active ? -1 : 1;
+      const gCmp = (a.group ?? "").localeCompare(b.group ?? "");
+      if (gCmp !== 0) return gCmp;
+      if (Boolean(a.isMainRepo) !== Boolean(b.isMainRepo)) return a.isMainRepo ? -1 : 1;
+      const tDiff = (b.lastModifiedMs ?? 0) - (a.lastModifiedMs ?? 0);
+      if (tDiff !== 0) return tDiff;
       return a.name.localeCompare(b.name);
     });
   }
@@ -642,8 +915,11 @@ export class CartexRuntime {
     return this._realityStale;
   }
 
-  /** 在扫描互斥锁保护下执行回调，防止 verify / infer / 自动重扫并发冲突。 */
+  /** 在扫描互斥锁保护下执行回调，防止 verify / infer / 自动重扫与升级并发冲突。 */
   withScanLock<T>(fn: () => T): T {
+    if (this._upgradeRunning) {
+      throw new CartexError("busy", "当前正在执行 Cartex 升级，请稍后再试");
+    }
     this._scanRunning = true;
     try {
       return fn();
@@ -1029,6 +1305,7 @@ export class CartexRuntime {
       const version = this.getVersion();
       return {
         version,
+        cartexVersion: CARTEX_VERSION,
         repoRoot: this.repoRoot,
         uninitialized: true,
         system: {
@@ -1072,6 +1349,7 @@ export class CartexRuntime {
     const rec: ReconcileResult | undefined = reality ? reconcile(graph, reality) : undefined;
     return {
       version,
+      cartexVersion: CARTEX_VERSION,
       repoRoot: this.repoRoot,
       system: graph.system,
       nodes: [...graph.nodes.values()].sort((a, b) => a.id.localeCompare(b.id)),

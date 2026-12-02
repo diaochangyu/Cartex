@@ -1,11 +1,13 @@
 // 使用 esbuild 将 React Flow + ELK + MCP App 画布打成单文件 packages/canvas/dist/canvas.html（零外链，体积 < 10 MiB）。
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(HERE, "..");
+const REPO_ROOT = resolve(PKG_ROOT, "..", "..");
+const ROOT_VERSION = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).version;
 const DIST_DIR = join(PKG_ROOT, "dist");
 const OUT_HTML = join(DIST_DIR, "canvas.html");
 
@@ -20,6 +22,7 @@ const result = await build({
   outdir: DIST_DIR,
   define: {
     "process.env.NODE_ENV": '"production"',
+    __CARTEX_VERSION__: JSON.stringify(ROOT_VERSION),
   },
 });
 

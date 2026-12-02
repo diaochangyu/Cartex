@@ -2,6 +2,7 @@
 
 // schema
 export * from "./schema.ts";
+export { CARTEX_GITHUB_REPO, CARTEX_VERSION } from "./version.ts";
 export { CartexError, formatIssue, hasErrors, type Issue, type IssueCode, type Severity } from "./issues.ts";
 
 // store

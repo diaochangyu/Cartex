@@ -1,5 +1,5 @@
 // 把 import 说明符解析为仓库内的文件、外部节点、未映射的第三方包，或可忽略的内置模块。
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, normalize, sep } from "node:path";
 import picomatch from "picomatch";
@@ -47,9 +47,16 @@ const workspaceExports = new WeakMap<WorkspacePackage, unknown>();
 const NON_WORKSPACE_DIR_RE =
   /(?:^|\/)(?:examples?|templates?|fixtures?|bench(?:marks?|es)?|e2e|runtime-tests|__tests__|tests?|demos?)(?:\/|$)/i;
 
+function safeIsFile(full: string): boolean {
+  try {
+    return statSync(full).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function isFile(root: string, rel: string): boolean {
-  const full = join(root, rel);
-  return existsSync(full) && statSync(full).isFile();
+  return safeIsFile(join(root, rel));
 }
 
 /** 按 NodeNext 习惯解析一个仓库内路径：原样、.js/.d.ts → .ts、补扩展名、目录 index。 */
@@ -175,7 +182,7 @@ function resolveExportsSubpath(root: string, ws: WorkspacePackage, subpath: stri
 /** 解析根 pnpm-workspace.yaml 的 packages 列表（轻量无额外依赖）。 */
 function readPnpmWorkspaceGlobs(root: string): string[] | null {
   const p = join(root, "pnpm-workspace.yaml");
-  if (!existsSync(p) || !statSync(p).isFile()) return null;
+  if (!safeIsFile(p)) return null;
   let text: string;
   try {
     text = readFileSync(p, "utf8");
@@ -202,7 +209,7 @@ function readPnpmWorkspaceGlobs(root: string): string[] | null {
 /** 解析根 package.json#workspaces。 */
 function readPackageJsonWorkspaceGlobs(root: string): string[] | null {
   const p = join(root, "package.json");
-  if (!existsSync(p) || !statSync(p).isFile()) return null;
+  if (!safeIsFile(p)) return null;
   try {
     const pkg = JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>;
     const ws = pkg.workspaces;
@@ -284,7 +291,7 @@ function resolveSubpathImport(
     let importsObj: Record<string, unknown> | null | undefined = ctx?.importsCache.get(curRel);
     if (importsObj === undefined) {
       const pkgPath = curRel ? join(root, curRel, "package.json") : join(root, "package.json");
-      if (existsSync(pkgPath) && statSync(pkgPath).isFile()) {
+      if (safeIsFile(pkgPath)) {
         try {
           const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
           importsObj =
@@ -348,7 +355,7 @@ function getRootPackage(root: string, ctx?: ResolveContext): WorkspacePackage | 
   if (ctx && ctx.rootPackage !== undefined) return ctx.rootPackage;
   const pkgPath = join(root, "package.json");
   let info: WorkspacePackage | null = null;
-  if (existsSync(pkgPath) && statSync(pkgPath).isFile()) {
+  if (safeIsFile(pkgPath)) {
     try {
       const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
       if (typeof pkg.name === "string" && pkg.name.trim()) {

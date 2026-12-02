@@ -2,7 +2,11 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod";
 import type { CanvasMode, CanvasState, LayoutData, LayoutSaveScope, NodeId } from "@cartex/core";
+
+declare const __CARTEX_VERSION__: string | undefined;
+const CANVAS_APP_VERSION = typeof __CARTEX_VERSION__ === "string" ? __CARTEX_VERSION__ : "0.1.5";
 import type {
+  AppCheckUpdateOutput,
   AppConfirmCriterionInput,
   AppConfirmCriterionOutput,
   AppGetContractDiffInput,
@@ -21,6 +25,7 @@ import type {
   AppSetMaturityOutput,
   AppUpdateNoteInput,
   AppUpdateNoteOutput,
+  AppUpgradeOutput,
   AppVerifyOutput,
   HostBridge,
   HostCapabilities,
@@ -36,7 +41,7 @@ export class McpAppHostBridge implements HostBridge {
   private connected = false;
 
   constructor() {
-    this.app = new App({ name: "Cartex Canvas", version: "0.0.1" }, {});
+    this.app = new App({ name: "Cartex Canvas", version: CANVAS_APP_VERSION }, {});
     this.app.ontoolinput = ({ arguments: args }) => {
       const a = args as { focus?: NodeId; mode?: CanvasMode } | undefined;
       if (a && ("focus" in a || "mode" in a)) {
@@ -109,6 +114,10 @@ export class McpAppHostBridge implements HostBridge {
     return this.callTool<AppGetStateOutput>("cartex_app_get_state", { pinWorkspace: pinned });
   }
 
+  refreshWorkspaces(): Promise<AppGetStateOutput> {
+    return this.callTool<AppGetStateOutput>("cartex_app_get_state", { refreshWorkspaces: true });
+  }
+
   reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput> {
     return this.callTool<AppReviewProposalOutput>("cartex_app_review_proposal", input as unknown as Record<string, unknown>);
   }
@@ -167,6 +176,14 @@ export class McpAppHostBridge implements HostBridge {
 
   verify(nodeId?: NodeId): Promise<AppVerifyOutput> {
     return this.callTool<AppVerifyOutput>("cartex_app_verify", nodeId !== undefined ? { nodeId } : {});
+  }
+
+  checkUpdate(force?: boolean): Promise<AppCheckUpdateOutput> {
+    return this.callTool<AppCheckUpdateOutput>("cartex_app_check_update", force ? { force: true } : {});
+  }
+
+  upgrade(version?: string): Promise<AppUpgradeOutput> {
+    return this.callTool<AppUpgradeOutput>("cartex_app_upgrade", version ? { version } : {});
   }
 
   async updateModelContext(text: string, resourceUri?: string): Promise<void> {

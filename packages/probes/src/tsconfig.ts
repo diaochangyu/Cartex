@@ -1,5 +1,5 @@
 // JSONC 感知的 tsconfig.json / jsconfig.json 解析器：支持 extends（含数组）、${configDir}、references 与目录级缓存。
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import type { WorkspacePackageInfo } from "@cartex/core";
 
@@ -136,11 +136,19 @@ interface RawTsConfig {
 }
 
 function isFilePath(p: string): boolean {
-  return existsSync(p) && statSync(p).isFile();
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function isDirPath(p: string): boolean {
-  return existsSync(p) && statSync(p).isDirectory();
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 function expandConfigDir(value: string, configDirAbs: string): string {

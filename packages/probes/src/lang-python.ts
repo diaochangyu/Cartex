@@ -814,6 +814,9 @@ export const pythonProbe: LanguageProbe<PythonResolveContext> = {
 };
 
 export function hasFile(repoRoot: string, rel: string): boolean {
-  const full = join(repoRoot, rel);
-  return existsSync(full) && statSync(full).isFile();
+  try {
+    return statSync(join(repoRoot, rel)).isFile();
+  } catch {
+    return false;
+  }
 }

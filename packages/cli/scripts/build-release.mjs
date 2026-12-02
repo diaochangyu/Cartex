@@ -13,7 +13,11 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_PKG_ROOT = resolve(HERE, "..");
 const REPO_ROOT = resolve(CLI_PKG_ROOT, "..", "..");
 
-const VERSION = "0.1.4";
+const ROOT_PKG = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
+const VERSION = ROOT_PKG.version;
+if (!VERSION || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(VERSION)) {
+  throw new Error(`根 package.json 版本号无效：${JSON.stringify(VERSION)}`);
+}
 const DIST_NPM = join(REPO_ROOT, "dist", "npm");
 const DIST_NPM_BIN = join(DIST_NPM, "bin");
 const DIST_RELEASES = join(REPO_ROOT, "dist", "releases");

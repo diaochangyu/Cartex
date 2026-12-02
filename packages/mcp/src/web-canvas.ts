@@ -229,11 +229,12 @@ export async function startWebCanvasServer(
   if (customToken !== undefined && customToken.length > 0 && customToken.length < 16) {
     throw new Error("--token 长度至少为 16 个字符，以保证人权治理通道安全");
   }
-  const writeToken = customToken && customToken.length >= 16 ? customToken : randomBytes(32).toString("hex");
-  const readToken =
-    customToken && customToken.length >= 16
-      ? createHash("sha256").update(`cartex-read:${writeToken}`).digest("hex")
-      : randomBytes(32).toString("hex");
+  const hasFixedToken = Boolean(customToken && customToken.length >= 16);
+  const writeToken = hasFixedToken ? customToken! : randomBytes(32).toString("hex");
+  const readToken = hasFixedToken
+    ? createHash("sha256").update(`cartex-read:${writeToken}`).digest("hex")
+    : randomBytes(32).toString("hex");
+  runtime.setAutoRestartCapability({ hasFixedPort: requestedPort > 0, hasFixedToken });
 
   const sseClients = new Set<ServerResponse>();
   let actualPort = requestedPort;
@@ -383,9 +384,9 @@ export async function startWebCanvasServer(
         toolName === "cartex_app_get_state" &&
         body &&
         typeof body === "object" &&
-        ("switchRepoRoot" in body || "pinWorkspace" in body)
+        ("switchRepoRoot" in body || "pinWorkspace" in body || "refreshWorkspaces" in body)
       ) {
-        sendJson(res, 403, { error: "只读链接禁止切换或锁定服务端工作区。" });
+        sendJson(res, 403, { error: "只读链接禁止切换、锁定或强制刷新服务端工作区缓存。" });
         return;
       }
 

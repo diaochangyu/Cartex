@@ -1,6 +1,7 @@
 // Claude Code HostAdapter：snake_case Hook 协议、hookSpecificOutput、项目配置与原生插件校验（ADR-0020）。
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { CARTEX_GITHUB_REPO, CARTEX_VERSION } from "@cartex/mcp";
 import {
   normalizeCanonicalEvent,
   type CanonicalHookDecision,
@@ -209,7 +210,7 @@ export const claudeCodeAdapter: HostAdapter = {
         ctx.record(settingsRel, action);
       } else {
         ctx.addNote(
-          "Claude Code Hooks 未写入 .claude/settings.json（未检测到本地或全局安装的 cartex-hook）。建议先安装 Release 包（`npm i -g https://github.com/diaochangyu/Cartex/releases/download/v0.1.4/cartex-0.1.4.tgz`）或安装 `cartex-claude-plugin` 后重跑 `cartex setup --target claude`。",
+          `Claude Code Hooks 未写入 .claude/settings.json（未检测到本地或全局安装的 cartex-hook）。建议先安装 Release 包（\`npm i -g https://github.com/${CARTEX_GITHUB_REPO}/releases/download/v${CARTEX_VERSION}/cartex-${CARTEX_VERSION}.tgz\`）或安装 \`cartex-claude-plugin\` 后重跑 \`cartex setup --target claude\`。`,
         );
       }
     },

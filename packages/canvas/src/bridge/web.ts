@@ -1,6 +1,7 @@
 // 本地 HTTP/SSE Web 画布桥接实现（供非 MCP-App 终端与 `cartex serve` 使用，ADR-0019）。
 import type { CanvasMode, CanvasState, LayoutData, LayoutSaveScope, NodeId, WebCanvasClientConfig } from "@cartex/core";
 import type {
+  AppCheckUpdateOutput,
   AppConfirmCriterionInput,
   AppConfirmCriterionOutput,
   AppGetContractDiffInput,
@@ -20,6 +21,7 @@ import type {
   AppToolName,
   AppUpdateNoteInput,
   AppUpdateNoteOutput,
+  AppUpgradeOutput,
   AppVerifyOutput,
   HostBridge,
   HostCapabilities,
@@ -174,7 +176,9 @@ export class WebHostBridge implements HostBridge {
         data.error ??
         data.content?.find((c) => c.type === "text" && c.text)?.text ??
         `调用 ${name} 失败（HTTP ${res.status}）`;
-      throw new Error(msg);
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
     }
     if (data.structuredContent === undefined) {
       throw new Error(`工具 ${name} 未返回结构化结果`);
@@ -199,6 +203,12 @@ export class WebHostBridge implements HostBridge {
 
   async setWorkspacePinned(pinned: boolean): Promise<AppGetStateOutput> {
     const out = await this.callTool<AppGetStateOutput>("cartex_app_get_state", { pinWorkspace: pinned });
+    this.lastVersion = out.version;
+    return out;
+  }
+
+  async refreshWorkspaces(): Promise<AppGetStateOutput> {
+    const out = await this.callTool<AppGetStateOutput>("cartex_app_get_state", { refreshWorkspaces: true });
     this.lastVersion = out.version;
     return out;
   }
@@ -262,6 +272,14 @@ export class WebHostBridge implements HostBridge {
 
   verify(nodeId?: NodeId): Promise<AppVerifyOutput> {
     return this.callTool("cartex_app_verify", nodeId !== undefined ? { nodeId } : {});
+  }
+
+  checkUpdate(force?: boolean): Promise<AppCheckUpdateOutput> {
+    return this.callTool("cartex_app_check_update", force ? { force: true } : {});
+  }
+
+  upgrade(version?: string): Promise<AppUpgradeOutput> {
+    return this.callTool("cartex_app_upgrade", version ? { version } : {});
   }
 
   async updateModelContext(text: string): Promise<void> {

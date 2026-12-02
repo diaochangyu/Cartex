@@ -1,7 +1,7 @@
 // 文件清单：Git 跟踪的与未被忽略的源码文件；不在 Git 仓库中时退回到遍历目录。
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { lstatSync, readdirSync, realpathSync, statSync, type Stats } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
 import { findProbeForFile, getRegisteredExtensions } from "./language-probe.ts";
 
 export const SOURCE_EXTENSIONS = [
@@ -97,18 +97,79 @@ function gitFiles(root: string): string[] | null {
   }
 }
 
-function walk(root: string, dir = root): string[] {
-  return readdirSync(dir).flatMap((f) => {
+function safeLstat(p: string): Stats | null {
+  try {
+    return lstatSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function safeStat(p: string): Stats | null {
+  try {
+    return statSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function safeRealpath(p: string): string | null {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function isInsideRealRoot(targetReal: string, rootReal: string): boolean {
+  if (targetReal === rootReal) return true;
+  const prefix = rootReal.endsWith(sep) ? rootReal : `${rootReal}${sep}`;
+  return targetReal.startsWith(prefix);
+}
+
+/** 校验路径指向仓库内可读普通文件：拒绝悬空软链、目录软链与逃逸仓库边界的软链。 */
+function safeIsFileInsideRoot(fullPath: string, realRoot: string): boolean {
+  const lst = safeLstat(fullPath);
+  if (!lst) return false;
+  if (lst.isSymbolicLink()) {
+    const st = safeStat(fullPath);
+    if (!st || !st.isFile()) return false;
+    const realTarget = safeRealpath(fullPath);
+    return Boolean(realTarget && isInsideRealRoot(realTarget, realRoot));
+  }
+  return lst.isFile();
+}
+
+function walk(root: string, realRoot: string, dir = root): string[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return entries.flatMap((f) => {
     if (IGNORED_ARTIFACT_DIRS.has(f) || f.startsWith(".") || f.endsWith(".egg-info")) return [];
     const p = join(dir, f);
-    return statSync(p).isDirectory() ? walk(root, p) : [toPosix(relative(root, p))];
+    const lst = safeLstat(p);
+    if (!lst) return [];
+    if (lst.isSymbolicLink()) {
+      // 跳过目录软链（防止循环与越界）和悬空软链；保留指向仓库内普通文件的合法软链
+      return safeIsFileInsideRoot(p, realRoot) ? [toPosix(relative(root, p))] : [];
+    }
+    if (lst.isDirectory()) return walk(root, realRoot, p);
+    return lst.isFile() ? [toPosix(relative(root, p))] : [];
   });
 }
 
 /** 仓库中的全部文件（相对仓库根目录、使用 `/`），已排序。 */
 export function listFiles(root: string): string[] {
-  const files = gitFiles(root) ?? walk(root);
-  return files.filter((f) => existsSync(join(root, f)) && statSync(join(root, f)).isFile()).sort();
+  const realRoot = safeRealpath(root) ?? resolve(root);
+  const tracked = gitFiles(root);
+  if (tracked !== null) {
+    return tracked.filter((f) => safeIsFileInsideRoot(join(root, f), realRoot)).sort();
+  }
+  // walk() 内部已对所有条目完成 safeIsFileInsideRoot 校验，避免二次冗余 lstat/realpath
+  return walk(root, realRoot).sort();
 }
 
 export function listSourceFiles(root: string): string[] {

@@ -24,6 +24,8 @@ export type AppGetContractDiffInput = McpAppToolProtocol["cartex_app_get_contrac
 export type AppGetContractDiffOutput = McpAppToolProtocol["cartex_app_get_contract_diff"]["output"];
 export type AppRefreshRealityOutput = McpAppToolProtocol["cartex_app_refresh_reality"]["output"];
 export type AppVerifyOutput = McpAppToolProtocol["cartex_app_verify"]["output"];
+export type AppCheckUpdateOutput = McpAppToolProtocol["cartex_app_check_update"]["output"];
+export type AppUpgradeOutput = McpAppToolProtocol["cartex_app_upgrade"]["output"];
 
 export interface HostCapabilities {
   message: boolean;
@@ -45,6 +47,8 @@ export interface HostBridge {
   switchWorkspace?(repoRoot: string): Promise<AppGetStateOutput>;
   /** 锁定或解锁当前工作区（锁定后免疫后台项目自动跳转）。 */
   setWorkspacePinned?(pinned: boolean): Promise<AppGetStateOutput>;
+  /** 强制刷新 Hub 工作区扫描缓存并重新拉取状态。 */
+  refreshWorkspaces?(): Promise<AppGetStateOutput>;
   reviewProposal(input: AppReviewProposalInput): Promise<AppReviewProposalOutput>;
   setMaturity(input: AppSetMaturityInput): Promise<AppSetMaturityOutput>;
   confirmCriterion(input: AppConfirmCriterionInput): Promise<AppConfirmCriterionOutput>;
@@ -57,6 +61,8 @@ export interface HostBridge {
   getContractDiff?(input: AppGetContractDiffInput): Promise<AppGetContractDiffOutput>;
   refreshReality?(): Promise<AppRefreshRealityOutput>;
   verify?(nodeId?: NodeId): Promise<AppVerifyOutput>;
+  checkUpdate?(force?: boolean): Promise<AppCheckUpdateOutput>;
+  upgrade?(version?: string): Promise<AppUpgradeOutput>;
   updateModelContext(text: string, resourceUri?: string): Promise<void>;
   sendMessage(text: string, target?: "current" | "new"): Promise<void>;
   openFile(filePath: string): Promise<void>;

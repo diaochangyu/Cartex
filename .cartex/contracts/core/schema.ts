@@ -1,6 +1,8 @@
-// core#schema（L2 契约）：cartex/v0 的全部实体类型、文档锚点工具与跨包共享的数据结构。
+// core#schema（L2 契约）：cartex/v0 的全部实体类型、版本常量、文档锚点工具与跨包共享的数据结构。
 import type {
   AppToolsMode,
+  CARTEX_GITHUB_REPO,
+  CARTEX_VERSION,
   CanvasMode,
   CanvasState,
   CartexEdge,
@@ -33,6 +35,8 @@ import type {
   InferRefinement,
   InferResult,
   InferTask,
+  InstallEnvironmentInfo,
+  InstallMode,
   IntentGraph,
   IntentGraphDiff,
   Issue,
@@ -58,6 +62,8 @@ import type {
   Rule,
   SetMaturityResult,
   System,
+  UpdateCheckResult,
+  UpgradeResult,
   VerifyNodeOutcome,
   VerifyRunResult,
   WebCanvasClientConfig,
@@ -98,6 +104,8 @@ export type {
   InferRefinement,
   InferResult,
   InferTask,
+  InstallEnvironmentInfo,
+  InstallMode,
   IntentGraph,
   IntentGraphDiff,
   Issue,
@@ -123,6 +131,8 @@ export type {
   Rule,
   SetMaturityResult,
   System,
+  UpdateCheckResult,
+  UpgradeResult,
   VerifyNodeOutcome,
   VerifyRunResult,
   WebCanvasClientConfig,
@@ -131,6 +141,8 @@ export type {
 
 export interface CoreSchemaContract {
   readonly SCHEMA_VERSION: "cartex/v0";
+  readonly CARTEX_VERSION: typeof CARTEX_VERSION;
+  readonly CARTEX_GITHUB_REPO: typeof CARTEX_GITHUB_REPO;
   edgeId(from: string, kind: CartexEdge["kind"], to: string): string;
   parseEdgeId(id: string): { from: string; kind: CartexEdge["kind"]; to: string } | null;
   extractMarkdownHeadings(markdown: string): MarkdownHeading[];

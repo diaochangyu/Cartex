@@ -21,11 +21,12 @@ import { reviewProposal } from "./proposals.ts";
 import type { CartexRuntime } from "./state.ts";
 import { validateNoteTarget } from "./tools-model.ts";
 import { PROPOSAL_ID_PATTERN, type SetMaturityResult } from "./types.ts";
+import { checkForUpdates, performSafeUpgrade } from "./upgrade.ts";
 import { propagateDeprecationStale, runVerify, syncStalePropagation } from "./verify.ts";
 
 export const APP_ONLY_META = { ui: { visibility: ["app"] } } as const;
 
-/** 只读 Token 允许调用的 app-tools 白名单（ADR-0019）。 */
+/** 只读 Token 允许调用的 app-tools 白名单（ADR-0019）。严禁将 cartex_app_upgrade 加入此表。 */
 export const READONLY_APP_TOOL_NAMES = new Set<string>([
   "cartex_app_get_state",
   "cartex_app_list_history",
@@ -33,6 +34,7 @@ export const READONLY_APP_TOOL_NAMES = new Set<string>([
   "cartex_app_get_history_atlas",
   "cartex_app_get_contract_diff",
   "cartex_app_refresh_reality",
+  "cartex_app_check_update",
 ]);
 
 export interface AppToolCallResult {
@@ -52,6 +54,7 @@ const APP_TOOL_SHAPES = {
     sinceVersion: z.number().int().nonnegative().optional(),
     switchRepoRoot: z.string().min(1).optional(),
     pinWorkspace: z.boolean().optional(),
+    refreshWorkspaces: z.boolean().optional(),
   },
   cartex_app_review_proposal: {
     proposalId: z.string().regex(PROPOSAL_ID_PATTERN, "proposalId 格式无效"),
@@ -108,6 +111,12 @@ const APP_TOOL_SHAPES = {
   cartex_app_verify: {
     nodeId: NodeIdSchema.optional(),
   },
+  cartex_app_check_update: {
+    force: z.boolean().optional(),
+  },
+  cartex_app_upgrade: {
+    version: z.string().regex(/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "version 必须为合法 semver").optional(),
+  },
 } as const;
 
 type AppToolKey = keyof typeof APP_TOOL_SHAPES;
@@ -126,6 +135,8 @@ const APP_TOOL_VALIDATORS: Record<AppToolKey, z.ZodObject<z.ZodRawShape>> = {
   cartex_app_get_contract_diff: z.object(APP_TOOL_SHAPES.cartex_app_get_contract_diff),
   cartex_app_refresh_reality: z.object(APP_TOOL_SHAPES.cartex_app_refresh_reality),
   cartex_app_verify: z.object(APP_TOOL_SHAPES.cartex_app_verify),
+  cartex_app_check_update: z.object(APP_TOOL_SHAPES.cartex_app_check_update),
+  cartex_app_upgrade: z.object(APP_TOOL_SHAPES.cartex_app_upgrade),
 };
 
 export async function executeAppTool(
@@ -146,12 +157,17 @@ export async function executeAppTool(
 
     switch (key) {
       case "cartex_app_get_state": {
-        const { sinceVersion, switchRepoRoot, pinWorkspace } = parsedArgs as {
+        const { sinceVersion, switchRepoRoot, pinWorkspace, refreshWorkspaces } = parsedArgs as {
           sinceVersion?: number;
           switchRepoRoot?: string;
           pinWorkspace?: boolean;
+          refreshWorkspaces?: boolean;
         };
         let forcedFull = false;
+        if (refreshWorkspaces) {
+          runtime.invalidateWorkspaceCache();
+          forcedFull = true;
+        }
         if (switchRepoRoot !== undefined) {
           runtime.switchWorkspace(switchRepoRoot);
           forcedFull = true;
@@ -479,6 +495,40 @@ export async function executeAppTool(
           structuredContent: res as unknown as Record<string, unknown>,
         };
       }
+
+      case "cartex_app_check_update": {
+        const { force } = parsedArgs as McpAppToolProtocol["cartex_app_check_update"]["input"];
+        const res = await checkForUpdates({
+          ...(force !== undefined ? { force } : {}),
+          detectOptions: { autoRestart: runtime.getAutoRestartCapability() },
+        });
+        const text = res.disabled
+          ? `已禁用自动更新检测（当前 v${res.currentVersion}）。`
+          : res.offline
+            ? `当前离线或无法连接 GitHub Releases（当前 v${res.currentVersion}）。`
+            : res.updateAvailable && res.latestVersion
+              ? `发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}）。`
+              : `当前已是最新版本 v${res.currentVersion}。`;
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      }
+
+      case "cartex_app_upgrade": {
+        const { version } = parsedArgs as McpAppToolProtocol["cartex_app_upgrade"]["input"];
+        const res = await runtime.withUpgradeLock(() =>
+          performSafeUpgrade({
+            ...(version !== undefined ? { targetVersion: version } : {}),
+            detectOptions: { autoRestart: runtime.getAutoRestartCapability() },
+          }),
+        );
+        return {
+          ...(res.ok ? {} : { isError: true as const }),
+          content: [{ type: "text", text: res.message }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      }
     }
   } catch (e) {
     return errResult(e);
@@ -538,6 +588,14 @@ const APP_TOOL_METADATA: Record<AppToolKey, { title: string; description: string
   cartex_app_verify: {
     title: "运行探针验真",
     description: "仅画布可调用：原地运行 scan + reconcile + verify_cmd，自动流转成熟度并重新对齐依赖边。",
+  },
+  cartex_app_check_update: {
+    title: "检查 Cartex 新版本",
+    description: "仅画布可调用（只读）：通过 releases/latest 重定向检测最新版本并体检本机部署形态与升级能力，带 12h 缓存与离线静默降级。",
+  },
+  cartex_app_upgrade: {
+    title: "安全一键升级 Cartex",
+    description: "仅画布可调用（人权写操作）：针对 npm-global 形态从官方源下载、全量审计 tarball 并升级，若满足 systemd + 固定端口 + 固定 Token 三条件则自动平滑重启。",
   },
 };
 

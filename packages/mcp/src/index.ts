@@ -1,4 +1,6 @@
 // @cartex/mcp 的唯一对外入口。其他包只能引用这里导出的内容。
+// 遵循 ADR-0020：由 mcp 重导出版本号常量，供 hosts 通过既有 hosts--depends--mcp 边使用（hosts 禁依 core）。
+export { CARTEX_GITHUB_REPO, CARTEX_VERSION } from "@cartex/core";
 export {
   APP_TOOL_NAMES,
   MODEL_TOOL_NAMES,
@@ -37,6 +39,7 @@ export {
   CartexRuntime,
   computeMilestoneProgress,
   findExistingCartexDir,
+  isHubNoiseDirName,
   mergeLayouts,
   projectShouldBeStale,
   readActiveWorkspaceFile,
@@ -46,7 +49,29 @@ export {
   selectCartexDirFromRoots,
   selectInitialWorkspace,
   type AutoRescanConfig,
+  type HubWorkspaceEntry,
+  type ScanHubOptions,
 } from "./state.ts";
+export {
+  assertSafeHttpsUrl,
+  auditCartexTarball,
+  buildManualUpgradeCommand,
+  buildOfficialTarballUrl,
+  buildSystemdRestartEnv,
+  checkForUpdates,
+  compareSemver,
+  detectInstallEnvironment,
+  detectSystemdUnit,
+  isValidSemver,
+  normalizeSemver,
+  performSafeUpgrade,
+  validateMirrorBaseUrl,
+  type AuditedTarballInfo,
+  type AutoRestartCapability,
+  type CheckUpdateOptions,
+  type DetectEnvironmentOptions,
+  type PerformUpgradeOptions,
+} from "./upgrade.ts";
 export {
   SnapshotLruCache,
   listCartexHistory,

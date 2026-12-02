@@ -6,7 +6,10 @@ import { emitEvalTasks, renderEvalMarkdown, runEval, scoreEvalTasks } from "@car
 import { applyInferRefinement, inferRepo, prepareInferTask } from "@cartex/infer";
 import {
   CartexRuntime,
+  checkForUpdates,
+  detectInstallEnvironment,
   openBrowserUrl,
+  performSafeUpgrade,
   scanHubWorkspaces,
   startHttpMcpServer,
   startStdioMcpServer,
@@ -14,6 +17,7 @@ import {
 } from "@cartex/mcp";
 import { scan, verify, writeCoverageSnapshot, writeRealitySnapshot } from "@cartex/probes";
 import {
+  CARTEX_VERSION,
   CartexError,
   IntentStore,
   detectRenames,
@@ -71,7 +75,10 @@ export const USAGE = `用法：
   cartex mcp [--transport stdio|http] [--port 3847] [--token s] [--app-tools auto|enabled|disabled] [--dir d]
                                             启动 Cartex MCP Server（默认 stdio；http 供 ChatGPT 桌面版接入）
   cartex setup [--project | --global] [--target claude|cursor|codex|vscode|orca|chatgpt|all] [--dry-run] [--dir d]
-                                            幂等生成项目级或用户级全局（--global，一次覆盖本机全部项目）多终端配置`;
+                                            幂等生成项目级或用户级全局（--global，一次覆盖本机全部项目）多终端配置
+  cartex upgrade [--check] [--version vX.Y.Z] [--tarball file] [--force] [--systemd-unit u] [--json]
+                                            自动体检部署形态、检查更新或安全升级全局安装（支持离线 --tarball 与显式重启 systemd 单元）
+  cartex --version | -v [--json]            输出当前 Cartex 版本号与本机安装环境信息`;
 
 /** 从 cwd 向上查找 `.cartex/`；找不到时返回 cwd/.cartex。 */
 export function findCartexDir(cwd: string): string {
@@ -149,6 +156,15 @@ export function formatCoverage(m: CoverageMatrix): string {
 /** 运行一条命令，返回退出码。 */
 export async function run(argv: readonly string[], io: CliIO = defaultIO): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === "--version" || command === "-v" || command === "version") {
+    const wantsJson = rest.includes("--json");
+    if (wantsJson) {
+      io.out(JSON.stringify({ version: CARTEX_VERSION, environment: detectInstallEnvironment() }, null, 2));
+    } else {
+      io.out(`cartex v${CARTEX_VERSION}`);
+    }
+    return 0;
+  }
   let parsed;
   try {
     parsed = parseArgs({
@@ -181,6 +197,11 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
         global: { type: "boolean", default: false },
         target: { type: "string" },
         "dry-run": { type: "boolean", default: false },
+        check: { type: "boolean", default: false },
+        version: { type: "string" },
+        tarball: { type: "string" },
+        force: { type: "boolean", default: false },
+        "systemd-unit": { type: "string" },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -537,6 +558,46 @@ export async function run(argv: readonly string[], io: CliIO = defaultIO): Promi
           }
         }
         return 0;
+      }
+      case "upgrade": {
+        if (values.check) {
+          const info = await checkForUpdates({ force: true });
+          if (values.json) {
+            io.out(JSON.stringify(info, null, 2));
+          } else if (info.disabled) {
+            io.out(`已通过 CARTEX_NO_UPDATE_CHECK 禁用版本检测（当前 v${info.currentVersion}，形态：${info.environment.mode}）。`);
+          } else if (info.offline) {
+            io.out(`⚠️ 无法连接 GitHub Releases（当前 v${info.currentVersion}，形态：${info.environment.mode}）。可配置 HTTPS_PROXY / CARTEX_GITHUB_MIRROR 或使用 --tarball 离线升级。`);
+          } else if (info.updateAvailable && info.latestVersion) {
+            io.out(`发现新版本：v${info.currentVersion} → v${info.latestVersion}`);
+            if (info.releaseUrl) io.out(`发布说明：${info.releaseUrl}`);
+            io.out(
+              `本机形态：${info.environment.mode}${info.environment.npmPrefix ? ` (${info.environment.npmPrefix})` : ""}${info.environment.canAutoUpgrade ? " · 可直接运行 `cartex upgrade`" : ""}`,
+            );
+            if (!info.environment.canAutoUpgrade && info.environment.manualCommand) {
+              io.out(`建议命令：${info.environment.manualCommand}`);
+            }
+          } else {
+            io.out(`✅ 当前已是最新版本 v${info.currentVersion}（形态：${info.environment.mode}）。`);
+          }
+          return 0;
+        }
+        const res = await performSafeUpgrade({
+          ...(values.version !== undefined ? { targetVersion: values.version } : {}),
+          ...(values.tarball !== undefined ? { tarballPath: resolve(io.cwd, values.tarball) } : {}),
+          ...(values["systemd-unit"] !== undefined ? { systemdUnitOverride: values["systemd-unit"] } : {}),
+          force: Boolean(values.force),
+          allowRestart: Boolean(values["systemd-unit"]),
+        });
+        if (values.json) {
+          io.out(JSON.stringify(res, null, 2));
+        } else {
+          io.out(`${res.ok ? "✅" : "❌"} ${res.message}`);
+          if (!res.ok && res.manualCommand) {
+            io.out(`手动升级参考：${res.manualCommand}`);
+          }
+        }
+        return res.ok ? 0 : 1;
       }
       default:
         io.err(`未知命令 ${command}\n\n${USAGE}`);

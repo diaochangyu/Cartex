@@ -52,12 +52,24 @@ function sanitizeDocLinks(
       continue;
     }
     const full = join(repoRoot, clean);
-    if (!existsSync(full) || !statSync(full).isFile()) {
+    let isValidFile = false;
+    try {
+      isValidFile = statSync(full).isFile();
+    } catch {
+      isValidFile = false;
+    }
+    if (!isValidFile) {
       dropped.push({ owner, path: clean, ...(d.anchor ? { anchor: d.anchor } : {}), reason: "文件不存在" });
       continue;
     }
     if (d.anchor !== undefined && /\.(?:md|mdx)$/i.test(clean)) {
-      const md = readFileSync(full, "utf8");
+      let md: string;
+      try {
+        md = readFileSync(full, "utf8");
+      } catch {
+        dropped.push({ owner, path: clean, anchor: d.anchor, reason: "文件无法读取" });
+        continue;
+      }
       const rawAnchor = d.anchor.startsWith("#") ? d.anchor.slice(1) : d.anchor;
       const slug = slugifyHeading(rawAnchor);
       if (markdownHasAnchor(md, rawAnchor)) {

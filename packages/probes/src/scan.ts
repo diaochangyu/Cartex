@@ -63,8 +63,13 @@ function extractLead(markdown: string): string | undefined {
   return undefined;
 }
 
-function scanDocFile(repoRoot: string, path: string): DocFileInfo {
-  const text = readFileSync(join(repoRoot, path), "utf8");
+function scanDocFile(repoRoot: string, path: string): DocFileInfo | null {
+  let text: string;
+  try {
+    text = readFileSync(join(repoRoot, path), "utf8");
+  } catch {
+    return null;
+  }
   const headings = extractMarkdownHeadings(text);
   const title = headings.find((h) => h.level === 1)?.text ?? headings[0]?.text;
   const lead = extractLead(text);
@@ -85,7 +90,10 @@ export interface ScanOptions {
 export function scanFileGraph(repoRoot: string, options: ScanOptions = {}): FileGraph {
   const all = listFiles(repoRoot);
   const sourceFiles = options.files ?? all.filter(isSourceFile);
-  const docFiles = all.filter(isDocFile).map((f) => scanDocFile(repoRoot, f));
+  const docFiles = all
+    .filter(isDocFile)
+    .map((f) => scanDocFile(repoRoot, f))
+    .filter((d): d is DocFileInfo => d !== null);
 
   // 汇总所有已注册语言探针发现的 workspace 包（按 dir 去重，保留先发现者）
   const workspaceByDir = new Map<string, WorkspacePackageInfo>();
@@ -109,7 +117,12 @@ export function scanFileGraph(repoRoot: string, options: ScanOptions = {}): File
     if (!ctxByProbe.has(probe.id)) {
       ctxByProbe.set(probe.id, probe.createContext ? probe.createContext(repoRoot, all, workspacePackages) : undefined);
     }
-    const text = readFileSync(join(repoRoot, file), "utf8");
+    let text: string;
+    try {
+      text = readFileSync(join(repoRoot, file), "utf8");
+    } catch {
+      continue;
+    }
     const res = probe.parseAndResolve(repoRoot, file, text, ctxByProbe.get(probe.id));
     fileEdges.push(...res.fileEdges);
     packageImports.push(...res.packageImports);

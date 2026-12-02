@@ -301,11 +301,64 @@ export interface WorkspaceOption {
   name: string;
   initialized: boolean;
   active: boolean;
+  /** 所属项目分组（如 Orca `workspaces/<project>/<worktree>` 时为 `<project>`，同名主仓亦归入同组）。 */
+  group?: string;
+  /** 是否为该分组的主仓库（非 worktree 派生分支）。 */
+  isMainRepo?: boolean;
+  /** 当前 Git 分支名（或 detached HEAD 时的 `@<7位短哈希>`）。 */
+  branch?: string;
+  /** 工作区最近活跃时间（毫秒，基于 `gitdir/index` mtime 轻量读取）。 */
+  lastModifiedMs?: number;
+}
+
+/** 自动识别的 Cartex 本机部署形态。 */
+export type InstallMode = "npm-global" | "agy-plugin" | "claude-plugin" | "source-dev" | "unknown";
+
+/** 本机部署环境体检与升级能力报告。 */
+export interface InstallEnvironmentInfo {
+  mode: InstallMode;
+  entryPath: string;
+  realEntryPath: string;
+  npmPrefix?: string;
+  writable: boolean;
+  systemdUnit?: string;
+  canAutoUpgrade: boolean;
+  canAutoRestart: boolean;
+  reason?: string;
+  manualCommand?: string;
+}
+
+/** 只读版本检测结果（支持 12h 磁盘缓存与离线静默降级）。 */
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  checkedAt: string;
+  cached?: boolean;
+  offline?: boolean;
+  disabled?: boolean;
+  environment: InstallEnvironmentInfo;
+}
+
+/** 一键安全升级结果。 */
+export interface UpgradeResult {
+  ok: boolean;
+  previousVersion: string;
+  targetVersion?: string;
+  willRestart: boolean;
+  message: string;
+  manualCommand?: string;
+  error?: string;
+  environment: InstallEnvironmentInfo;
 }
 
 /** 画布轮询获取的完整状态快照（ADR-0009）。 */
 export interface CanvasState {
   version: number;
+  /** 当前运行的 Cartex 版本号（单一真相源 `CARTEX_VERSION`）。 */
+  cartexVersion?: string;
   /** 仓库绝对路径，供画布构造合法 `file:///...` URI 打开源码与契约文件。 */
   repoRoot?: string;
   /** 目标仓库尚无 `.cartex/system.yaml` 时为 true，供画布展示冷启动引导态。 */
@@ -451,10 +504,10 @@ export interface McpModelToolProtocol {
   };
 }
 
-/** 仅画布可调用的 13 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
+/** 仅画布可调用的 15 个 MCP 工具的纯类型 RPC 协议（_meta.ui.visibility: ["app"]）。 */
 export interface McpAppToolProtocol {
   cartex_app_get_state: {
-    input: { sinceVersion?: number; switchRepoRoot?: string; pinWorkspace?: boolean };
+    input: { sinceVersion?: number; switchRepoRoot?: string; pinWorkspace?: boolean; refreshWorkspaces?: boolean };
     output: { changed: false; version: number } | { changed: true; version: number; state: CanvasState };
   };
   cartex_app_review_proposal: {
@@ -511,5 +564,13 @@ export interface McpAppToolProtocol {
   cartex_app_verify: {
     input: { nodeId?: NodeId };
     output: VerifyRunResult;
+  };
+  cartex_app_check_update: {
+    input: { force?: boolean };
+    output: UpdateCheckResult;
+  };
+  cartex_app_upgrade: {
+    input: { version?: string };
+    output: UpgradeResult;
   };
 }

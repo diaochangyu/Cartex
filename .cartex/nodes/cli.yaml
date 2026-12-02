@@ -1,7 +1,8 @@
 kind: module
 name: CLI
 summary: cartex 命令行：validate / slice / impact / render / align / scan / verify /
-  infer / eval / serve / mcp / setup，供人、多终端 Agent、脚本与评测框架调用。
+  infer / eval / serve / mcp / setup / upgrade / --version，供人、多终端
+  Agent、脚本与评测框架调用。
 maturity: verified
 origin: ai
 reviewed: true
@@ -20,7 +21,8 @@ interfaces:
   - id: commands
     level: L2
     summary: cartex validate / slice / impact / render / align / scan / verify /
-      infer / eval / serve / mcp / setup 命令行公开入口与 Mermaid 渲染 API
+      infer / eval / serve / mcp / setup / upgrade / --version 命令行公开入口与 Mermaid
+      渲染 API
     contract: contracts/cli/commands.ts
 criteria:
   - id: cli-1

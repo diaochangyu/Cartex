@@ -26,6 +26,9 @@ export interface ToolbarProps {
   onVerifyAll?: () => void;
   moreMenuOpen?: boolean;
   onMoreMenuOpenChange?: (open: boolean) => void;
+  cartexVersion?: string;
+  updateAvailableVersion?: string | null;
+  onOpenUpgradeMenu?: () => void;
   error?: string | null;
 }
 
@@ -60,6 +63,9 @@ export function Toolbar({
   onVerifyAll,
   moreMenuOpen,
   onMoreMenuOpenChange,
+  cartexVersion,
+  updateAvailableVersion,
+  onOpenUpgradeMenu,
   error,
 }: ToolbarProps) {
   const [internalMenuOpen, setInternalMenuOpen] = useState(false);
@@ -206,7 +212,28 @@ export function Toolbar({
             <div className="cx-more-row">
               <strong>{state.system.name}</strong>
               <span className="cx-muted">
-                v{state.version} · 节点 {state.nodes.length} · 依赖 {state.edges.length}
+                节点 {state.nodes.length} · 依赖 {state.edges.length}
+                {cartexVersion ? (
+                  <>
+                    {" · "}
+                    {onOpenUpgradeMenu ? (
+                      <button
+                        type="button"
+                        className="cx-link"
+                        title="查看 Cartex 版本与更新状态"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onOpenUpgradeMenu();
+                        }}
+                      >
+                        Cartex v{cartexVersion}
+                        {updateAvailableVersion ? ` ↑ v${updateAvailableVersion}` : ""}
+                      </button>
+                    ) : (
+                      `Cartex v${cartexVersion}`
+                    )}
+                  </>
+                ) : null}
               </span>
             </div>
             {state.reconcile ? (

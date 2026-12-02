@@ -3,6 +3,7 @@ import { EXTENSION_ID, getUiCapability } from "@modelcontextprotocol/ext-apps/se
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { RootsListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CARTEX_VERSION } from "@cartex/core";
 import { CANVAS_MIME_TYPE, CANVAS_RESOURCE_URI, loadCanvasHtml } from "./resource.ts";
 import { CartexRuntime, resolveCartexDir, selectCartexDirFromRoots } from "./state.ts";
 import { registerAppTools } from "./tools-app.ts";
@@ -45,6 +46,8 @@ export const APP_TOOL_NAMES = [
   "cartex_app_get_contract_diff",
   "cartex_app_refresh_reality",
   "cartex_app_verify",
+  "cartex_app_check_update",
+  "cartex_app_upgrade",
 ] as const;
 
 /** 检测客户端在 MCP initialize 握手中是否声明了 MCP Apps UI 扩展能力（ADR-0019）。 */
@@ -85,7 +88,7 @@ export function createCartexMcpServer(options: CartexServerOptions): CartexMcpIn
   const webCanvasFallback = options.webCanvasFallback ?? true;
 
   const server = new McpServer(
-    { name: "cartex", version: "0.1.4" },
+    { name: "cartex", version: CARTEX_VERSION },
     { debouncedNotificationMethods: ["notifications/tools/list_changed"] },
   );
 

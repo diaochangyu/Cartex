@@ -9,6 +9,7 @@ import type {
   LayoutData,
   NodeId,
   NoteTarget,
+  UpdateCheckResult,
 } from "@cartex/core";
 import type { HostBridge } from "./bridge/types.ts";
 import { CanvasView } from "./components/CanvasView.tsx";
@@ -22,6 +23,8 @@ import { SelectionNotePopover } from "./components/SelectionNotePopover.tsx";
 import { TimeMachineHeader } from "./components/TimeMachineHeader.tsx";
 import { TimelineBar } from "./components/TimelineBar.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
+import { UpgradePopover } from "./components/UpgradePopover.tsx";
+import { WorkspaceListContent, formatWorkspaceCapsuleLabel } from "./components/WorkspacePicker.tsx";
 import { isIsolatedDeprecatedNode, transformCanvasView } from "./graph/transform.ts";
 import { computeElkLayout, layoutBucketKey, type LayoutDirection, type LayoutResult } from "./layout/elk.ts";
 import {
@@ -156,6 +159,14 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const [showAllEdgeLabels, setShowAllEdgeLabels] = useState(false);
   const [showIsolatedDeprecated, setShowIsolatedDeprecated] = useState(false);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [refreshingWorkspaces, setRefreshingWorkspaces] = useState(false);
+  const [upgradeMenuOpen, setUpgradeMenuOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const [reconnectingMessage, setReconnectingMessage] = useState<string | null>(null);
+  const [upgradeError, setUpgradeError] = useState<string | null>(null);
+  const [upgradeNotice, setUpgradeNotice] = useState<string | null>(null);
   const [legendOpen, setLegendOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -264,6 +275,8 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
+  const upgradeMenuRef = useRef<HTMLDivElement | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const firstMeasuredRef = useRef(false);
   const portraitRef = useRef<boolean | null>(null);
   const pinnedByModeRef = useRef(pinnedByMode);
@@ -395,6 +408,45 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     window.addEventListener("pointerdown", onPointerDown);
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [workspaceMenuOpen]);
+
+  // 版本升级浮层外部点击关闭
+  useEffect(() => {
+    if (!upgradeMenuOpen) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (target && upgradeMenuRef.current?.contains(target)) return;
+      setUpgradeMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [upgradeMenuOpen]);
+
+  // 卸载时清理重启重连轮询定时器
+  useEffect(() => {
+    return () => {
+      if (reconnectTimerRef.current) {
+        clearInterval(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // 挂载后异步静默检测新版本（不阻塞首屏，断网静默忽略）
+  useEffect(() => {
+    if (!bridge.checkUpdate) return;
+    let cancelled = false;
+    void bridge
+      .checkUpdate(false)
+      .then((info) => {
+        if (!cancelled) setUpdateInfo(info);
+      })
+      .catch(() => {
+        // 离线或旧版服务端不支持时静默忽略
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge]);
 
   // 右键菜单渲染后按真实宽高动态 clamp 到视口内，防止右下角截断
   useLayoutEffect(() => {
@@ -1229,6 +1281,11 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           setWorkspaceMenuOpen(false);
           return;
         }
+        if (upgradeMenuOpen) {
+          ev.preventDefault();
+          setUpgradeMenuOpen(false);
+          return;
+        }
         if (moreMenuOpen) {
           ev.preventDefault();
           setMoreMenuOpen(false);
@@ -1334,6 +1391,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
     legendOpen,
     contextMenu,
     workspaceMenuOpen,
+    upgradeMenuOpen,
     moreMenuOpen,
     selectionPopoverOpen,
     isPinned,
@@ -1693,11 +1751,123 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
   const canSwitchWorkspace = Boolean(
     !isHistoryMode && bridge.switchWorkspace && (availableWorkspaces.length > 1 || activeState.workspacePinned),
   );
+  const currentWorkspaceOption = availableWorkspaces.find((w) => w.repoRoot === activeState.repoRoot);
   const currentWorkspaceName =
-    availableWorkspaces.find((w) => w.repoRoot === activeState.repoRoot)?.name ??
+    currentWorkspaceOption?.name ??
     (activeState.repoRoot ? activeState.repoRoot.split(/[\\/]/).filter(Boolean).pop() : undefined) ??
     activeState.system.name ??
     "Cartex";
+  const currentWorkspaceCapsule = formatWorkspaceCapsuleLabel(currentWorkspaceOption, currentWorkspaceName);
+  const cartexVersion = activeState.cartexVersion ?? updateInfo?.currentVersion;
+
+  const handleRefreshWorkspaces = () => {
+    if (!bridge.refreshWorkspaces || refreshingWorkspaces) return;
+    setRefreshingWorkspaces(true);
+    void bridge
+      .refreshWorkspaces()
+      .then((res) => {
+        if (res.changed) applyIncomingState(res.state);
+      })
+      .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setRefreshingWorkspaces(false));
+  };
+
+  const handleCheckUpdateNow = () => {
+    if (!bridge.checkUpdate || checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpgradeError(null);
+    void bridge
+      .checkUpdate(true)
+      .then((info) => {
+        setUpdateInfo(info);
+      })
+      .catch((e) => setUpgradeError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setCheckingUpdate(false));
+  };
+
+  const handleStartUpgrade = () => {
+    if (!bridge.upgrade || upgrading || reconnectingMessage) return;
+    const targetVer = updateInfo?.latestVersion ?? undefined;
+    setUpgrading(true);
+    setUpgradeError(null);
+    setUpgradeNotice(null);
+    void bridge
+      .upgrade(targetVer)
+      .then((res) => {
+        if (!res.ok) {
+          setUpgradeError(res.message || res.error || "升级失败");
+          return;
+        }
+        if (res.willRestart && res.targetVersion) {
+          const desired = res.targetVersion;
+          setReconnectingMessage(`正在重启切换到 v${desired}…`);
+          const startedAt = Date.now();
+          let probing = false;
+          if (reconnectTimerRef.current) clearInterval(reconnectTimerRef.current);
+          reconnectTimerRef.current = setInterval(() => {
+            if (Date.now() - startedAt > 30_000) {
+              if (reconnectTimerRef.current) {
+                clearInterval(reconnectTimerRef.current);
+                reconnectTimerRef.current = null;
+              }
+              setReconnectingMessage(null);
+              setUpgradeError("等待服务重启超时（30s），请手动刷新页面或检查服务端状态。");
+              return;
+            }
+            if (probing) return;
+            probing = true;
+            void bridge
+              .getState()
+              .then((st) => {
+                if (st.changed && st.state.cartexVersion === desired) {
+                  if (reconnectTimerRef.current) {
+                    clearInterval(reconnectTimerRef.current);
+                    reconnectTimerRef.current = null;
+                  }
+                  if (typeof window !== "undefined") {
+                    window.location.reload();
+                  }
+                }
+              })
+              .catch((pollErr: unknown) => {
+                const status =
+                  pollErr && typeof pollErr === "object" && "status" in pollErr
+                    ? (pollErr as { status?: number }).status
+                    : undefined;
+                const msg = pollErr instanceof Error ? pollErr.message : String(pollErr);
+                if (status === 403 || /\b403\b|Invalid X-Cartex-Token|Forbidden/i.test(msg)) {
+                  if (reconnectTimerRef.current) {
+                    clearInterval(reconnectTimerRef.current);
+                    reconnectTimerRef.current = null;
+                  }
+                  setReconnectingMessage(null);
+                  setUpgradeError("会话令牌已变更，请使用新链接打开。");
+                }
+              })
+              .finally(() => {
+                probing = false;
+              });
+          }, 1500);
+        } else {
+          setUpgradeNotice(res.message);
+        }
+      })
+      .catch((e) => {
+        setUpgradeError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => setUpgrading(false));
+  };
+
+  const handleCopyUpgradeCommand = (cmd: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(cmd)
+        .then(() => setVerifyNotice(`已复制升级命令：${cmd}`))
+        .catch(() => setVerifyNotice(`请复制运行：${cmd}`));
+    } else {
+      setVerifyNotice(`请复制运行：${cmd}`);
+    }
+  };
   const activeModules = activeState.nodes.filter(
     (n): n is Extract<(typeof activeState.nodes)[number], { kind: "module" }> =>
       n.kind === "module" && n.maturity !== "deprecated",
@@ -2342,6 +2512,9 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
           {...(!isReadOnly && bridge.verify ? { onVerifyAll: () => void handleVerify() } : {})}
           moreMenuOpen={moreMenuOpen}
           onMoreMenuOpenChange={setMoreMenuOpen}
+          {...(cartexVersion ? { cartexVersion } : {})}
+          updateAvailableVersion={updateInfo?.updateAvailable ? updateInfo.latestVersion : null}
+          {...(bridge.checkUpdate ? { onOpenUpgradeMenu: () => setUpgradeMenuOpen(true) } : {})}
           error={displayError}
         />
       )}
@@ -2450,30 +2623,22 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                     <div className="cx-muted" style={{ marginBottom: 8, fontSize: 12 }}>
                       Hub 已发现 {availableWorkspaces.length} 个项目（点击切换到任意项目查看或冷启动）：
                     </div>
-                    <div className="cx-hub-grid">
-                      {availableWorkspaces.map((w) => {
-                        const isCurrent = w.repoRoot === activeState.repoRoot;
-                        return (
-                          <button
-                            key={w.repoRoot}
-                            type="button"
-                            className={`cx-btn cx-btn-sm ${isCurrent ? "active" : ""}`}
-                            title={`${w.repoRoot}（${w.initialized ? "已建图" : "未初始化"}）`}
-                            disabled={isCurrent}
-                            onClick={() =>
-                              void bridge
-                                .switchWorkspace!(w.repoRoot)
-                                .then((res) => {
-                                  if (res.changed) applyIncomingState(res.state);
-                                })
-                                .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
-                            }
-                          >
-                            <span>{w.initialized ? "●" : "○"}</span> {w.name}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <WorkspaceListContent
+                      workspaces={availableWorkspaces}
+                      {...(activeState.repoRoot ? { currentRepoRoot: activeState.repoRoot } : {})}
+                      variant="hub"
+                      {...(bridge.refreshWorkspaces
+                        ? { onRefresh: handleRefreshWorkspaces, refreshing: refreshingWorkspaces }
+                        : {})}
+                      onSelect={(repoRoot) =>
+                        void bridge
+                          .switchWorkspace!(repoRoot)
+                          .then((res) => {
+                            if (res.changed) applyIncomingState(res.state);
+                          })
+                          .catch((e) => setActionError(e instanceof Error ? e.message : String(e)))
+                      }
+                    />
                   </div>
                 ) : null}
               </div>
@@ -2730,48 +2895,40 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                         aria-expanded={workspaceMenuOpen}
                         title={
                           activeState.workspacePinned
-                            ? `当前项目：${currentWorkspaceName}（已锁定，点击切换或解锁）`
-                            : `当前项目：${currentWorkspaceName}（点击切换或锁定项目）`
+                            ? `当前项目：${currentWorkspaceCapsule}（已锁定，点击切换或解锁）`
+                            : `当前项目：${currentWorkspaceCapsule}（点击切换或锁定项目）`
                         }
                         onClick={() => setWorkspaceMenuOpen((v) => !v)}
                       >
                         <span>{activeState.workspacePinned ? "📌" : "📁"}</span>
-                        <span>
-                          {currentWorkspaceName}
+                        <span className="cx-ws-capsule-text">
+                          {currentWorkspaceCapsule}
                           {availableWorkspaces.length > 1 ? ` (${availableWorkspaces.length})` : ""}
                         </span>
                         <span>▾</span>
                       </button>
                       {workspaceMenuOpen ? (
                         <div className="cx-ws-popover" role="menu" aria-label="工作区切换菜单">
-                          {availableWorkspaces.map((ws) => {
-                            const isCurrent = ws.repoRoot === activeState.repoRoot;
-                            return (
-                              <button
-                                key={ws.repoRoot}
-                                type="button"
-                                role="menuitem"
-                                className="cx-context-item"
-                                title={ws.repoRoot}
-                                onClick={() => {
-                                  setWorkspaceMenuOpen(false);
-                                  if (isCurrent || !bridge.switchWorkspace) return;
-                                  void bridge
-                                    .switchWorkspace(ws.repoRoot)
-                                    .then((res) => {
-                                      if (res.changed) applyIncomingState(res.state);
-                                    })
-                                    .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
-                                }}
-                              >
-                                {isCurrent ? "✓ " : "　"}
-                                {ws.name}
-                                {ws.initialized ? "" : "（未初始化）"}
-                              </button>
-                            );
-                          })}
+                          <WorkspaceListContent
+                            workspaces={availableWorkspaces}
+                            {...(activeState.repoRoot ? { currentRepoRoot: activeState.repoRoot } : {})}
+                            variant="popover"
+                            {...(bridge.refreshWorkspaces
+                              ? { onRefresh: handleRefreshWorkspaces, refreshing: refreshingWorkspaces }
+                              : {})}
+                            onSelect={(repoRoot) => {
+                              setWorkspaceMenuOpen(false);
+                              if (repoRoot === activeState.repoRoot || !bridge.switchWorkspace) return;
+                              void bridge
+                                .switchWorkspace(repoRoot)
+                                .then((res) => {
+                                  if (res.changed) applyIncomingState(res.state);
+                                })
+                                .catch((e) => setActionError(e instanceof Error ? e.message : String(e)));
+                            }}
+                          />
                           {bridge.setWorkspacePinned ? (
-                            <>
+                            <div className="cx-ws-popover-foot">
                               <div className="cx-ws-popover-divider" />
                               <button
                                 type="button"
@@ -2791,7 +2948,7 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
                               >
                                 {activeState.workspacePinned ? "✓ 已锁定当前项目（点击解锁）" : "📌 锁定当前项目（防后台抢占）"}
                               </button>
-                            </>
+                            </div>
                           ) : null}
                         </div>
                       ) : null}
@@ -2823,6 +2980,67 @@ export function CartexCanvasApp({ bridge, pollIntervalMs = 2000 }: CartexCanvasA
               </div>
 
               <div className="cx-bottom-actions">
+                {cartexVersion && (!toolbarCompact || updateInfo?.updateAvailable) ? (
+                  <div ref={upgradeMenuRef} className="cx-upgrade-wrap">
+                    <button
+                      type="button"
+                      className={`cx-version-btn ${updateInfo?.updateAvailable ? "cx-version-btn-update" : ""}`}
+                      aria-label={
+                        updateInfo?.updateAvailable && updateInfo.latestVersion
+                          ? `发现 Cartex 新版本 v${updateInfo.latestVersion}`
+                          : `Cartex 版本 v${cartexVersion}`
+                      }
+                      aria-expanded={upgradeMenuOpen}
+                      title={
+                        updateInfo?.updateAvailable && updateInfo.latestVersion
+                          ? `发现新版本 v${updateInfo.latestVersion}（点击查看升级）`
+                          : `Cartex v${cartexVersion}（点击检查更新）`
+                      }
+                      onClick={() => setUpgradeMenuOpen((v) => !v)}
+                    >
+                      {toolbarCompact
+                        ? "↑"
+                        : updateInfo?.updateAvailable && updateInfo.latestVersion
+                          ? `↑ v${updateInfo.latestVersion}`
+                          : `v${cartexVersion}`}
+                    </button>
+                    {upgradeMenuOpen ? (
+                      <UpgradePopover
+                        currentVersion={cartexVersion}
+                        updateInfo={updateInfo}
+                        checking={checkingUpdate}
+                        upgrading={upgrading}
+                        reconnectingMessage={reconnectingMessage}
+                        upgradeError={upgradeError}
+                        upgradeNotice={upgradeNotice}
+                        readOnly={isReadOnly}
+                        canInvokeUpgrade={Boolean(bridge.upgrade)}
+                        onCheckNow={handleCheckUpdateNow}
+                        onStartUpgrade={handleStartUpgrade}
+                        onCopyCommand={handleCopyUpgradeCommand}
+                        onClose={() => setUpgradeMenuOpen(false)}
+                      />
+                    ) : null}
+                  </div>
+                ) : upgradeMenuOpen && cartexVersion ? (
+                  <div ref={upgradeMenuRef} className="cx-upgrade-wrap">
+                    <UpgradePopover
+                      currentVersion={cartexVersion}
+                      updateInfo={updateInfo}
+                      checking={checkingUpdate}
+                      upgrading={upgrading}
+                      reconnectingMessage={reconnectingMessage}
+                      upgradeError={upgradeError}
+                      upgradeNotice={upgradeNotice}
+                      readOnly={isReadOnly}
+                      canInvokeUpgrade={Boolean(bridge.upgrade)}
+                      onCheckNow={handleCheckUpdateNow}
+                      onStartUpgrade={handleStartUpgrade}
+                      onCopyCommand={handleCopyUpgradeCommand}
+                      onClose={() => setUpgradeMenuOpen(false)}
+                    />
+                  </div>
+                ) : null}
                 {!isHistoryMode && !panelOpen && activeProposals > 0 ? (
                   <button
                     type="button"
