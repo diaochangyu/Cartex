@@ -1,6 +1,6 @@
 // @cartex/hosts 双原生插件构建产物校验、负例测试、install.mjs 隔离安装 + 真实 stdio MCP 握手与子进程 hook.mjs 测试。
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -193,5 +193,27 @@ describe("Dual native plugin bundles & child-process hook.mjs [AC:hosts-4]", () 
     ) as { hookSpecificOutput?: { hookEventName?: string; permissionDecision?: string } };
     expect(claudeOut.hookSpecificOutput?.hookEventName).toBe("PreToolUse");
     expect(claudeOut.hookSpecificOutput?.permissionDecision).toBe("deny");
+
+    // 零原生依赖隔离回归门禁：hook.mjs 必须 < 600 KiB、不含 oxc-parser 原生绑定，且拷贝到无 node_modules 的孤立目录仍能正常运行
+    const hookSrc = readFileSync(HOOK_BIN, "utf8");
+    expect(hookSrc).not.toContain("@oxc-parser/binding");
+    expect(hookSrc).not.toContain("binding-wasm32");
+    expect(Buffer.byteLength(hookSrc, "utf8")).toBeLessThan(600 * 1024);
+
+    const isolatedDir = makeTempDir("cartex-hook-isolated-");
+    const isolatedHook = join(isolatedDir, "hook.mjs");
+    cpSync(HOOK_BIN, isolatedHook);
+    const isolatedOut = JSON.parse(
+      execFileSync(process.execPath, [isolatedHook, "--host=antigravity", "pre-tool-use"], {
+        cwd: isolatedDir,
+        input: JSON.stringify({
+          hookEventName: "PreToolUse",
+          cwd: isolatedDir,
+          toolCall: { name: "read_file", args: { Path: join(isolatedDir, "README.md") } },
+        }),
+        encoding: "utf8",
+      }),
+    ) as { decision?: string };
+    expect(isolatedOut.decision).toBe("allow");
   });
 });

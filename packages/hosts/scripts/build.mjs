@@ -87,7 +87,7 @@ mkdirSync(SHARED_BIN_DIR, { recursive: true });
 mkdirSync(AGY_BIN_DIR, { recursive: true });
 mkdirSync(CLAUDE_BIN_DIR, { recursive: true });
 
-// 3. 打包共享多宿主 Hook CLI：dist/bin/hook.mjs
+// 3. 打包共享多宿主 Hook CLI：dist/bin/hook.mjs（严格保持零原生依赖，绝不允许打入 oxc-parser）
 const SHARED_HOOK_BUNDLE = join(SHARED_BIN_DIR, "hook.mjs");
 await build({
   entryPoints: [join(PKG_ROOT, "src", "core", "cli.ts")],
@@ -96,11 +96,21 @@ await build({
   platform: "node",
   target: "node22",
   outfile: SHARED_HOOK_BUNDLE,
+  define: {
+    __CARTEX_VERSION__: JSON.stringify(VERSION),
+  },
   banner: {
     js: "import { createRequire as __cartexHookCreateRequire } from 'node:module'; const require = __cartexHookCreateRequire(import.meta.url);",
   },
 });
 chmodSync(SHARED_HOOK_BUNDLE, 0o755);
+const hookText = readFileSync(SHARED_HOOK_BUNDLE, "utf8");
+if (hookText.includes("@oxc-parser/binding") || hookText.includes("binding-wasm32")) {
+  throw new Error("构建失败：hook.mjs 意外打入了 oxc-parser 原生绑定，违反零原生依赖轻量门禁要求");
+}
+if (Buffer.byteLength(hookText, "utf8") > 600 * 1024) {
+  throw new Error(`构建失败：hook.mjs 体积异常过大（${Buffer.byteLength(hookText, "utf8")} B > 600 KiB）`);
+}
 
 const mcpPkg = JSON.parse(readFileSync(join(MCP_PKG_DIR, "package.json"), "utf8"));
 const oxcParserVersion = mcpPkg?.dependencies?.["oxc-parser"] ?? "^0.160.0";
